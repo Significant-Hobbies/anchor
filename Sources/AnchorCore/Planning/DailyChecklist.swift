@@ -38,7 +38,7 @@ public struct DailyChecklist: Codable, Equatable {
         calendar.timeZone = timeZone
         let start = calendar.startOfDay(for: period.start)
         let end = calendar.startOfDay(for: period.end)
-        var itemsByDay: [Date: [Item]] = [:]
+        var itemsByDay: [Date: [String: Item]] = [:]
         var totals: [String: History.ItemTotal] = [:]
         for item in items + (archivedItems ?? []) {
             let dates = item.checkedDates.compactMap { key -> Date? in
@@ -49,13 +49,16 @@ public struct DailyChecklist: Codable, Equatable {
                       Self.dateKey(for: date, timeZone: timeZone) == key else { return nil }
                 return date
             }
-            guard !dates.isEmpty else { continue }
             let key = item.title.lowercased()
+            let newDates = dates.filter { itemsByDay[$0]?[key] == nil }
+            guard !newDates.isEmpty else { continue }
             let previous = totals[key]
-            totals[key] = .init(title: previous?.title ?? item.title, count: (previous?.count ?? 0) + dates.count)
-            for date in dates { itemsByDay[date, default: []].append(item) }
+            totals[key] = .init(title: previous?.title ?? item.title, count: (previous?.count ?? 0) + newDates.count)
+            for date in newDates { itemsByDay[date, default: [:]][key] = item }
         }
-        let days = itemsByDay.keys.sorted(by: >).map { History.Day(date: $0, items: itemsByDay[$0] ?? []) }
+        let days = itemsByDay.map { date, items in
+            History.Day(date: date, items: items.values.sorted { $0.title.lowercased() < $1.title.lowercased() })
+        }.sorted { $0.date > $1.date }
         let itemTotals = totals.values.sorted {
             $0.count == $1.count ? $0.id < $1.id : $0.count > $1.count
         }

@@ -67,6 +67,9 @@ private struct DailyChecklistView: View {
             if phase == .active { reload() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
+        .onChange(of: checklist?.items.isEmpty) { _, isEmpty in
+            if isEmpty == true { isEditing = false }
+        }
     }
 
     private func header(_ day: Date) -> some View {
@@ -188,9 +191,7 @@ private struct DailyChecklistView: View {
 
             if isEditing {
                 Button("Remove \(item.title)", systemImage: "minus.circle") {
-                    if save({ try store.remove(item.id) }), checklist?.items.isEmpty == true {
-                        isEditing = false
-                    }
+                    save { try store.remove(item.id) }
                 }
                 .buttonStyle(.plain)
                 .labelStyle(.iconOnly)

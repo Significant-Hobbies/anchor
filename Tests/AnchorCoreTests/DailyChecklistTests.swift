@@ -48,8 +48,10 @@ struct DailyChecklistTests {
         let checked = try store.setChecked(true, itemID: replacement.id, on: "2026-11-27", now: { now }, timeZone: { timeZone })
         let combined = checked.history(in: period, timeZone: timeZone)
         #expect(combined.itemTotals.count == 1)
-        #expect(combined.itemTotals.first?.count == 3)
+        #expect(combined.completions == 2)
+        #expect(combined.itemTotals.first?.count == 2)
         #expect(combined.days.count == 2)
+        #expect(combined.days.allSatisfy { $0.items.count == 1 })
     }
 
     @Test func recurringItemsPersistAndOnlyTheLastTwoLocalDatesCanBeChecked() throws {
