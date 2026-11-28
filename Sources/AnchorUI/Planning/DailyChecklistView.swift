@@ -188,7 +188,9 @@ private struct DailyChecklistView: View {
 
             if isEditing {
                 Button("Remove \(item.title)", systemImage: "minus.circle") {
-                    save { try store.remove(item.id) }
+                    if save({ try store.remove(item.id) }), checklist?.items.isEmpty == true {
+                        isEditing = false
+                    }
                 }
                 .buttonStyle(.plain)
                 .labelStyle(.iconOnly)

@@ -14,7 +14,11 @@ struct ChecklistInsightsView: View {
 
     var body: some View {
         TimelineView(.everyMinute) { clock in
-            if let checklist {
+            if context.plannerSidecarURL == nil {
+                Text("Checklist history is unavailable while Anchor is using a temporary planner.")
+                    .font(.subheadline)
+                    .foregroundStyle(theme.textSecondary)
+            } else if let checklist {
                 let history = checklist.history(in: DateInterval(start: periodStart, end: max(periodStart, clock.date)))
                 if history.days.isEmpty {
                     Text("No checklist completions in this period.")
@@ -42,7 +46,7 @@ struct ChecklistInsightsView: View {
             Card {
                 HStack(alignment: .top, spacing: Space.xl) {
                     metric("Completions", count: history.completions)
-                    metric("Days checked", count: history.days.count)
+                    metric("Days with checks", count: history.days.count)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -56,7 +60,7 @@ struct ChecklistInsightsView: View {
                         Text(item.count, format: .number)
                             .monospacedDigit()
                             .foregroundStyle(theme.textSecondary)
-                            .accessibilityLabel("\(item.count) completions")
+                            .accessibilityLabel(item.count == 1 ? "1 completion" : "\(item.count) completions")
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -92,12 +96,8 @@ struct ChecklistInsightsView: View {
     }
 
     private func reload() {
+        guard let url = context.plannerSidecarURL else { return }
         do {
-            guard let url = context.plannerSidecarURL else {
-                checklist = nil
-                loadFailed = true
-                return
-            }
             checklist = try DailyChecklistStore(storeURL: url).load()
             loadFailed = false
         } catch {
