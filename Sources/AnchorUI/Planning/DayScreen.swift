@@ -220,13 +220,13 @@ struct PlanScreen: View {
                         dateNavigation
                         if Calendar.current.isDateInToday(today) { status.fixedSize(horizontal: true, vertical: false) }
                         Spacer(minLength: 0)
-                        checklistAndCalendarOptions(data)
+                        calendarOptions(data)
                     }
                     VStack(alignment: .leading, spacing: Space.xxs) {
                         HStack {
                             dateNavigation
                             Spacer(minLength: 0)
-                            checklistAndCalendarOptions(data)
+                            calendarOptions(data)
                         }
                         if Calendar.current.isDateInToday(today) { status }
                     }
@@ -604,16 +604,6 @@ struct PlanScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(direction < 0 ? "Previous day" : "Next day")
-    }
-
-    private func checklistAndCalendarOptions(_ data: CalendarActualData) -> some View {
-        HStack(spacing: Space.xxs) {
-            if Calendar.current.isDateInToday(today) || Calendar.current.isDateInYesterday(today),
-               let storeURL = context.plannerSidecarURL {
-                DailyChecklistButton(day: today, store: DailyChecklistStore(storeURL: storeURL), hitSize: periodHitSize)
-            }
-            calendarOptions(data)
-        }
     }
 
     private func calendarOptions(_ data: CalendarActualData) -> some View {

@@ -116,6 +116,12 @@ struct AppArchitectureTests {
         #expect(macTarget.contains("CFBundleDisplayName: $(PRODUCT_NAME)"))
     }
 
+    @Test("Checklist is a first-class destination beside Today, Focus, and Analysis")
+    func checklistNavigation() {
+        #expect(AnchorTab.destinations == [.today, .focus, .checklist, .history])
+        #expect(AnchorTab.demoValue("checklist") == .checklist)
+    }
+
     @Test("Flexible habits remain available until explicitly completed or placed")
     func habitsStayDistinctFromTimedScheduleBlocks() throws {
         let repository = URL(fileURLWithPath: #filePath)
@@ -138,7 +144,6 @@ struct AppArchitectureTests {
         #expect(model.contains("public final class HabitCompletion"))
         #expect(model.contains("!template.isBehaviorHabit && template.applies"))
         #expect(lifecycle.contains("public struct HabitDayService"))
-        #expect(AnchorTab.destinations == [.today, .focus, .history])
         #expect(!today.contains("anchor.today.habits"))
         #expect(today.contains("A suggestion, never a reservation"))
         #expect(today.contains("available all day"))
