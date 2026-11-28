@@ -36,14 +36,24 @@ struct InterruptionLog: View {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .open: "To deal with"
-            case .all: "Everything parked"
+            case .open: "Open"
+            case .all: "Parked"
             case .history: "Sessions"
             }
         }
     }
 
     public var body: some View {
+        if openItems.isEmpty && distractions.isEmpty && sessions.isEmpty {
+            Text("No interruptions in this period.")
+                .font(.subheadline)
+                .foregroundStyle(theme.textSecondary)
+        } else {
+            log
+        }
+    }
+
+    private var log: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             HStack(spacing: Space.xs) {
                 ForEach(Tab.allCases) { option in
@@ -89,13 +99,9 @@ struct InterruptionLog: View {
     @ViewBuilder
     private func parkedList(_ items: [Distraction], emptyIsGood: Bool) -> some View {
         if items.isEmpty {
-            EmptyStateView(
-                symbol: emptyIsGood ? "checkmark.circle" : "tray",
-                title: emptyIsGood ? "Nothing waiting" : "Nothing parked yet",
-                message: emptyIsGood
-                    ? "Everything you parked has been dealt with."
-                    : "When something pulls at you mid-session, park it and it lands here."
-            )
+            Text(emptyIsGood ? "No open interruptions." : "No parked interruptions in this period.")
+                .font(.subheadline)
+                .foregroundStyle(theme.textSecondary)
         } else {
             Card {
                 LazyVStack(alignment: .leading, spacing: Space.sm) {

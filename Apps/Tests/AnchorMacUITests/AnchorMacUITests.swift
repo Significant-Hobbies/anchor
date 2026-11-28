@@ -94,7 +94,7 @@ final class AnchorMacUITests: XCTestCase {
         finish.click()
 
         app.buttons.ci("Analysis").click()
-        XCTAssertTrue(app.staticTexts.ci("Insights").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 4))
 
         app.terminate()
         app.launch()
@@ -156,14 +156,43 @@ final class AnchorMacUITests: XCTestCase {
     }
 
     @MainActor
-    func testHabitsAreDerivedInAnalysis() {
+    func testChecklistSavesCheckmarksAcrossRelaunch() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "checklist")
+        app.launch()
+
+        let checklist = app.buttons["anchor.mac.nav.checklist"]
+        XCTAssertTrue(checklist.waitForExistence(timeout: 4))
+        checklist.click()
+        let field = app.textFields.ci("New checklist item")
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+        field.click()
+        field.typeText("Review the plan")
+        app.buttons.ci("Add").click()
+
+        let item = app.buttons.ci("Review the plan")
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        item.click()
+        XCTAssertEqual(item.value as? String, "Checked")
+
+        app.terminate()
+        app.launch()
+        checklist.click()
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        XCTAssertEqual(item.value as? String, "Checked")
+    }
+
+    @MainActor
+    func testEmptyAnalysisOmitsRecurringActivities() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-observed-\(UUID().uuidString).store"
         app.launch()
         XCTAssertFalse(app.buttons.ci("Habits").exists)
         app.buttons.ci("Analysis").click()
-        XCTAssertTrue(app.staticTexts.ci("Habit insights").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts.ci("Recurring activities").exists)
     }
 
     @MainActor
@@ -282,29 +311,30 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "history")
         app.launch()
 
-        XCTAssertTrue(app.staticTexts.ci("Insights").waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 6))
         XCTAssertFalse(app.radioButtons.ci("Day review").exists)
 
         XCTAssertTrue(
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "To deal with"))
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Open"))
                 .firstMatch.waitForExistence(timeout: 4)
         )
-        XCTAssertTrue(app.buttons.ci("Everything parked").exists)
+        XCTAssertTrue(app.buttons.ci("Parked").exists)
         XCTAssertTrue(app.buttons.ci("Sessions").exists)
 
+        XCTAssertFalse(app.staticTexts.ci("When you focus").exists)
+        let trends = app.radioButtons.ci("Focus trends")
+        XCTAssertTrue(trends.waitForExistence(timeout: 4))
+        trends.click()
         XCTAssertTrue(app.staticTexts.ci("When you focus").waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.ci("Weekday rhythm").exists)
 
-        let export = app.buttons.ci("Excel workbook")
-        let scrollView = app.scrollViews.firstMatch
-        for _ in 0..<12 where !export.exists {
-            scrollView.swipeUp()
-        }
+        let export = app.descendants(matching: .any)["anchor.analysis.export"].firstMatch
         XCTAssertTrue(export.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons.ci("Excel workbook").exists)
-        XCTAssertTrue(app.buttons.ci("Sessions CSV").exists)
-        XCTAssertTrue(app.buttons.ci("Distractions CSV").exists)
-        XCTAssertTrue(app.buttons.ci("JSON").exists)
+        export.click()
+        XCTAssertTrue(app.menuItems.ci("Excel workbook").exists)
+        XCTAssertTrue(app.menuItems.ci("Sessions CSV").exists)
+        XCTAssertTrue(app.menuItems.ci("Distractions CSV").exists)
+        XCTAssertTrue(app.menuItems.ci("JSON").exists)
     }
 
     @MainActor

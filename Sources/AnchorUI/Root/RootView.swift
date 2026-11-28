@@ -321,9 +321,9 @@ enum PlanBlockFocusStarter {
 
 /// Primary destinations shared by the Mac and iPhone shells.
 public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
-    case focus, today, history
+    case focus, today, checklist, history
 
-    static let destinations: [AnchorTab] = [.today, .focus, .history]
+    static let destinations: [AnchorTab] = [.today, .focus, .checklist, .history]
 
     public var id: String { rawValue }
 
@@ -331,6 +331,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .focus: "Focus"
         case .today: "Today"
+        case .checklist: "Checklist"
         case .history: "Analysis"
         }
     }
@@ -339,7 +340,8 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .focus: "scope"
         case .today: "calendar"
-        case .history: "clock.arrow.circlepath"
+        case .checklist: "checklist"
+        case .history: "chart.bar.xaxis"
         }
     }
 
@@ -517,7 +519,7 @@ public struct RootView: View {
             ForEach(AnchorTab.destinations) { item in
                 NavigationStack {
                     screen(for: item)
-                        .navigationTitle(item == .history ? "Insights" : item.label)
+                        .navigationTitle(item.label)
                         .toolbar {
                             ToolbarItem(placement: .primaryAction) {
                                 Button { navigation.showSettings() } label: {
@@ -592,6 +594,7 @@ public struct RootView: View {
             switch tab {
             case .focus: FocusScreen(controller: controller)
             case .today: PlanScreen(controller: controller, calendarCoordinator: calendarCoordinator, day: $plannerDay) { navigation.select(.focus) }
+            case .checklist: DailyChecklistScreen()
             case .history: AnalyticsScreen()
             }
         }

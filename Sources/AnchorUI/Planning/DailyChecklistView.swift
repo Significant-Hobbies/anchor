@@ -1,130 +1,104 @@
 #if !os(watchOS)
 import AnchorCore
+import SwiftData
 import SwiftUI
 
-struct DailyChecklistButton: View {
-    let day: Date
-    let store: DailyChecklistStore
-    let hitSize: CGFloat
-    @State private var showingChecklist = false
+struct DailyChecklistScreen: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.anchorTheme) private var theme
 
     var body: some View {
-        Button { showingChecklist.toggle() } label: {
-            ViewThatFits(in: .horizontal) {
-                Label("Checklist", systemImage: "checklist").fixedSize()
-                Image(systemName: "checklist")
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.md) {
+                #if os(macOS)
+                Text("Daily checklist").font(.title.bold())
+                #endif
+                if let url = context.plannerSidecarURL {
+                    DailyChecklistView(store: DailyChecklistStore(storeURL: url))
+                } else {
+                    Text("The checklist is unavailable while Anchor is using a temporary planner.")
+                        .foregroundStyle(theme.textSecondary)
+                }
             }
-            .font(.subheadline.weight(.medium))
-            .frame(minWidth: hitSize, minHeight: hitSize)
-            .contentShape(Rectangle())
+            .padding(Space.lg)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Daily checklist")
-        .accessibilityIdentifier("anchor.today.checklist")
-        .popover(isPresented: $showingChecklist) {
-            DailyChecklistView(store: store, day: day, hitSize: hitSize)
-                .anchorTheme()
-        }
+        .background(theme.canvas)
+        .accessibilityIdentifier("anchor.checklist")
     }
 }
 
 private struct DailyChecklistView: View {
     @Environment(\.anchorTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var sizeClass
     let store: DailyChecklistStore
-    let day: Date
-    let hitSize: CGFloat
     @State private var checklist: DailyChecklist?
     @State private var yesterday = false
     @State private var isEditing = false
     @State private var canRecover = false
     @State private var title = ""
     @State private var message: String?
-    @FocusState private var enteringTitle: Bool
-
     var body: some View {
         TimelineView(.everyMinute) { clock in
             let dates = DailyChecklist.availableDates(at: clock.date)
             let key = yesterday ? (dates.last ?? "") : (dates.first ?? "")
-            VStack(alignment: .leading, spacing: Space.sm) {
-                HStack {
-                    Text("Daily checklist").font(.headline)
-                    Spacer()
-                    if let checklist, !checklist.items.isEmpty || isEditing {
-                        Button(isEditing ? "Done" : "Edit") {
-                            isEditing.toggle()
-                            enteringTitle = isEditing
-                        }
-                    }
-                    #if !os(macOS)
-                    Button("Close checklist", systemImage: "xmark") { dismiss() }
-                        .labelStyle(.iconOnly)
-                    #endif
-                }
-
-                if let checklist {
-                    Picker("Checklist day", selection: $yesterday) {
-                        Text("Today").tag(false)
-                        Text("Yesterday").tag(true)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-
-                    if !checklist.items.isEmpty {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: Space.xxs) {
-                                ForEach(checklist.items) { item in
-                                    row(item, date: key)
-                                }
+            Card {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    if let checklist {
+                        HStack(spacing: Space.sm) {
+                            Picker("Checklist day", selection: $yesterday) {
+                                Text("Today").tag(false)
+                                Text("Yesterday").tag(true)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 250)
+                            Spacer(minLength: 0)
+                            if !checklist.items.isEmpty || isEditing {
+                                Button(isEditing ? "Done" : "Edit") { isEditing.toggle() }
+                            }
                         }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .frame(maxHeight: 240)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
 
-                    if isEditing || checklist.items.isEmpty {
+                        ForEach(checklist.items) { item in
+                            row(item, date: key)
+                            Divider()
+                        }
+
                         HStack(spacing: Space.xs) {
                             TextField("New checklist item", text: $title)
                                 .textFieldStyle(.roundedBorder)
-                                .focused($enteringTitle)
                                 .onSubmit(add)
                             Button("Add", action: add)
                                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
-                }
 
-                if let message {
-                    Text(message).font(.footnote).foregroundStyle(theme.caution)
-                }
-                if checklist == nil {
-                    if canRecover {
-                        Button("Start a new checklist") { save { try store.recover() } }
-                    } else {
-                        Button("Retry", action: reload)
+                    if let message {
+                        Text(message).font(.footnote).foregroundStyle(theme.caution)
+                    }
+                    if checklist == nil {
+                        if canRecover {
+                            Button("Start a new checklist") { save { try store.recover() } }
+                        } else {
+                            Button("Retry", action: reload)
+                        }
                     }
                 }
             }
-            .padding(Space.md)
         }
-        #if os(macOS)
-        .frame(width: 318)
-        #else
-        .frame(width: sizeClass == .regular ? 318 : nil)
-        .presentationDetents([.medium, .large])
-        #endif
-        .background(theme.canvas)
-        .onAppear {
-            yesterday = DailyChecklist.availableDates(at: Date()).last == DailyChecklist.dateKey(for: day)
-            reload()
-        }
+        .onAppear(perform: reload)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reload() }
         }
+    }
+
+    private var rowHeight: CGFloat {
+        #if os(macOS)
+        32
+        #else
+        44
+        #endif
     }
 
     private func row(_ item: DailyChecklist.Item, date: String) -> some View {
@@ -138,9 +112,11 @@ private struct DailyChecklistView: View {
                         .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
                         .accessibilityHidden(true)
                     Text(item.title)
+                        .strikethrough(isChecked)
+                        .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: .infinity, minHeight: max(30, hitSize), alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

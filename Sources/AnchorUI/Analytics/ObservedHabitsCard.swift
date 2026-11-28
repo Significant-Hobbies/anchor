@@ -31,14 +31,11 @@ struct ObservedHabitsCard: View {
     }
 
     var body: some View {
-        Card(padding: Space.md) {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text("Habit insights").font(.headline)
-                let habits = patterns
-                if habits.isEmpty {
-                    Text("Activities you record on three or more separate days appear here.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                } else {
+        let habits = patterns
+        if !habits.isEmpty {
+            Card(padding: Space.md) {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text("Recurring activities").font(.headline)
                     ForEach(habits) { habit in
                         HStack {
                             Text(habit.title)
@@ -48,7 +45,8 @@ struct ObservedHabitsCard: View {
                     }
                 }
             }
-        }.accessibilityIdentifier("anchor.insights.habits")
+            .accessibilityIdentifier("anchor.insights.habits")
+        }
     }
 }
 #endif

@@ -503,14 +503,43 @@ final class AnchorIOSUITests: XCTestCase {
     }
 
     @MainActor
-    func testHabitsAreDerivedInAnalysis() {
+    func testChecklistSavesCheckmarksAcrossRelaunch() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-checklist-\(UUID().uuidString).store"
+        app.launch()
+
+        let checklist = app.tabBars.buttons.ci("Checklist")
+        XCTAssertTrue(checklist.waitForExistence(timeout: 4))
+        checklist.tap()
+        let field = app.textFields.ci("New checklist item")
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+        field.tap()
+        field.typeText("Review the plan")
+        app.buttons.ci("Add").tap()
+
+        let item = app.buttons.ci("Review the plan")
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        item.tap()
+        XCTAssertEqual(item.value as? String, "Checked")
+
+        app.terminate()
+        app.launch()
+        checklist.tap()
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        XCTAssertEqual(item.value as? String, "Checked")
+    }
+
+    @MainActor
+    func testEmptyAnalysisOmitsRecurringActivities() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-observed-\(UUID().uuidString).store"
         app.launch()
         XCTAssertFalse(app.tabBars.buttons.ci("Habits").exists)
         app.tabBars.buttons.ci("Analysis").tap()
-        XCTAssertTrue(app.staticTexts.ci("Habit insights").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts.ci("Recurring activities").exists)
     }
 
     @MainActor

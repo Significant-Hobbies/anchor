@@ -7,9 +7,7 @@ import Charts
 import SwiftData
 import SwiftUI
 
-/// What the data says. Ordered by what you can act on: the headline numbers,
-/// then what interrupts you, then when you're actually good at this, then which
-/// work you protect.
+/// Compare the plan with what happened and follow up on interruptions.
 public struct AnalyticsScreen: View {
     @Environment(\.anchorTheme) private var theme
     @Query(sort: \FocusSession.startedAt, order: .reverse) private var sessions: [FocusSession]
@@ -19,6 +17,11 @@ public struct AnalyticsScreen: View {
     @Query(sort: \MachineActivityDay.day, order: .reverse) private var machineDays: [MachineActivityDay]
 
     @State private var range: Range = .month
+    @State private var page: Page = .overview
+
+    private enum Page {
+        case overview, focusTrends
+    }
     @State private var summary: String?
     @State private var isSummarising = false
     @State private var exporting: ExportFormat?
@@ -92,69 +95,21 @@ public struct AnalyticsScreen: View {
 
     public var body: some View {
         ScrollView {
-            let records = self.records
-            let overview = engine.overview(records)
-
-            VStack(alignment: .leading, spacing: Space.lg) {
+            VStack(alignment: .leading, spacing: Space.md) {
                 #if os(macOS)
-                Text("Insights").font(.title.bold())
+                Text("Analysis").font(.title.bold())
                 #endif
-                rangePicker
-                CalendarActuals(blocks: calendarVisibility.filter(plans), sessions: sessions, allBlocks: plans) { data in
-                    let visible = calendarVisibility.filter(plans)
-                    if data.available {
-                        let now = Date()
-                        let comparison = DayLedgerComparison(
-                            period: DateInterval(start: periodStart, end: now),
-                            plans: visible.filter { !$0.isUnplannedTimeLog }.map { DayLedgerEntry(plan: $0) },
-                            actuals: data.entries,
-                            finishedBy: now,
-                            matches: { $0.atMinutePrecision.matches($1.atMinutePrecision) }
-                        )
-                        if !comparison.plans.isEmpty || !comparison.actuals.isEmpty {
-                            Card { LedgerSummary(data: comparison, title: "Scheduled and recorded · finished slots") }
-                        }
-                    }
-                    ObservedHabitsCard(entries: data.entries, blocks: visible, days: range.days)
-                }
 
-                SectionHeader("Interruptions")
-                InterruptionLog(since: periodStart)
+                header
 
-                if records.isEmpty {
-                    EmptyStateView(
-                        symbol: "chart.bar.doc.horizontal",
-                        title: "No focus sessions in this period",
-                        message: "Timed focus sessions appear here when you use the Focus timer."
-                    )
+                if page == .overview {
+                    overview
                 } else {
-                    tiles(overview)
-                    periodComparison(records, previous: previousRecords)
-                    machinePresenceCard(machineRecords)
-                    summaryCard(records)
-                    sessionPatterns(overview)
-                    dailyChart(records)
-                    workTable(
-                        title: "Projects",
-                        subtitle: "Time, completion, and interruption load",
-                        stats: engine.byProject(records)
-                    )
-                    workTable(
-                        title: "Tags",
-                        subtitle: "Compare the contexts you chose across projects",
-                        stats: engine.byTag(records)
-                    )
-                    distractionLeaderboard(records)
-                    distractionTiming(records)
-                    originSplit(records)
-                    hourChart(records)
-                    weekdayChart(records)
-                    goalTable(records)
-                    exportCard(records)
+                    focusTrends(records)
                 }
             }
             .padding(Space.lg)
-            .frame(maxWidth: 820)
+            .frame(maxWidth: 660, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(theme.canvas)
@@ -165,6 +120,116 @@ public struct AnalyticsScreen: View {
             defaultFilename: exporting?.defaultFileName()
         ) { _ in
             exporting = nil
+        }
+    }
+
+    private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.sm) {
+                pagePicker.fixedSize()
+                Spacer(minLength: 0)
+                historyControls
+            }
+            VStack(alignment: .leading, spacing: Space.sm) {
+                pagePicker
+                historyControls
+            }
+        }
+    }
+
+    private var pagePicker: some View {
+        Picker("Analysis view", selection: $page) {
+            Text("Overview").tag(Page.overview)
+            Text("Focus trends").tag(Page.focusTrends)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 270)
+    }
+
+    private var historyControls: some View {
+        HStack(spacing: Space.xs) {
+            Picker("Date range", selection: $range) {
+                ForEach(Range.allCases) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .onChange(of: range) { summary = nil }
+
+            if !records.isEmpty {
+                Menu("Export", systemImage: "square.and.arrow.up") {
+                    ForEach(ExportFormat.allCases) { format in
+                        Button(format.label, systemImage: format.symbolName) { exporting = format }
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .accessibilityLabel("Export history")
+                .accessibilityIdentifier("anchor.analysis.export")
+            }
+        }
+        .fixedSize()
+    }
+
+    private var overview: some View {
+        let visible = calendarVisibility.filter(plans)
+        return CalendarActuals(blocks: visible, sessions: sessions, allBlocks: plans) { data in
+            VStack(alignment: .leading, spacing: Space.lg) {
+                if data.available {
+                    let now = Date()
+                    let comparison = DayLedgerComparison(
+                        period: DateInterval(start: periodStart, end: now),
+                        plans: visible.filter { !$0.isUnplannedTimeLog }.map { DayLedgerEntry(plan: $0) },
+                        actuals: data.entries,
+                        finishedBy: now,
+                        matches: { $0.atMinutePrecision.matches($1.atMinutePrecision) }
+                    )
+                    Card {
+                        if comparison.plans.isEmpty && comparison.actuals.isEmpty {
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text("Plan vs. actual").font(.headline)
+                                Text("Your finished time blocks will appear here.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(theme.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            LedgerSummary(data: comparison, title: "Plan vs. actual")
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    Text("Interruptions").font(.headline)
+                    InterruptionLog(since: periodStart)
+                }
+                ObservedHabitsCard(entries: data.entries, blocks: visible, days: range.days)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func focusTrends(_ records: [SessionRecord]) -> some View {
+        if records.isEmpty {
+            Text("Timed sessions will appear here after you use Focus.")
+                .font(.subheadline)
+                .foregroundStyle(theme.textSecondary)
+        } else {
+            let overview = engine.overview(records)
+            tiles(overview)
+            dailyChart(records)
+            periodComparison(records, previous: previousRecords)
+            machinePresenceCard(machineRecords)
+            summaryCard(records)
+            sessionPatterns(overview)
+            workTable(title: "Projects", subtitle: "Time, completion, and interruption load", stats: engine.byProject(records))
+            workTable(title: "Tags", subtitle: "Compare the contexts you chose across projects", stats: engine.byTag(records))
+            distractionLeaderboard(records)
+            distractionTiming(records)
+            originSplit(records)
+            hourChart(records)
+            weekdayChart(records)
+            goalTable(records)
         }
     }
 
@@ -257,25 +322,6 @@ public struct AnalyticsScreen: View {
                     presenceMetric("Abandoned", "\(overview.abandonedCount)", theme.negative)
                 }
             }
-        }
-    }
-
-    // MARK: Range
-
-    private var rangePicker: some View {
-        HStack(spacing: Space.xs) {
-            ForEach(Range.allCases) { option in
-                Button {
-                    withAnimation(Motion.snappy) {
-                        range = option
-                        summary = nil
-                    }
-                } label: {
-                    Chip(option.label, isSelected: range == option)
-                }
-                .buttonStyle(.plain)
-            }
-            Spacer()
         }
     }
 
@@ -794,29 +840,5 @@ public struct AnalyticsScreen: View {
         }
     }
 
-    private func exportCard(_ records: [SessionRecord]) -> some View {
-        Card {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                SectionHeader(
-                    "Export",
-                    subtitle: "Your history, in formats you control"
-                )
-                FlowRow(spacing: Space.xs) {
-                    ForEach(ExportFormat.allCases) { format in
-                        Button {
-                            exporting = format
-                        } label: {
-                            Chip(format.label, symbol: format.symbolName)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Text("Exports stay on this device until you choose where to save or share them.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(theme.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
 }
 #endif
