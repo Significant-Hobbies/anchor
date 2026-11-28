@@ -12,6 +12,58 @@ public struct DailyChecklist: Codable, Equatable {
     }
 
     public fileprivate(set) var items: [Item] = []
+    // Optional for files saved before checklist history was introduced.
+    fileprivate var archivedItems: [Item]?
+
+    public struct History: Equatable {
+        public struct Day: Equatable, Identifiable {
+            public let date: Date
+            public let items: [Item]
+            public var id: Date { date }
+        }
+
+        public struct ItemTotal: Equatable, Identifiable {
+            public let title: String
+            public let count: Int
+            public var id: String { title.lowercased() }
+        }
+
+        public let days: [Day]
+        public let itemTotals: [ItemTotal]
+        public var completions: Int { itemTotals.reduce(0) { $0 + $1.count } }
+    }
+
+    public func history(in period: DateInterval, timeZone: TimeZone = .current) -> History {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let start = calendar.startOfDay(for: period.start)
+        let end = calendar.startOfDay(for: period.end)
+        var itemsByDay: [Date: [String: Item]] = [:]
+        var totals: [String: History.ItemTotal] = [:]
+        for item in items + (archivedItems ?? []) {
+            let dates = item.checkedDates.compactMap { key -> Date? in
+                let parts = key.split(separator: "-").compactMap { Int($0) }
+                guard parts.count == 3,
+                      let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+                      date >= start, date <= end,
+                      Self.dateKey(for: date, timeZone: timeZone) == key else { return nil }
+                return date
+            }
+            let key = item.title.lowercased()
+            let newDates = dates.filter { itemsByDay[$0]?[key] == nil }
+            guard !newDates.isEmpty else { continue }
+            let previous = totals[key]
+            totals[key] = .init(title: previous?.title ?? item.title, count: (previous?.count ?? 0) + newDates.count)
+            for date in newDates { itemsByDay[date, default: [:]][key] = item }
+        }
+        let days = itemsByDay.map { date, items in
+            History.Day(date: date, items: items.values.sorted { $0.title.lowercased() < $1.title.lowercased() })
+        }.sorted { $0.date > $1.date }
+        let itemTotals = totals.values.sorted {
+            $0.count == $1.count ? $0.id < $1.id : $0.count > $1.count
+        }
+        return History(days: days, itemTotals: itemTotals)
+    }
 
     public static func dateKey(for date: Date, timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
@@ -48,7 +100,13 @@ public struct DailyChecklistStore {
     }
 
     public func remove(_ id: UUID) throws -> DailyChecklist {
-        try update { $0.items.removeAll { $0.id == id } }
+        try update { checklist in
+            guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { return }
+            let item = checklist.items.remove(at: index)
+            if !item.checkedDates.isEmpty {
+                checklist.archivedItems = (checklist.archivedItems ?? []) + [item]
+            }
+        }
     }
 
     public enum EditError: Error {

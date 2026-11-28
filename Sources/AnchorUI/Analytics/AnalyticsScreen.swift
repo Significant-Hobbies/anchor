@@ -20,7 +20,7 @@ public struct AnalyticsScreen: View {
     @State private var page: Page = .overview
 
     private enum Page {
-        case overview, focusTrends
+        case overview, checklist, focusTrends
     }
     @State private var summary: String?
     @State private var isSummarising = false
@@ -102,9 +102,12 @@ public struct AnalyticsScreen: View {
 
                 header
 
-                if page == .overview {
+                switch page {
+                case .overview:
                     overview
-                } else {
+                case .checklist:
+                    ChecklistInsightsView(periodStart: periodStart)
+                case .focusTrends:
                     focusTrends(records)
                 }
             }
@@ -140,11 +143,12 @@ public struct AnalyticsScreen: View {
     private var pagePicker: some View {
         Picker("Analysis view", selection: $page) {
             Text("Overview").tag(Page.overview)
+            Text("Checklist").tag(Page.checklist)
             Text("Focus trends").tag(Page.focusTrends)
         }
         .labelsHidden()
         .pickerStyle(.segmented)
-        .frame(maxWidth: 270)
+        .frame(maxWidth: 320)
     }
 
     private var historyControls: some View {
@@ -158,7 +162,7 @@ public struct AnalyticsScreen: View {
             .pickerStyle(.menu)
             .onChange(of: range) { summary = nil }
 
-            if !records.isEmpty {
+            if page != .checklist && !records.isEmpty {
                 Menu("Export", systemImage: "square.and.arrow.up") {
                     ForEach(ExportFormat.allCases) { format in
                         Button(format.label, systemImage: format.symbolName) { exporting = format }
