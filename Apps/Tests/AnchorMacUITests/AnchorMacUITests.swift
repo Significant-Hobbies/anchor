@@ -156,6 +156,34 @@ final class AnchorMacUITests: XCTestCase {
     }
 
     @MainActor
+    func testChecklistSavesCheckmarksAcrossRelaunch() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "checklist")
+        app.launch()
+
+        let checklist = app.buttons["anchor.mac.nav.checklist"]
+        XCTAssertTrue(checklist.waitForExistence(timeout: 4))
+        checklist.click()
+        let field = app.textFields.ci("New checklist item")
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+        field.click()
+        field.typeText("Review the plan")
+        app.buttons.ci("Add").click()
+
+        let item = app.buttons.ci("Review the plan")
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        item.click()
+        XCTAssertEqual(item.value as? String, "Checked")
+
+        app.terminate()
+        app.launch()
+        checklist.click()
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        XCTAssertEqual(item.value as? String, "Checked")
+    }
+
+    @MainActor
     func testEmptyAnalysisOmitsRecurringActivities() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
