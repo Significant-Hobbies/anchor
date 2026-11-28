@@ -21,6 +21,29 @@ struct DailyChecklistTests {
         #expect(try Data(contentsOf: backup) == invalid)
     }
 
+    @Test func historyReadsLegacyFilesAndPreservesCompletionsWhenAnItemIsRemoved() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let id = UUID()
+        let oldFile = """
+            {"items":[{"id":"\(id)","title":"Plan tomorrow","checkedDates":["2026-11-26","2026-11-27","2026-11-28"]}]}
+            """
+        try Data(oldFile.utf8).write(to: url.appendingPathExtension("daily-checklist.json"))
+        let store = DailyChecklistStore(storeURL: url)
+        let timeZone = try #require(TimeZone(identifier: "Asia/Kolkata"))
+        let formatter = ISO8601DateFormatter()
+        let now = try #require(formatter.date(from: "2026-11-27T19:00:00+05:30"))
+        let period = DateInterval(start: now.addingTimeInterval(-86_400), end: now)
+        let oldHistory = try store.load().history(in: period, timeZone: timeZone)
+        #expect(oldHistory.completions == 2 && oldHistory.days.count == 2)
+        #expect(oldHistory.itemTotals.first?.title == "Plan tomorrow")
+        #expect(oldHistory.itemTotals.first?.count == 2)
+        #expect(try store.remove(id).items.isEmpty)
+        #expect(try store.load().history(in: period, timeZone: timeZone) == oldHistory)
+    }
+
     @Test func recurringItemsPersistAndOnlyTheLastTwoLocalDatesCanBeChecked() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

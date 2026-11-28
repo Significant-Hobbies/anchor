@@ -3,16 +3,17 @@ import AnchorCore
 import SwiftData
 import SwiftUI
 
+extension Notification.Name {
+    static let dailyChecklistChanged = Self("anchor.dailyChecklist.changed")
+}
+
 struct DailyChecklistScreen: View {
     @Environment(\.modelContext) private var context
     @Environment(\.anchorTheme) private var theme
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                #if os(macOS)
-                Text("Daily checklist").font(.title.bold())
-                #endif
+            Group {
                 if let url = context.plannerSidecarURL {
                     DailyChecklistView(store: DailyChecklistStore(storeURL: url))
                 } else {
@@ -21,7 +22,7 @@ struct DailyChecklistScreen: View {
                 }
             }
             .padding(Space.lg)
-            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(theme.canvas)
@@ -41,48 +42,22 @@ private struct DailyChecklistView: View {
     @State private var message: String?
     var body: some View {
         TimelineView(.everyMinute) { clock in
-            let dates = DailyChecklist.availableDates(at: clock.date)
-            let key = yesterday ? (dates.last ?? "") : (dates.first ?? "")
-            Card {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    if let checklist {
-                        HStack(spacing: Space.sm) {
-                            Picker("Checklist day", selection: $yesterday) {
-                                Text("Today").tag(false)
-                                Text("Yesterday").tag(true)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 250)
-                            Spacer(minLength: 0)
-                            if !checklist.items.isEmpty || isEditing {
-                                Button(isEditing ? "Done" : "Edit") { isEditing.toggle() }
-                            }
-                        }
-
-                        ForEach(checklist.items) { item in
-                            row(item, date: key)
-                            Divider()
-                        }
-
-                        HStack(spacing: Space.xs) {
-                            TextField("New checklist item", text: $title)
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit(add)
-                            Button("Add", action: add)
-                                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-
-                    if let message {
-                        Text(message).font(.footnote).foregroundStyle(theme.caution)
-                    }
-                    if checklist == nil {
-                        if canRecover {
-                            Button("Start a new checklist") { save { try store.recover() } }
-                        } else {
-                            Button("Retry", action: reload)
-                        }
+            let calendar = Calendar.current
+            let day = yesterday ? calendar.date(byAdding: .day, value: -1, to: clock.date) ?? clock.date : clock.date
+            let key = DailyChecklist.dateKey(for: day)
+            VStack(alignment: .leading, spacing: Space.md) {
+                header(day)
+                if let checklist {
+                    checklistRows(checklist.items, day: key)
+                }
+                if let message {
+                    Text(message).font(.footnote).foregroundStyle(theme.caution)
+                }
+                if checklist == nil {
+                    if canRecover {
+                        Button("Start a new checklist") { save { try store.recover() } }
+                    } else {
+                        Button("Retry", action: reload)
                     }
                 }
             }
@@ -91,11 +66,99 @@ private struct DailyChecklistView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reload() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
+    }
+
+    private func header(_ day: Date) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: Space.md) {
+                heading(day)
+                Spacer(minLength: 0)
+                dayPicker.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: Space.sm) {
+                heading(day)
+                dayPicker
+            }
+        }
+        .padding(.bottom, Space.xs)
+    }
+
+    private func heading(_ day: Date) -> some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            #if os(macOS)
+            Text("Daily checklist").font(.title.weight(.semibold))
+            #endif
+            Text(day, format: .dateTime.weekday(.wide).month(.wide).day())
+                .font(.subheadline)
+                .foregroundStyle(theme.textSecondary)
+        }
+    }
+
+    private var dayPicker: some View {
+        Picker("Checklist day", selection: $yesterday) {
+            Text("Today").tag(false)
+            Text("Yesterday").tag(true)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+    }
+
+    private func checklistRows(_ items: [DailyChecklist.Item], day: String) -> some View {
+        let completed = items.count(where: { $0.isChecked(on: day) })
+        return VStack(alignment: .leading, spacing: 0) {
+            if !items.isEmpty {
+                HStack {
+                    Text("\(completed) of \(items.count) complete")
+                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .foregroundStyle(completed == items.count ? theme.positive : theme.textSecondary)
+                    Spacer()
+                    Button(isEditing ? "Done" : "Edit") { isEditing.toggle() }
+                        .buttonStyle(.plain)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.leading, Space.sm)
+                        .frame(minHeight: rowHeight)
+                }
+                Divider()
+            }
+
+            ForEach(items) { item in
+                row(item, date: day)
+                Divider()
+                    .padding(.leading, Space.xl)
+            }
+
+            composer
+                .padding(.top, items.isEmpty ? 0 : Space.md)
+        }
+    }
+
+    private var composer: some View {
+        HStack(spacing: Space.sm) {
+            Image(systemName: "plus")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(theme.textSecondary)
+                .accessibilityHidden(true)
+            TextField("New checklist item", text: $title)
+                .textFieldStyle(.plain)
+                .onSubmit(add)
+            Button("Add", action: add)
+                .buttonStyle(QuietButtonStyle(expands: false))
+                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, Space.xs)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: Radius.sm))
+        .overlay {
+            RoundedRectangle(cornerRadius: Radius.sm)
+                .strokeBorder(theme.hairline, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
     }
 
     private var rowHeight: CGFloat {
         #if os(macOS)
-        32
+        42
         #else
         44
         #endif
@@ -107,19 +170,20 @@ private struct DailyChecklistView: View {
             Button {
                 save { try store.setChecked(!isChecked, itemID: item.id, on: date) }
             } label: {
-                HStack(spacing: Space.xs) {
+                HStack(spacing: Space.sm) {
                     Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                        .font(.body.weight(.medium))
+                        .frame(width: 20)
                         .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
                         .accessibilityHidden(true)
                     Text(item.title)
-                        .strikethrough(isChecked)
                         .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ChecklistRowStyle())
             .accessibilityValue(isChecked ? "Checked" : "Unchecked")
 
             if isEditing {
@@ -159,6 +223,7 @@ private struct DailyChecklistView: View {
         do {
             checklist = try change()
             message = nil
+            NotificationCenter.default.post(name: .dailyChecklistChanged, object: nil)
             return true
         } catch DailyChecklistStore.EditError.dateClosed {
             message = "You can only check items for today and yesterday."
@@ -170,6 +235,20 @@ private struct DailyChecklistView: View {
             message = "Couldn’t save the checklist. Try again."
         }
         return false
+    }
+}
+
+private struct ChecklistRowStyle: ButtonStyle {
+    @Environment(\.anchorTheme) private var theme
+    @State private var isHovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                configuration.isPressed || isHovering ? theme.surfaceRaised : Color.clear,
+                in: RoundedRectangle(cornerRadius: Radius.sm)
+            )
+            .onHover { isHovering = $0 }
     }
 }
 #endif
