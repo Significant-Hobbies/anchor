@@ -1,5 +1,6 @@
 #if !os(watchOS)
 import AnchorCore
+import Charts
 import SwiftData
 import SwiftUI
 
@@ -9,6 +10,7 @@ struct ChecklistInsightsView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     let periodStart: Date
+    var onOpenDetails: (() -> Void)? = nil
     @State private var checklist: DailyChecklist?
     @State private var loadFailed = false
 
@@ -20,12 +22,11 @@ struct ChecklistInsightsView: View {
                     .foregroundStyle(theme.textSecondary)
             } else if let checklist {
                 let history = checklist.history(in: DateInterval(start: periodStart, end: max(periodStart, clock.date)))
-                if history.days.isEmpty {
-                    Text("No checklist completions in this period.")
-                        .font(.subheadline)
-                        .foregroundStyle(theme.textSecondary)
-                } else {
-                    content(history)
+                VStack(alignment: .leading, spacing: Space.lg) {
+                    ChecklistActivityChart(history: history, now: clock.date, onOpenDetails: onOpenDetails)
+                    if onOpenDetails == nil && !history.days.isEmpty {
+                        content(history)
+                    }
                 }
             } else if loadFailed {
                 Label("Couldn’t open checklist history.", systemImage: "exclamationmark.triangle")
@@ -43,46 +44,84 @@ struct ChecklistInsightsView: View {
 
     private func content(_ history: DailyChecklist.History) -> some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            Card {
-                HStack(alignment: .top, spacing: Space.xl) {
-                    metric("Completions", count: history.completions)
-                    metric("Days with checks", count: history.days.count)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            VStack(alignment: .leading, spacing: Space.sm) {
-                Text("By item").font(.headline)
-                ForEach(history.itemTotals) { item in
-                    HStack {
-                        Text(item.title)
-                        Spacer()
-                        Text(item.count, format: .number)
-                            .monospacedDigit()
-                            .foregroundStyle(theme.textSecondary)
-                            .accessibilityLabel(item.count == 1 ? "1 completion" : "\(item.count) completions")
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
-
-            LazyVStack(alignment: .leading, spacing: Space.md) {
-                Text("History").font(.headline)
-                ForEach(history.days) { day in
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        Text(day.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day().year())
-                            .font(.subheadline.weight(.semibold))
-                        ForEach(day.items) { item in
-                            Label(item.title, systemImage: "checkmark")
-                                .labelStyle(.titleAndIcon)
-                                .font(.subheadline)
-                                .foregroundStyle(theme.textSecondary)
-                        }
+            if !history.itemTotals.isEmpty {
+                Card {
+                    HStack(alignment: .top, spacing: Space.xl) {
+                        metric("Completions", count: history.completions)
+                        metric("Days with checks", count: history.daysWithChecks)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, Space.xs)
-                    .overlay(alignment: .top) { Divider() }
                 }
+            }
+            if !history.numbers.isEmpty {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    Text("Numbers").font(.headline)
+                    ForEach(history.numbers) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: Space.xxs) {
+                                Text(item.title)
+                                Text(item.count == 1 ? "1 reading" : "\(item.count) readings")
+                                    .font(.caption)
+                                    .foregroundStyle(theme.textSecondary)
+                            }
+                            Spacer()
+                            Text("\(item.average.formatted(Self.numberFormat)) avg")
+                                .monospacedDigit()
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+
+            if !history.itemTotals.isEmpty { checks(history) }
+
+            datedHistory(history)
+        }
+    }
+
+    private static let numberFormat = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...8))
+
+    private func checks(_ history: DailyChecklist.History) -> some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text("By checkbox").font(.headline)
+            ForEach(history.itemTotals) { item in
+                HStack {
+                    Text(item.title)
+                    Spacer()
+                    Text(item.count, format: .number)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textSecondary)
+                        .accessibilityLabel(item.count == 1 ? "1 completion" : "\(item.count) completions")
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func datedHistory(_ history: DailyChecklist.History) -> some View {
+        LazyVStack(alignment: .leading, spacing: Space.md) {
+            Text("History").font(.headline)
+            ForEach(history.days) { day in
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(day.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day().year())
+                        .font(.subheadline.weight(.semibold))
+                    ForEach(day.items) { item in
+                        HStack {
+                            Label(item.title, systemImage: item.number == nil ? "checkmark" : "number")
+                            if let number = item.number {
+                                Spacer()
+                                Text(number, format: Self.numberFormat).monospacedDigit()
+                            }
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(theme.textSecondary)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, Space.xs)
+                .overlay(alignment: .top) { Divider() }
             }
         }
     }
@@ -103,6 +142,76 @@ struct ChecklistInsightsView: View {
         } catch {
             checklist = nil
             loadFailed = true
+        }
+    }
+}
+
+private struct ChecklistActivityChart: View {
+    @Environment(\.anchorTheme) private var theme
+    let history: DailyChecklist.History
+    let now: Date
+    let onOpenDetails: (() -> Void)?
+
+    private struct Point: Identifiable {
+        let id: String
+        let date: Date
+        let count: Int
+    }
+
+    var body: some View {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        let counts = Dictionary(uniqueKeysWithValues: history.days.map { (DailyChecklist.dateKey(for: $0.date), $0.items.count) })
+        let points = (-6...0).compactMap { offset -> Point? in
+            guard let date = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
+            let key = DailyChecklist.dateKey(for: date)
+            return Point(id: key, date: date, count: counts[key, default: 0])
+        }
+        let total = points.reduce(0) { $0 + $1.count }
+        let maxCount = max(2, points.map(\.count).max() ?? 0)
+        let dates = Dictionary(uniqueKeysWithValues: points.map { ($0.id, $0.date) })
+
+        Card {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text("Checklist activity").font(.headline)
+                        Text(total == 1 ? "1 entry in the last 7 days" : "\(total) entries in the last 7 days")
+                            .font(.subheadline)
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                    Spacer()
+                    if let onOpenDetails {
+                        Button("History", action: onOpenDetails)
+                            .buttonStyle(.plain)
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityLabel("Checklist history")
+                    }
+                }
+                Chart(points) { point in
+                    BarMark(x: .value("Day", point.id), y: .value("Entries", point.count))
+                        .foregroundStyle(theme.positive)
+                        .cornerRadius(3)
+                        .accessibilityLabel(point.date.formatted(.dateTime.weekday(.wide).day().month()))
+                        .accessibilityValue(String(point.count))
+                }
+                .chartXAxis {
+                    AxisMarks(values: points.map(\.id)) { value in
+                        if let key = value.as(String.self), let date = dates[key] {
+                            AxisValueLabel { Text(date, format: .dateTime.weekday(.abbreviated)) }
+                        }
+                    }
+                }
+                .chartYScale(domain: 0...maxCount)
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: [0, maxCount]) {
+                        AxisGridLine().foregroundStyle(theme.hairline)
+                        AxisValueLabel()
+                    }
+                }
+                .frame(height: 100)
+                .accessibilityLabel("Checklist entries over the last seven days")
+            }
         }
     }
 }

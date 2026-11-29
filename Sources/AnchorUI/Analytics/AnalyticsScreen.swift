@@ -203,6 +203,7 @@ public struct AnalyticsScreen: View {
                         }
                     }
                 }
+                ChecklistInsightsView(periodStart: periodStart) { page = .checklist }
                 VStack(alignment: .leading, spacing: Space.sm) {
                     Text("Interruptions").font(.headline)
                     InterruptionLog(since: periodStart)
@@ -215,6 +216,7 @@ public struct AnalyticsScreen: View {
     @ViewBuilder
     private func focusTrends(_ records: [SessionRecord]) -> some View {
         if records.isEmpty {
+            dailyChart(records)
             Text("Timed sessions will appear here after you use Focus.")
                 .font(.subheadline)
                 .foregroundStyle(theme.textSecondary)
