@@ -6,6 +6,7 @@ final class AnchorSystemDiagnostics: NSObject, MXMetricManagerSubscriber {
 
     @MainActor
     static func start() {
+        guard !DemoData.isRequested else { return }
         _ = subscriber
     }
 

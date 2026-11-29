@@ -20,6 +20,7 @@ struct AnchorDiagnosticsTests {
         diagnostics.addSystemEntries([reading, reading])
 
         let reopened = AnchorDiagnostics(directory: directory)
+        reopened.addSystemEntries([reading])
         let data = try reopened.export()
         let record = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let journal = try #require(record["journal"] as? [String: Any])

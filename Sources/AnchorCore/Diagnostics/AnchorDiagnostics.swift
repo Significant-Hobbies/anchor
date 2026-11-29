@@ -23,13 +23,13 @@ public final class AnchorDiagnostics {
     }
 
     public struct SystemEntry: Codable, Equatable, Sendable {
-        public let periodEnd: Date
+        public let periodEndMilliseconds: Int64
         public let crashes: Int
         public let signals: [Int]
         public let hangMilliseconds: [Int]
 
         public init(periodEnd: Date, crashes: Int, signals: [Int], hangMilliseconds: [Int]) {
-            self.periodEnd = periodEnd
+            periodEndMilliseconds = Int64((periodEnd.timeIntervalSince1970 * 1_000).rounded())
             self.crashes = crashes
             self.signals = signals
             self.hangMilliseconds = hangMilliseconds
@@ -51,12 +51,18 @@ public final class AnchorDiagnostics {
         let journal: Journal
     }
 
-    public static let shared = AnchorDiagnostics(directory: AnchorStore.storeURL().appendingPathExtension("diagnostics"))
+    public static let shared: AnchorDiagnostics = {
+        let directory = DemoData.isRequested
+            ? URL.temporaryDirectory.appending(path: "anchor-demo-diagnostics-" + UUID().uuidString)
+            : AnchorStore.storeURL().appendingPathExtension("diagnostics")
+        return AnchorDiagnostics(directory: directory)
+    }()
     private let directory: URL
     private let launchID = UUID()
     private let signposter = OSSignposter(subsystem: "com.significanthobbies.anchor", category: "diagnostics")
     private var journal: Journal
     private var writeFailed = false
+    private var directoryReady = false
 
     init(directory: URL) {
         self.directory = directory
@@ -89,7 +95,7 @@ public final class AnchorDiagnostics {
         let unseen = entries.filter { !journal.system.contains($0) }
         guard !unseen.isEmpty else { return }
         for entry in unseen where !journal.system.contains(entry) { journal.system.append(entry) }
-        journal.system.sort { $0.periodEnd < $1.periodEnd }
+        journal.system.sort { $0.periodEndMilliseconds < $1.periodEndMilliseconds }
         if journal.system.count > 24 { journal.system.removeFirst(journal.system.count - 24) }
         persist()
     }
@@ -109,16 +115,20 @@ public final class AnchorDiagnostics {
 
     private func persist() {
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            var localDirectory = directory
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try localDirectory.setResourceValues(values)
+            if !directoryReady {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                var localDirectory = directory
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try localDirectory.setResourceValues(values)
+                directoryReady = true
+            }
             let data = try Self.encoder().encode(journal)
             try data.write(to: directory.appending(path: "journal.json"), options: .atomic)
             writeFailed = false
         } catch {
+            directoryReady = false
             writeFailed = true
         }
     }
