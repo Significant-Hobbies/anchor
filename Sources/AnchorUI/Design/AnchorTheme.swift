@@ -273,6 +273,12 @@ public extension View {
 
 /// One spacing scale, used everywhere. Values are multiples of 4 so optical
 /// alignment stays predictable across the two platforms.
+enum AnchorTypography {
+    static let pageTitle = Font.system(.title, design: .rounded).weight(.semibold)
+    static let sectionTitle = Font.headline
+    static let control = Font.subheadline.weight(.semibold)
+}
+
 public enum Space {
     public static let xxs: CGFloat = 4
     public static let xs: CGFloat = 8

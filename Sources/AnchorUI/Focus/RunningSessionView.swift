@@ -32,7 +32,7 @@ public struct RunningSessionView: View {
                     Text("Up next · " + nextBlock.title + " · " + nextBlock.plannedStart.formatted(date: Calendar.current.isDateInToday(nextBlock.plannedStart) ? .omitted : .abbreviated, time: .shortened))
                         .font(.subheadline).foregroundStyle(theme.textSecondary)
                 } else {
-                    Text("Nothing else scheduled").font(.caption).foregroundStyle(theme.textSecondary)
+                    Text("Nothing else scheduled").font(.subheadline).foregroundStyle(theme.textSecondary)
                 }
 
                 FocusRing(
@@ -99,7 +99,7 @@ public struct RunningSessionView: View {
                 .foregroundStyle(AnchorTheme.tint(goal.tintIndex))
             }
             Text(headline)
-                .font(.system(.title2, design: .rounded).weight(.semibold))
+                .font(AnchorTypography.pageTitle)
                 .foregroundStyle(theme.textPrimary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)

@@ -80,6 +80,12 @@ enum TimetableLayout {
 
 }
 
+private func calendarEntryTitleFont(height: CGFloat, compact: Bool) -> Font {
+    if height < 22 { return .caption2.weight(.semibold) }
+    if height < 38 || compact { return .caption.weight(.semibold) }
+    return AnchorTypography.control
+}
+
 private struct SlotTimeRange: View {
     let category: ActivityCategory
     let start: Date
@@ -251,13 +257,15 @@ struct DayTimetable: View {
                            onExplain: { onExplain(entry.block) }, onLogActual: { onLogActual(entry.block) })
     }
 
-    private func doneCard(_ item: DayLedgerEntry, height: CGFloat = 70) -> some View {
+    private func doneCard(_ item: DayLedgerEntry, height: CGFloat = 70, compact: Bool = false) -> some View {
         let category = activityTags[item.title] ?? .suggestion(for: item.title)
         return Button { if interaction.acceptsTap { actuals.edit(item) } } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 3) {
                     Image(systemName: category.calendarSymbol).font(.caption2).accessibilityHidden(true)
-                    Text(item.title).font(height < 38 ? .caption2.weight(.semibold) : .subheadline.weight(.semibold)).lineLimit(height < 38 ? 1 : 2)
+                    Text(item.title)
+                        .font(calendarEntryTitleFont(height: height, compact: compact))
+                        .lineLimit(height < 56 ? 1 : 2)
                 }
                 .inlineSlotTime(SlotTimeRange(category: category, start: item.start, end: item.end),
                                 when: height < 38 && actuals.recordedIDs.contains(item.id))
@@ -339,7 +347,7 @@ struct DayTimetable: View {
                     let width = max(1, (gridWidth - CGFloat(lane.laneCount - 1) * Space.xxs) / CGFloat(lane.laneCount))
                     let bounds = cardBounds(start: item.start, end: item.end)
                     let height = bounds.end - bounds.start
-                    doneCard(item, height: height)
+                    doneCard(item, height: height, compact: width < 180)
                     .frame(width: width, height: height)
                     .modifier(CalendarEntryGesture(interaction: interaction) { point, resize, keepsTime in
                         drop(CalendarDrag(id: item.id, source: .actual, resizing: resize, keepsTime: keepsTime), at: point)
@@ -602,7 +610,7 @@ private struct TimetableBlockCard: View {
                                         showsLabel: !compact && height >= 38 && block.plannedEnd <= Date(), acceptsTap: { interaction.acceptsTap })
                     Button { if interaction.acceptsTap { showsActions = true } } label: {
                         Label(block.title, systemImage: category.calendarSymbol)
-                            .font(height < 38 ? .caption2.weight(.semibold) : compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
+                            .font(calendarEntryTitleFont(height: height, compact: compact))
                             .foregroundStyle(Color.black.opacity(0.91))
                             .lineLimit(height < 56 ? 1 : 2)
                             .multilineTextAlignment(.leading)

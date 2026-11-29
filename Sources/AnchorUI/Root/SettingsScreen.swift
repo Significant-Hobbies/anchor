@@ -56,7 +56,7 @@ public struct SettingsScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 #if os(macOS)
-                Text("Settings").font(.largeTitle.weight(.semibold))
+                Text("Settings").font(AnchorTypography.pageTitle)
                 #endif
                 Card(padding: Space.md) {
                     VStack(alignment: .leading, spacing: Space.sm) {
@@ -92,7 +92,7 @@ public struct SettingsScreen: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("More settings").font(.subheadline.weight(.semibold))
+                    Text("More settings").font(AnchorTypography.sectionTitle)
                         .foregroundStyle(theme.textSecondary).padding(.bottom, Space.xs)
                     detailRow(.projects).accessibilityIdentifier("anchor.settings.manage-metadata")
                     Divider()
