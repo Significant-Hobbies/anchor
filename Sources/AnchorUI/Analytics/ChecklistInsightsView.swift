@@ -144,7 +144,12 @@ struct ChecklistInsightsView: View {
     private func reload() {
         guard let url = context.plannerSidecarURL else { return }
         do {
-            checklist = try DailyChecklistStore(storeURL: url).load()
+            let store = DailyChecklistStore(storeURL: url)
+            #if os(macOS)
+            checklist = try AnchorDiagnostics.shared.measure(.checklistAnalysisLoad) { try store.load() }
+            #else
+            checklist = try store.load()
+            #endif
             loadFailed = false
         } catch {
             checklist = nil

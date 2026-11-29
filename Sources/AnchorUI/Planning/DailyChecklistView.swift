@@ -288,7 +288,11 @@ private struct DailyChecklistView: View {
     @discardableResult
     private func save(_ change: () throws -> DailyChecklist) -> Bool {
         do {
+            #if os(macOS)
+            checklist = try AnchorDiagnostics.shared.measure(.checklistSave, change)
+            #else
             checklist = try change()
+            #endif
             message = nil
             NotificationCenter.default.post(name: .dailyChecklistChanged, object: nil)
             return true
