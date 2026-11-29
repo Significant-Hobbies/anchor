@@ -154,7 +154,9 @@ public struct SettingsScreen: View {
                     }
                 }
                 #if os(macOS)
-                .frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: 560)
+                .frame(minWidth: 480, idealWidth: 560,
+                       minHeight: selected == .diagnostics ? 280 : 420,
+                       idealHeight: selected == .diagnostics ? 340 : 560)
                 #endif
                 .anchorTheme()
             }

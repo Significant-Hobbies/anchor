@@ -14,6 +14,7 @@ final class WindowRecorder: NSObject, ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var message: String?
     @Published private(set) var hasClip = false
+    @Published private(set) var isSaving = false
 
     private var stream: SCStream?
     private var output: SCRecordingOutput?
@@ -32,6 +33,10 @@ final class WindowRecorder: NSObject, ObservableObject {
         picker.add(self)
         picker.isActive = true
         picker.present(using: .window)
+    }
+
+    func cancelSelection() {
+        if phase == .choosing { finish(message: nil) }
     }
 
     private func begin(_ filter: SCContentFilter) async {
@@ -87,23 +92,28 @@ final class WindowRecorder: NSObject, ObservableObject {
     }
 
     func saveClip() {
-        guard hasClip, let clipURL else { return }
+        guard hasClip, !isSaving, let clipURL else { return }
+        isSaving = true
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.nameFieldStringValue = "Anchor recording.mp4"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        do {
-            let data = try Data(contentsOf: clipURL, options: .mappedIfSafe)
-            try data.write(to: destination, options: .atomic)
-            discardClip()
-            message = "Recording saved."
-        } catch {
-            message = "Couldn’t save the recording. Try another location."
+        panel.begin { [weak self] response in
+            guard let self else { return }
+            isSaving = false
+            guard response == .OK, let destination = panel.url else { return }
+            do {
+                let data = try Data(contentsOf: clipURL, options: .mappedIfSafe)
+                try data.write(to: destination, options: .atomic)
+                discardClip()
+                message = "Recording saved."
+            } catch {
+                message = "Couldn’t save the recording. Try another location."
+            }
         }
     }
 
     func discardClip() {
-        guard hasClip else { return }
+        guard hasClip, !isSaving else { return }
         removeTemporaryClip()
         message = nil
     }
@@ -177,7 +187,9 @@ extension WindowRecorder: SCRecordingOutputDelegate {
     nonisolated func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
         Task { @MainActor in
             guard output === recordingOutput else { return }
+            let activeStream = phase == .stopping ? nil : stream
             finish(message: "Recording ready to save.", keepClip: true)
+            try? await activeStream?.stopCapture()
         }
     }
 }
@@ -192,7 +204,7 @@ public struct AnchorRecordingCommands: Commands {
             Button("Stop Anchor Recording", action: recorder.stop)
                 .disabled(recorder.phase != .recording)
             Button("Save Anchor Recording…", action: recorder.saveClip)
-                .disabled(!recorder.hasClip)
+                .disabled(!recorder.hasClip || recorder.isSaving)
         }
     }
 }
