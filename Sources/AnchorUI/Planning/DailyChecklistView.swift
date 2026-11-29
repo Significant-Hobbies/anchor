@@ -52,11 +52,10 @@ private struct DailyChecklistView: View {
         TimelineView(.everyMinute) { clock in
             let calendar = Calendar.current
             let day = yesterday ? calendar.date(byAdding: .day, value: -1, to: clock.date) ?? clock.date : clock.date
-            let key = DailyChecklist.dateKey(for: day)
             VStack(alignment: .leading, spacing: Space.md) {
                 header(day)
                 if let checklist {
-                    checklistRows(checklist.items, day: key)
+                    checklistRows(checklist.items, day: day)
                 }
                 if let message {
                     Text(message).font(.footnote).foregroundStyle(theme.caution)
@@ -118,11 +117,13 @@ private struct DailyChecklistView: View {
             Text("Yesterday").tag(true)
         }
         .labelsHidden()
-        .pickerStyle(.segmented)
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("anchor.checklist.day")
     }
 
-    private func checklistRows(_ items: [DailyChecklist.Item], day: String) -> some View {
-        let completed = items.count(where: { $0.isChecked(on: day) || $0.number(on: day) != nil })
+    private func checklistRows(_ items: [DailyChecklist.Item], day: Date) -> some View {
+        let key = DailyChecklist.dateKey(for: day)
+        let completed = items.count(where: { $0.isChecked(on: key) || $0.number(on: key) != nil })
         let progressWord = items.contains(where: { $0.kind == .number }) ? "logged" : "complete"
         return VStack(alignment: .leading, spacing: 0) {
             if !items.isEmpty {
@@ -141,7 +142,7 @@ private struct DailyChecklistView: View {
             }
 
             ForEach(items) { item in
-                row(item, date: day)
+                row(item, date: key, week: weekLabel(item.weekResult(ending: day)))
                 Divider()
             }
 
@@ -213,16 +214,14 @@ private struct DailyChecklistView: View {
         #endif
     }
 
-    private func row(_ item: DailyChecklist.Item, date: String) -> some View {
+    private func row(_ item: DailyChecklist.Item, date: String, week: String) -> some View {
         HStack {
             switch item.kind {
             case .checkbox:
-                checkboxRow(item, date: date)
+                checkboxRow(item, date: date, week: week)
             case .number:
                 HStack(spacing: Space.sm) {
-                    Text(item.title)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    rowLabel(item.title, week: week)
                     let key = NumberDraftKey(item: item.id, date: date)
                     ChecklistNumberField(
                         title: item.title,
@@ -254,16 +253,14 @@ private struct DailyChecklistView: View {
         }
     }
 
-    private func checkboxRow(_ item: DailyChecklist.Item, date: String) -> some View {
+    private func checkboxRow(_ item: DailyChecklist.Item, date: String, week: String) -> some View {
         let isChecked = item.isChecked(on: date)
         return Button {
             save { try store.setChecked(!isChecked, itemID: item.id, on: date) }
         } label: {
             HStack(spacing: Space.sm) {
-                Text(item.title)
+                rowLabel(item.title, week: week)
                     .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                     .font(.title3.weight(.medium))
                     .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
@@ -273,7 +270,30 @@ private struct DailyChecklistView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(ChecklistRowStyle())
-        .accessibilityValue(isChecked ? "Checked" : "Unchecked")
+        .accessibilityLabel(item.title)
+        .accessibilityValue("\(isChecked ? "Checked" : "Unchecked"). \(week)")
+    }
+
+    private func rowLabel(_ title: String, week: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).fixedSize(horizontal: false, vertical: true)
+            Text(week)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(theme.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Space.xs)
+    }
+
+    private func weekLabel(_ result: DailyChecklist.Item.WeekResult) -> String {
+        switch result {
+        case .checked(let days):
+            return "\(days) of 7 days checked"
+        case .measured(let average, let days):
+            guard let average else { return "No readings in 7 days" }
+            let value = average.formatted(.number.precision(.significantDigits(1...8)))
+            return "7-day avg \(value) · \(days) logged"
+        }
     }
 
     private func add() {

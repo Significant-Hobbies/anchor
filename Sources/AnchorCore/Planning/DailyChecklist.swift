@@ -22,6 +22,26 @@ public struct DailyChecklist: Codable, Equatable {
         public func isChecked(on date: String) -> Bool {
             checkedDates.contains(date)
         }
+
+        public enum WeekResult: Equatable {
+            case checked(days: Int)
+            case measured(average: Double?, days: Int)
+        }
+
+        public func weekResult(ending day: Date, timeZone: TimeZone = .current) -> WeekResult {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let end = calendar.startOfDay(for: day)
+            let keys = (0..<7).compactMap { offset in
+                calendar.date(byAdding: .day, value: -offset, to: end)
+                    .map { DailyChecklist.dateKey(for: $0, timeZone: timeZone) }
+            }
+            if let numbers {
+                let values = keys.compactMap { numbers[$0] }
+                return .measured(average: DailyChecklist.mean(values), days: values.count)
+            }
+            return .checked(days: keys.count(where: checkedDates.contains))
+        }
     }
 
     public fileprivate(set) var items: [Item] = []
@@ -104,13 +124,16 @@ public struct DailyChecklist: Codable, Equatable {
         let numbers = measurements.values.compactMap { readings -> History.NumberSummary? in
             guard let first = readings.first else { return nil }
             let values = readings.compactMap(\.number)
-            let magnitude = values.map(abs).max() ?? 0
-            let average = magnitude > 0
-                ? (values.reduce(0) { $0 + $1 / magnitude } / Double(values.count)) * magnitude
-                : 0
+            guard let average = Self.mean(values) else { return nil }
             return .init(title: first.title, count: values.count, average: average)
         }.sorted { $0.id < $1.id }
         return History(days: days, itemTotals: itemTotals, numbers: numbers)
+    }
+
+    private static func mean(_ values: [Double]) -> Double? {
+        guard let magnitude = values.map(abs).max() else { return nil }
+        guard magnitude > 0 else { return 0 }
+        return (values.reduce(0) { $0 + $1 / magnitude } / Double(values.count)) * magnitude
     }
 
     public static func dateKey(for date: Date, timeZone: TimeZone = .current) -> String {

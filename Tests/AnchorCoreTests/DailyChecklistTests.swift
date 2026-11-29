@@ -3,6 +3,24 @@ import Testing
 @testable import AnchorCore
 
 struct DailyChecklistTests {
+    @Test func weekResultUsesSevenLocalDaysEndingOnTheSelectedDay() throws {
+        let zone = try #require(TimeZone(identifier: "America/New_York"))
+        let selected = try #require(ISO8601DateFormatter().date(from: "2026-03-10T02:00:00Z"))
+        let yesterday = selected.addingTimeInterval(-86_400)
+        let data = """
+            {"items":[
+              {"id":"\(UUID())","title":"Stretch","checkedDates":["2026-3-2","2026-3-3","2026-3-9","2026-3-10"]},
+              {"id":"\(UUID())","title":"Learn","checkedDates":[],"numbers":{"2026-3-2":8,"2026-3-3":2,"2026-3-9":0,"2026-3-10":20}},
+              {"id":"\(UUID())","title":"Read","checkedDates":[],"numbers":{}}
+            ]}
+            """
+        let items = try JSONDecoder().decode(DailyChecklist.self, from: Data(data.utf8)).items
+        #expect(items[0].weekResult(ending: selected, timeZone: zone) == .checked(days: 2))
+        #expect(items[1].weekResult(ending: selected, timeZone: zone) == .measured(average: 1, days: 2))
+        #expect(items[1].weekResult(ending: yesterday, timeZone: zone) == .measured(average: 5, days: 2))
+        #expect(items[2].weekResult(ending: selected, timeZone: zone) == .measured(average: nil, days: 0))
+    }
+
     @Test func renamingKeepsIdentityAndReadingsWithoutMergingHistory() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
