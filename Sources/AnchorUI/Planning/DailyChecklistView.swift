@@ -39,6 +39,13 @@ private struct DailyChecklistView: View {
     @State private var isEditing = false
     @State private var canRecover = false
     @State private var title = ""
+    @State private var kind: DailyChecklist.Item.Kind = .checkbox
+    @State private var numberDrafts: [NumberDraftKey: String] = [:]
+
+    private struct NumberDraftKey: Hashable {
+        let item: UUID
+        let date: String
+    }
     @State private var message: String?
     var body: some View {
         TimelineView(.everyMinute) { clock in
@@ -108,11 +115,12 @@ private struct DailyChecklistView: View {
     }
 
     private func checklistRows(_ items: [DailyChecklist.Item], day: String) -> some View {
-        let completed = items.count(where: { $0.isChecked(on: day) })
+        let completed = items.count(where: { $0.isChecked(on: day) || $0.number(on: day) != nil })
+        let progressWord = items.contains(where: { $0.kind == .number }) ? "logged" : "complete"
         return VStack(alignment: .leading, spacing: 0) {
             if !items.isEmpty {
                 HStack {
-                    Text("\(completed) of \(items.count) complete")
+                    Text("\(completed) of \(items.count) \(progressWord)")
                         .font(.subheadline.weight(.medium).monospacedDigit())
                         .foregroundStyle(completed == items.count ? theme.positive : theme.textSecondary)
                     Spacer()
@@ -137,17 +145,19 @@ private struct DailyChecklistView: View {
     }
 
     private var composer: some View {
-        HStack(spacing: Space.sm) {
-            Image(systemName: "plus")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(theme.textSecondary)
-                .accessibilityHidden(true)
-            TextField("New checklist item", text: $title)
-                .textFieldStyle(.plain)
-                .onSubmit(add)
-            Button("Add", action: add)
-                .buttonStyle(QuietButtonStyle(expands: false))
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.sm) {
+                titleInput.frame(minWidth: 140)
+                kindPicker.fixedSize()
+                addButton
+            }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.sm) {
+                    titleInput
+                    addButton
+                }
+                kindPicker
+            }
         }
         .padding(.horizontal, Space.sm)
         .padding(.vertical, Space.xs)
@@ -159,6 +169,34 @@ private struct DailyChecklistView: View {
         }
     }
 
+    private var titleInput: some View {
+        HStack(spacing: Space.sm) {
+            Image(systemName: "plus")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(theme.textSecondary)
+                .accessibilityHidden(true)
+            TextField("New checklist item", text: $title)
+                .textFieldStyle(.plain)
+                .onSubmit(add)
+        }
+    }
+
+    private var kindPicker: some View {
+        Picker("Item type", selection: $kind) {
+            Text("Checkbox").tag(DailyChecklist.Item.Kind.checkbox)
+            Text("Number").tag(DailyChecklist.Item.Kind.number)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("anchor.checklist.item-kind")
+    }
+
+    private var addButton: some View {
+        Button("Add", action: add)
+            .buttonStyle(QuietButtonStyle(expands: false))
+            .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     private var rowHeight: CGFloat {
         #if os(macOS)
         42
@@ -168,26 +206,30 @@ private struct DailyChecklistView: View {
     }
 
     private func row(_ item: DailyChecklist.Item, date: String) -> some View {
-        let isChecked = item.isChecked(on: date)
-        return HStack {
-            Button {
-                save { try store.setChecked(!isChecked, itemID: item.id, on: date) }
-            } label: {
+        HStack {
+            switch item.kind {
+            case .checkbox:
+                checkboxRow(item, date: date)
+            case .number:
                 HStack(spacing: Space.sm) {
-                    Image(systemName: isChecked ? "checkmark.square.fill" : "square")
-                        .font(.body.weight(.medium))
+                    Image(systemName: "number")
                         .frame(width: 20)
-                        .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
+                        .foregroundStyle(theme.textSecondary)
                         .accessibilityHidden(true)
-                    Text(item.title)
-                        .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(item.title).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Space.xs)
+                    let key = NumberDraftKey(item: item.id, date: date)
+                    ChecklistNumberField(
+                        title: item.title,
+                        value: item.number(on: date),
+                        draft: Binding(get: { numberDrafts[key] }, set: { numberDrafts[key] = $0 })
+                    ) { value in
+                        save { try store.setNumber(value, itemID: item.id, on: date) }
+                    }
+                    .id(date)
                 }
-                .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
-                .contentShape(Rectangle())
+                .frame(minHeight: rowHeight)
             }
-            .buttonStyle(ChecklistRowStyle())
-            .accessibilityValue(isChecked ? "Checked" : "Unchecked")
 
             if isEditing {
                 Button("Remove \(item.title)", systemImage: "minus.circle") {
@@ -200,9 +242,31 @@ private struct DailyChecklistView: View {
         }
     }
 
+    private func checkboxRow(_ item: DailyChecklist.Item, date: String) -> some View {
+        let isChecked = item.isChecked(on: date)
+        return Button {
+            save { try store.setChecked(!isChecked, itemID: item.id, on: date) }
+        } label: {
+            HStack(spacing: Space.sm) {
+                Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                    .font(.body.weight(.medium))
+                    .frame(width: 20)
+                    .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
+                    .accessibilityHidden(true)
+                Text(item.title)
+                    .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChecklistRowStyle())
+        .accessibilityValue(isChecked ? "Checked" : "Unchecked")
+    }
+
     private func add() {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if save({ try store.add(title) }) { title = "" }
+        if save({ try store.add(title, kind: kind) }) { title = "" }
     }
 
     private func reload() {
@@ -229,7 +293,7 @@ private struct DailyChecklistView: View {
             NotificationCenter.default.post(name: .dailyChecklistChanged, object: nil)
             return true
         } catch DailyChecklistStore.EditError.dateClosed {
-            message = "You can only check items for today and yesterday."
+            message = "You can only log checklist entries for today and yesterday."
         } catch DailyChecklistStore.EditError.itemRemoved {
             reload()
         } catch is DecodingError {
@@ -238,6 +302,97 @@ private struct DailyChecklistView: View {
             message = "Couldn’t save the checklist. Try again."
         }
         return false
+    }
+}
+
+private struct ChecklistNumberField: View {
+    @Environment(\.anchorTheme) private var theme
+    @Environment(\.locale) private var locale
+    let title: String
+    let value: Double?
+    @Binding var draft: String?
+    let onSave: (Double?) -> Bool
+    @State private var invalid = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: Space.xxs) {
+            HStack(spacing: Space.xs) {
+                if draft != nil {
+                    Button("Save", action: commit)
+                        .buttonStyle(.plain)
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityLabel("Save number for \(title)")
+                }
+
+                TextField("Enter number", text: Binding(
+                    get: { draft ?? value.map(display) ?? "" },
+                    set: {
+                        draft = $0
+                        invalid = false
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .focused($focused)
+                .frame(width: 96)
+                .accessibilityLabel("Number for \(title)")
+                #if os(iOS)
+                .keyboardType(.numbersAndPunctuation)
+                #endif
+                .onSubmit(commit)
+
+            }
+            if invalid {
+                Text("Enter a valid number.")
+                    .font(.caption)
+                    .foregroundStyle(theme.caution)
+            }
+        }
+        .onChange(of: focused) { _, active in
+            if !active { commit() }
+        }
+        .onAppear {
+            if let draft { invalid = !isValid(draft) }
+        }
+        .onDisappear(perform: commit)
+    }
+
+    private func display(_ number: Double) -> String {
+        let text = String(number)
+        let plain = text.hasSuffix(".0") ? String(text.dropLast(2)) : text
+        return plain.replacingOccurrences(of: ".", with: locale.decimalSeparator ?? ".")
+    }
+
+    private func commit() {
+        guard let draft else { return }
+        let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = parse(clean)
+        guard clean.isEmpty || parsed != nil else {
+            invalid = true
+            return
+        }
+        if onSave(parsed) { self.draft = nil }
+    }
+
+    private func isValid(_ text: String) -> Bool {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty || parse(clean) != nil
+    }
+
+    private func parse(_ text: String) -> Double? {
+        guard !text.isEmpty else { return nil }
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        var object: AnyObject?
+        let entireInput = NSRange(location: 0, length: text.utf16.count)
+        var parsedRange = entireInput
+        guard (try? formatter.getObjectValue(&object, for: text, range: &parsedRange)) != nil,
+              parsedRange == entireInput, let value = (object as? NSNumber)?.doubleValue,
+              value.isFinite else { return nil }
+        return value
     }
 }
 

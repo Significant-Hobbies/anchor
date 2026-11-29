@@ -5,6 +5,19 @@ public struct DailyChecklist: Codable, Equatable {
         public let id: UUID
         public let title: String
         fileprivate var checkedDates: Set<String> = []
+        // Legacy rows decode without this key and stay checkboxes.
+        fileprivate var numbers: [String: Double]?
+
+        public enum Kind: String, CaseIterable, Identifiable {
+            case checkbox, number
+            public var id: Self { self }
+        }
+
+        public var kind: Kind { numbers == nil ? .checkbox : .number }
+
+        public func number(on date: String) -> Double? {
+            numbers?[date]
+        }
 
         public func isChecked(on date: String) -> Bool {
             checkedDates.contains(date)
@@ -18,8 +31,14 @@ public struct DailyChecklist: Codable, Equatable {
     public struct History: Equatable {
         public struct Day: Equatable, Identifiable {
             public let date: Date
-            public let items: [Item]
+            public let items: [Reading]
             public var id: Date { date }
+        }
+
+        public struct Reading: Equatable, Identifiable {
+            public let id: UUID
+            public let title: String
+            public let number: Double?
         }
 
         public struct ItemTotal: Equatable, Identifiable {
@@ -28,9 +47,18 @@ public struct DailyChecklist: Codable, Equatable {
             public var id: String { title.lowercased() }
         }
 
+        public struct NumberSummary: Equatable, Identifiable {
+            public let title: String
+            public let count: Int
+            public let average: Double
+            public var id: String { title.lowercased() }
+        }
+
         public let days: [Day]
         public let itemTotals: [ItemTotal]
+        public let numbers: [NumberSummary]
         public var completions: Int { itemTotals.reduce(0) { $0 + $1.count } }
+        public var daysWithChecks: Int { days.count(where: { day in day.items.contains { $0.number == nil } }) }
     }
 
     public func history(in period: DateInterval, timeZone: TimeZone = .current) -> History {
@@ -38,31 +66,51 @@ public struct DailyChecklist: Codable, Equatable {
         calendar.timeZone = timeZone
         let start = calendar.startOfDay(for: period.start)
         let end = calendar.startOfDay(for: period.end)
-        var itemsByDay: [Date: [String: Item]] = [:]
-        var totals: [String: History.ItemTotal] = [:]
+        struct Key: Hashable {
+            let title: String
+            let kind: Item.Kind
+        }
+        var itemsByDay: [Date: [Key: History.Reading]] = [:]
         for item in items + (archivedItems ?? []) {
-            let dates = item.checkedDates.compactMap { key -> Date? in
+            let keys = item.numbers.map { Set($0.keys) } ?? item.checkedDates
+            let itemKey = Key(title: item.title.lowercased(), kind: item.kind)
+            for key in keys {
                 let parts = key.split(separator: "-").compactMap { Int($0) }
                 guard parts.count == 3,
                       let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
                       date >= start, date <= end,
-                      Self.dateKey(for: date, timeZone: timeZone) == key else { return nil }
-                return date
+                      Self.dateKey(for: date, timeZone: timeZone) == key,
+                      itemsByDay[date]?[itemKey] == nil else { continue }
+                itemsByDay[date, default: [:]][itemKey] = .init(id: item.id, title: item.title, number: item.number(on: key))
             }
-            let key = item.title.lowercased()
-            let newDates = dates.filter { itemsByDay[$0]?[key] == nil }
-            guard !newDates.isEmpty else { continue }
-            let previous = totals[key]
-            totals[key] = .init(title: previous?.title ?? item.title, count: (previous?.count ?? 0) + newDates.count)
-            for date in newDates { itemsByDay[date, default: [:]][key] = item }
         }
-        let days = itemsByDay.map { date, items in
-            History.Day(date: date, items: items.values.sorted { $0.title.lowercased() < $1.title.lowercased() })
+
+        let days = itemsByDay.map { date, readings in
+            History.Day(date: date, items: readings.values.sorted {
+                let left = $0.title.lowercased()
+                let right = $1.title.lowercased()
+                return left == right ? ($0.number == nil && $1.number != nil) : left < right
+            })
         }.sorted { $0.date > $1.date }
-        let itemTotals = totals.values.sorted {
+        let readings = days.flatMap(\.items)
+        let checks = Dictionary(grouping: readings.filter { $0.number == nil }, by: { $0.title.lowercased() })
+        let itemTotals = checks.values.compactMap { days -> History.ItemTotal? in
+            guard let item = days.first else { return nil }
+            return .init(title: item.title, count: days.count)
+        }.sorted {
             $0.count == $1.count ? $0.id < $1.id : $0.count > $1.count
         }
-        return History(days: days, itemTotals: itemTotals)
+        let measurements = Dictionary(grouping: readings.filter { $0.number != nil }, by: { $0.title.lowercased() })
+        let numbers = measurements.values.compactMap { readings -> History.NumberSummary? in
+            guard let first = readings.first else { return nil }
+            let values = readings.compactMap(\.number)
+            let magnitude = values.map(abs).max() ?? 0
+            let average = magnitude > 0
+                ? (values.reduce(0) { $0 + $1 / magnitude } / Double(values.count)) * magnitude
+                : 0
+            return .init(title: first.title, count: values.count, average: average)
+        }.sorted { $0.id < $1.id }
+        return History(days: days, itemTotals: itemTotals, numbers: numbers)
     }
 
     public static func dateKey(for date: Date, timeZone: TimeZone = .current) -> String {
@@ -93,17 +141,17 @@ public struct DailyChecklistStore {
         try load(from: url)
     }
 
-    public func add(_ title: String) throws -> DailyChecklist {
+    public func add(_ title: String, kind: DailyChecklist.Item.Kind = .checkbox) throws -> DailyChecklist {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return try load() }
-        return try update { $0.items.append(.init(id: UUID(), title: title)) }
+        return try update { $0.items.append(.init(id: UUID(), title: title, numbers: kind == .number ? [:] : nil)) }
     }
 
     public func remove(_ id: UUID) throws -> DailyChecklist {
         try update { checklist in
             guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { return }
             let item = checklist.items.remove(at: index)
-            if !item.checkedDates.isEmpty {
+            if !item.checkedDates.isEmpty || item.numbers?.isEmpty == false {
                 checklist.archivedItems = (checklist.archivedItems ?? []) + [item]
             }
         }
@@ -112,19 +160,37 @@ public struct DailyChecklistStore {
     public enum EditError: Error {
         case dateClosed
         case itemRemoved
+        case wrongItemKind
+        case invalidNumber
     }
 
     public func setChecked(_ checked: Bool, itemID: UUID, on day: String,
                            now: () -> Date = Date.init, timeZone: () -> TimeZone = { .current }) throws -> DailyChecklist {
-        try update { checklist in
-            let dates = DailyChecklist.availableDates(at: now(), timeZone: timeZone())
-            guard dates.contains(day) else { throw EditError.dateClosed }
-            guard let index = checklist.items.firstIndex(where: { $0.id == itemID }) else { throw EditError.itemRemoved }
+        try editItem(itemID, kind: .checkbox, on: day, now: now, timeZone: timeZone) { item in
             if checked {
-                checklist.items[index].checkedDates.insert(day)
+                item.checkedDates.insert(day)
             } else {
-                checklist.items[index].checkedDates.remove(day)
+                item.checkedDates.remove(day)
             }
+        }
+    }
+
+    public func setNumber(_ value: Double?, itemID: UUID, on day: String,
+                          now: () -> Date = Date.init, timeZone: () -> TimeZone = { .current }) throws -> DailyChecklist {
+        if value?.isFinite == false { throw EditError.invalidNumber }
+        return try editItem(itemID, kind: .number, on: day, now: now, timeZone: timeZone) { item in
+            item.numbers?[day] = value
+        }
+    }
+
+    private func editItem(_ id: UUID, kind: DailyChecklist.Item.Kind, on day: String, now: () -> Date,
+                          timeZone: () -> TimeZone, edit: (inout DailyChecklist.Item) -> Void) throws -> DailyChecklist {
+        try update { checklist in
+            guard DailyChecklist.availableDates(at: now(), timeZone: timeZone()).contains(day)
+            else { throw EditError.dateClosed }
+            guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { throw EditError.itemRemoved }
+            guard checklist.items[index].kind == kind else { throw EditError.wrongItemKind }
+            edit(&checklist.items[index])
         }
     }
 

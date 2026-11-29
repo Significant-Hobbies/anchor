@@ -60,6 +60,46 @@ struct DailyChecklistTests {
         #expect(bothChecked.history(in: period, timeZone: timeZone) == combined)
     }
 
+    @Test func numbersKeepZeroSeparateFromBlankAndStayInTheirOwnHistory() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let store = DailyChecklistStore(storeURL: url)
+        let timeZone = try #require(TimeZone(identifier: "Asia/Kolkata"))
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-29T19:00:00+05:30"))
+        let period = DateInterval(start: now.addingTimeInterval(-86_400), end: now)
+        let (today, yesterday) = ("2026-11-29", "2026-11-28")
+        let check = try #require(store.add("Read").items.first)
+        let number = try #require(store.add("Read", kind: .number).items.last)
+        #expect(number.kind == .number && number.number(on: today) == nil)
+
+        #expect(throws: DailyChecklistStore.EditError.wrongItemKind) {
+            try store.setChecked(true, itemID: number.id, on: today, now: { now }, timeZone: { timeZone })
+        }
+        #expect(throws: DailyChecklistStore.EditError.dateClosed) {
+            try store.setNumber(3, itemID: number.id, on: "2026-11-27", now: { now }, timeZone: { timeZone })
+        }
+        #expect(throws: DailyChecklistStore.EditError.invalidNumber) {
+            try store.setNumber(.infinity, itemID: number.id, on: today, now: { now }, timeZone: { timeZone })
+        }
+
+        _ = try store.setChecked(true, itemID: check.id, on: today, now: { now }, timeZone: { timeZone })
+        _ = try store.setNumber(0, itemID: number.id, on: today, now: { now }, timeZone: { timeZone })
+        _ = try store.setNumber(2.5, itemID: number.id, on: yesterday, now: { now }, timeZone: { timeZone })
+        let reopened = try DailyChecklistStore(storeURL: url).load()
+        #expect(reopened.items.last?.number(on: today) == 0)
+        let history = reopened.history(in: period, timeZone: timeZone)
+        #expect(history.completions == 1 && history.daysWithChecks == 1)
+        #expect(history.numbers.first?.count == 2 && history.numbers.first?.average == 1.25)
+        #expect(history.days.first?.items.compactMap(\.number) == [0])
+        _ = try store.setNumber(nil, itemID: number.id, on: today, now: { now }, timeZone: { timeZone })
+        #expect(try store.load().items.last?.number(on: today) == nil)
+        #expect(try store.remove(number.id).items.count == 1)
+        let archived = try store.load().history(in: period, timeZone: timeZone)
+        #expect(archived.numbers.first?.count == 1 && archived.numbers.first?.average == 2.5)
+    }
+
     @Test func recurringItemsPersistAndOnlyTheLastTwoLocalDatesCanBeChecked() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

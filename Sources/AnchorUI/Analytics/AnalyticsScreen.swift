@@ -106,7 +106,7 @@ public struct AnalyticsScreen: View {
                 case .overview:
                     overview
                 case .checklist:
-                    ChecklistInsightsView(periodStart: periodStart)
+                    ChecklistInsightsView(periodStart: periodStart, chartDays: range.days ?? 30)
                 case .focusTrends:
                     focusTrends(records)
                 }
@@ -203,6 +203,7 @@ public struct AnalyticsScreen: View {
                         }
                     }
                 }
+                ChecklistInsightsView(periodStart: periodStart) { page = .checklist }
                 VStack(alignment: .leading, spacing: Space.sm) {
                     Text("Interruptions").font(.headline)
                     InterruptionLog(since: periodStart)
