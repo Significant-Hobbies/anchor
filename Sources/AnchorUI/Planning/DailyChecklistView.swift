@@ -136,7 +136,6 @@ private struct DailyChecklistView: View {
             ForEach(items) { item in
                 row(item, date: day)
                 Divider()
-                    .padding(.leading, Space.xl)
             }
 
             composer
@@ -212,12 +211,9 @@ private struct DailyChecklistView: View {
                 checkboxRow(item, date: date)
             case .number:
                 HStack(spacing: Space.sm) {
-                    Image(systemName: "number")
-                        .frame(width: 20)
-                        .foregroundStyle(theme.textSecondary)
-                        .accessibilityHidden(true)
-                    Text(item.title).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: Space.xs)
+                    Text(item.title)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     let key = NumberDraftKey(item: item.id, date: date)
                     ChecklistNumberField(
                         title: item.title,
@@ -248,14 +244,14 @@ private struct DailyChecklistView: View {
             save { try store.setChecked(!isChecked, itemID: item.id, on: date) }
         } label: {
             HStack(spacing: Space.sm) {
-                Image(systemName: isChecked ? "checkmark.square.fill" : "square")
-                    .font(.body.weight(.medium))
-                    .frame(width: 20)
-                    .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
-                    .accessibilityHidden(true)
                 Text(item.title)
                     .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
+                    .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
             .contentShape(Rectangle())
@@ -312,6 +308,7 @@ private struct DailyChecklistView: View {
 private struct ChecklistNumberField: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .body) private var fieldWidth = 96.0
     let title: String
     let value: Double?
     @Binding var draft: String?
@@ -329,7 +326,7 @@ private struct ChecklistNumberField: View {
                         .accessibilityLabel("Save number for \(title)")
                 }
 
-                TextField("Enter number", text: Binding(
+                TextField("Value", text: Binding(
                     get: { draft ?? value.map(display) ?? "" },
                     set: {
                         draft = $0
@@ -340,7 +337,7 @@ private struct ChecklistNumberField: View {
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .focused($focused)
-                .frame(width: 96)
+                .frame(width: min(fieldWidth, 128))
                 .accessibilityLabel("Number for \(title)")
                 #if os(iOS)
                 .keyboardType(.numbersAndPunctuation)
