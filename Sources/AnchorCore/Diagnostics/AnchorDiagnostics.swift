@@ -11,7 +11,7 @@ public final class AnchorDiagnostics {
     }
 
     enum Outcome: String, Codable {
-        case started, succeeded, failed
+        case started, succeeded, rejected, failed
     }
 
     struct Event: Codable {
@@ -52,8 +52,8 @@ public final class AnchorDiagnostics {
     }
 
     public static let shared: AnchorDiagnostics = {
-        let directory = DemoData.isRequested
-            ? URL.temporaryDirectory.appending(path: "anchor-demo-diagnostics-" + UUID().uuidString)
+        let directory = DemoData.isRequested || CloudKitSchemaSeed.isRequested
+            ? URL.temporaryDirectory.appending(path: "anchor-test-diagnostics-" + UUID().uuidString)
             : AnchorStore.storeURL().appendingPathExtension("diagnostics")
         return AnchorDiagnostics(directory: directory)
     }()
@@ -77,6 +77,8 @@ public final class AnchorDiagnostics {
 
     public func measure<T>(_ operation: Operation, _ work: () throws -> T) rethrows -> T {
         append(operation, outcome: .started)
+        // A save can terminate the process before the completion event.
+        if operation != .checklistAnalysisLoad { persist() }
         let interval = signposter.beginInterval("Anchor operation", id: signposter.makeSignpostID(), "\(operation.rawValue, privacy: .public)")
         let start = ContinuousClock.now
         var outcome: Outcome = .failed
@@ -85,10 +87,16 @@ public final class AnchorDiagnostics {
             let milliseconds = Int(elapsed.seconds) * 1_000 + Int(elapsed.attoseconds / 1_000_000_000_000_000)
             signposter.endInterval("Anchor operation", interval)
             append(operation, outcome: outcome, milliseconds: milliseconds)
+            persist()
         }
-        let result = try work()
-        outcome = .succeeded
-        return result
+        do {
+            let result = try work()
+            outcome = .succeeded
+            return result
+        } catch {
+            if error is DailyChecklistStore.EditError { outcome = .rejected }
+            throw error
+        }
     }
 
     public func addSystemEntries(_ entries: [SystemEntry]) {
@@ -110,7 +118,6 @@ public final class AnchorDiagnostics {
         journal.events.append(Event(operation: operation, outcome: outcome, timestamp: Date(),
                                     elapsedMilliseconds: milliseconds, launchID: launchID))
         if journal.events.count > 200 { journal.events.removeFirst(journal.events.count - 200) }
-        persist()
     }
 
     private func persist() {

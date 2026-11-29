@@ -21,12 +21,15 @@ struct AnchorDiagnosticsTests {
 
         let reopened = AnchorDiagnostics(directory: directory)
         reopened.addSystemEntries([reading])
+        #expect(throws: DailyChecklistStore.EditError.dateClosed) {
+            try reopened.measure(.checklistSave) { throw DailyChecklistStore.EditError.dateClosed }
+        }
         let data = try reopened.export()
         let record = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let journal = try #require(record["journal"] as? [String: Any])
         let events = try #require(journal["events"] as? [[String: Any]])
         let system = try #require(journal["system"] as? [[String: Any]])
-        #expect(events.compactMap { $0["outcome"] as? String } == ["started", "succeeded", "started", "failed"])
+        #expect(events.compactMap { $0["outcome"] as? String } == ["started", "succeeded", "started", "failed", "started", "rejected"])
         #expect(events[1]["elapsedMilliseconds"] is Int)
         #expect(system.count == 1)
         #expect(!String(decoding: data, as: UTF8.self).contains(privateText))
