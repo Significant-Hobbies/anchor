@@ -3,6 +3,84 @@ import Testing
 @testable import AnchorCore
 
 struct DailyChecklistTests {
+    @Test func weekResultUsesSevenLocalDaysEndingOnTheSelectedDay() throws {
+        let zone = try #require(TimeZone(identifier: "America/New_York"))
+        let selected = try #require(ISO8601DateFormatter().date(from: "2026-03-10T02:00:00Z"))
+        let yesterday = selected.addingTimeInterval(-86_400)
+        let data = """
+            {"items":[
+              {"id":"\(UUID())","title":"Stretch","checkedDates":["2026-3-2","2026-3-3","2026-3-9","2026-3-10"]},
+              {"id":"\(UUID())","title":"Learn","checkedDates":[],"numbers":{"2026-3-2":8,"2026-3-3":2,"2026-3-9":0,"2026-3-10":20}},
+              {"id":"\(UUID())","title":"Read","checkedDates":[],"numbers":{}}
+            ]}
+            """
+        let items = try JSONDecoder().decode(DailyChecklist.self, from: Data(data.utf8)).items
+        #expect(items[0].weekResult(ending: selected, timeZone: zone) == .checked(days: 2))
+        #expect(items[1].weekResult(ending: selected, timeZone: zone) == .measured(average: 1, days: 2))
+        #expect(items[1].weekResult(ending: yesterday, timeZone: zone) == .measured(average: 5, days: 2))
+        #expect(items[2].weekResult(ending: selected, timeZone: zone) == .measured(average: nil, days: 0))
+    }
+
+    @Test func renamingKeepsIdentityAndReadingsWithoutMergingHistory() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let store = DailyChecklistStore(storeURL: url)
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-29T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = "2026-11-29"
+        let yesterday = "2026-11-28"
+        let previous = try #require(store.add("Exericse").items.last)
+        _ = try store.setChecked(true, itemID: previous.id, on: yesterday, now: { now }, timeZone: { zone })
+        _ = try store.remove(previous.id)
+        let checkbox = try #require(store.add("Exericse").items.last)
+        let number = try #require(store.add("Reading houres", kind: .number).items.last)
+        let archived = try #require(store.add("Walk").items.last)
+        _ = try store.setChecked(true, itemID: checkbox.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setNumber(0, itemID: number.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setChecked(true, itemID: archived.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.remove(archived.id)
+
+        #expect(throws: DailyChecklistStore.EditError.emptyTitle) { try store.rename(checkbox.id, to: "  ") }
+        #expect(throws: DailyChecklistStore.EditError.archivedTitleAlreadyUsed) { try store.rename(checkbox.id, to: " walk ") }
+        #expect(throws: DailyChecklistStore.EditError.itemRemoved) { try store.rename(archived.id, to: "Run") }
+        _ = try store.rename(checkbox.id, to: " exercise ")
+        _ = try store.rename(checkbox.id, to: "Exercise")
+        _ = try store.rename(number.id, to: "Reading hours")
+
+        let reopened = try DailyChecklistStore(storeURL: url).load()
+        #expect(reopened.items.map(\.id) == [checkbox.id, number.id])
+        #expect(reopened.items.first?.isChecked(on: today) == true)
+        #expect(reopened.items.last?.number(on: today) == 0)
+        let history = reopened.history(in: DateInterval(start: now.addingTimeInterval(-86_400), end: now), timeZone: zone)
+        #expect(history.days.first?.items.map(\.title) == ["Exercise", "Reading hours", "Walk"])
+        #expect(history.days.last?.items.map(\.title) == ["Exercise"])
+        #expect(history.itemTotals.first?.count == 2)
+        #expect(history.numbers.first?.average == 0)
+    }
+
+    @Test func renamingOneDuplicateLeavesSharedHistoryWithTheOther() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DailyChecklistStore(storeURL: folder.appendingPathComponent("anchor.store"))
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-29T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = "2026-11-29"
+        let original = try #require(store.add("Walk").items.last)
+        _ = try store.setChecked(true, itemID: original.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.remove(original.id)
+        let first = try #require(store.add("Walk").items.last)
+        _ = try store.add("Walk")
+        _ = try store.add("Cycle")
+        #expect(throws: DailyChecklistStore.EditError.titleAlreadyUsed) { try store.rename(first.id, to: "CYCLE") }
+        let revised = try store.rename(first.id, to: "Run")
+        let history = revised.history(in: DateInterval(start: now, end: now), timeZone: zone)
+        #expect(revised.items.map(\.title) == ["Run", "Walk", "Cycle"])
+        #expect(history.itemTotals.map(\.title) == ["Walk"])
+    }
+
     @Test func recoveryPreservesUnreadableFile() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

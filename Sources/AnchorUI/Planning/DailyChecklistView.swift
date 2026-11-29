@@ -41,6 +41,7 @@ private struct DailyChecklistView: View {
     @State private var title = ""
     @State private var kind: DailyChecklist.Item.Kind = .checkbox
     @State private var numberDrafts: [NumberDraftKey: String] = [:]
+    @State private var itemToRename: DailyChecklist.Item?
 
     private struct NumberDraftKey: Hashable {
         let item: UUID
@@ -51,11 +52,10 @@ private struct DailyChecklistView: View {
         TimelineView(.everyMinute) { clock in
             let calendar = Calendar.current
             let day = yesterday ? calendar.date(byAdding: .day, value: -1, to: clock.date) ?? clock.date : clock.date
-            let key = DailyChecklist.dateKey(for: day)
             VStack(alignment: .leading, spacing: Space.md) {
                 header(day)
                 if let checklist {
-                    checklistRows(checklist.items, day: key)
+                    checklistRows(checklist.items, day: day)
                 }
                 if let message {
                     Text(message).font(.footnote).foregroundStyle(theme.caution)
@@ -77,6 +77,15 @@ private struct DailyChecklistView: View {
         .onChange(of: checklist?.items.isEmpty) { _, isEmpty in
             if isEmpty == true { isEditing = false }
         }
+        .sheet(item: $itemToRename) { item in
+            ChecklistRenameSheet(title: item.title) { name in
+                var renameError: String?
+                let saved = save(reportError: { renameError = $0 }) {
+                    try store.rename(item.id, to: name)
+                }
+                return saved ? nil : renameError ?? message ?? "This checklist item is no longer available."
+            }
+        }
     }
 
     private func header(_ day: Date) -> some View {
@@ -97,7 +106,7 @@ private struct DailyChecklistView: View {
     private func heading(_ day: Date) -> some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             #if os(macOS)
-            Text("Daily checklist").font(.title.weight(.semibold))
+            Text("Daily checklist").font(AnchorTypography.pageTitle)
             #endif
             Text(day, format: .dateTime.weekday(.wide).month(.wide).day())
                 .font(.subheadline)
@@ -111,11 +120,13 @@ private struct DailyChecklistView: View {
             Text("Yesterday").tag(true)
         }
         .labelsHidden()
-        .pickerStyle(.segmented)
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("anchor.checklist.day")
     }
 
-    private func checklistRows(_ items: [DailyChecklist.Item], day: String) -> some View {
-        let completed = items.count(where: { $0.isChecked(on: day) || $0.number(on: day) != nil })
+    private func checklistRows(_ items: [DailyChecklist.Item], day: Date) -> some View {
+        let key = DailyChecklist.dateKey(for: day)
+        let completed = items.count(where: { $0.isChecked(on: key) || $0.number(on: key) != nil })
         let progressWord = items.contains(where: { $0.kind == .number }) ? "logged" : "complete"
         return VStack(alignment: .leading, spacing: 0) {
             if !items.isEmpty {
@@ -126,7 +137,7 @@ private struct DailyChecklistView: View {
                     Spacer()
                     Button(isEditing ? "Done" : "Edit") { isEditing.toggle() }
                         .buttonStyle(.plain)
-                        .font(.subheadline.weight(.semibold))
+                        .font(AnchorTypography.control)
                         .padding(.leading, Space.sm)
                         .frame(minHeight: rowHeight)
                 }
@@ -134,12 +145,14 @@ private struct DailyChecklistView: View {
             }
 
             ForEach(items) { item in
-                row(item, date: day)
+                row(item, date: key, week: weekLabel(item.weekResult(ending: day)))
                 Divider()
             }
 
-            composer
-                .padding(.top, items.isEmpty ? 0 : Space.md)
+            if items.isEmpty || isEditing {
+                composer
+                    .padding(.top, items.isEmpty ? 0 : Space.md)
+            }
         }
     }
 
@@ -204,16 +217,14 @@ private struct DailyChecklistView: View {
         #endif
     }
 
-    private func row(_ item: DailyChecklist.Item, date: String) -> some View {
+    private func row(_ item: DailyChecklist.Item, date: String, week: String) -> some View {
         HStack {
             switch item.kind {
             case .checkbox:
-                checkboxRow(item, date: date)
+                checkboxRow(item, date: date, week: week)
             case .number:
                 HStack(spacing: Space.sm) {
-                    Text(item.title)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    rowLabel(item.title, week: week)
                     let key = NumberDraftKey(item: item.id, date: date)
                     ChecklistNumberField(
                         title: item.title,
@@ -228,6 +239,13 @@ private struct DailyChecklistView: View {
             }
 
             if isEditing {
+                Button("Rename \(item.title)", systemImage: "pencil") {
+                    itemToRename = item
+                }
+                .buttonStyle(.plain)
+                .labelStyle(.iconOnly)
+                .foregroundStyle(theme.textSecondary)
+
                 Button("Remove \(item.title)", systemImage: "minus.circle") {
                     save { try store.remove(item.id) }
                 }
@@ -238,16 +256,14 @@ private struct DailyChecklistView: View {
         }
     }
 
-    private func checkboxRow(_ item: DailyChecklist.Item, date: String) -> some View {
+    private func checkboxRow(_ item: DailyChecklist.Item, date: String, week: String) -> some View {
         let isChecked = item.isChecked(on: date)
         return Button {
             save { try store.setChecked(!isChecked, itemID: item.id, on: date) }
         } label: {
             HStack(spacing: Space.sm) {
-                Text(item.title)
+                rowLabel(item.title, week: week)
                     .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                     .font(.title3.weight(.medium))
                     .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
@@ -257,7 +273,33 @@ private struct DailyChecklistView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(ChecklistRowStyle())
-        .accessibilityValue(isChecked ? "Checked" : "Unchecked")
+        .accessibilityLabel(item.title)
+        .accessibilityValue("\(isChecked ? "Checked" : "Unchecked"). \(week)")
+    }
+
+    private func rowLabel(_ title: String, week: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).fixedSize(horizontal: false, vertical: true)
+            Text(week)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(theme.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Space.xs)
+    }
+
+    private func weekLabel(_ result: DailyChecklist.Item.WeekResult) -> String {
+        switch result {
+        case .checked(let days):
+            return "\(days) of 7 days checked"
+        case .measured(let average, let days):
+            guard let average else { return "No readings in 7 days" }
+            let format: FloatingPointFormatStyle<Double> = average != 0 && abs(average) < 0.001
+                ? .number.notation(.scientific).precision(.significantDigits(1...4))
+                : .number.precision(.fractionLength(0...3))
+            let value = average.formatted(format)
+            return "7-day avg \(value) · \(days) logged"
+        }
     }
 
     private func add() {
@@ -282,7 +324,14 @@ private struct DailyChecklistView: View {
     }
 
     @discardableResult
-    private func save(_ change: () throws -> DailyChecklist) -> Bool {
+    private func save(reportError: ((String) -> Void)? = nil, _ change: () throws -> DailyChecklist) -> Bool {
+        func report(_ detail: String) {
+            if let reportError {
+                reportError(detail)
+            } else {
+                message = detail
+            }
+        }
         do {
             #if os(macOS)
             checklist = try AnchorDiagnostics.shared.measure(.checklistSave, change)
@@ -293,15 +342,71 @@ private struct DailyChecklistView: View {
             NotificationCenter.default.post(name: .dailyChecklistChanged, object: nil)
             return true
         } catch DailyChecklistStore.EditError.dateClosed {
-            message = "You can only log checklist entries for today and yesterday."
+            report("You can only log checklist entries for today and yesterday.")
         } catch DailyChecklistStore.EditError.itemRemoved {
             reload()
+        } catch DailyChecklistStore.EditError.emptyTitle {
+            report("Enter a name for this item.")
+        } catch DailyChecklistStore.EditError.titleAlreadyUsed {
+            report("That name is already used by an item of the same type.")
+        } catch DailyChecklistStore.EditError.archivedTitleAlreadyUsed {
+            report("A removed item with this name still has history. Choose a different name.")
         } catch is DecodingError {
             reload()
         } catch {
-            message = "Couldn’t save the checklist. Try again."
+            report("Couldn’t save the checklist. Try again.")
         }
         return false
+    }
+}
+
+private struct ChecklistRenameSheet: View {
+    @Environment(\.anchorTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var title: String
+    @State private var error: String?
+    let onSave: (String) -> String?
+
+    init(title: String, onSave: @escaping (String) -> String?) {
+        _title = State(initialValue: title)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        #if os(macOS)
+        form.frame(width: 360)
+        #else
+        ScrollView { form }
+            .presentationDetents([.medium, .large])
+        #endif
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text("Rename checklist item").font(AnchorTypography.sectionTitle)
+            TextField("Item name", text: $title)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit(commit)
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(theme.caution)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: commit)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(Space.lg)
+        .onAppear { focused = true }
+    }
+
+    private func commit() {
+        error = onSave(title)
+        if error == nil { dismiss() }
     }
 }
 

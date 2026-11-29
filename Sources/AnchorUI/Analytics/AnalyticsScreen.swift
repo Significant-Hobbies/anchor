@@ -10,6 +10,7 @@ import SwiftUI
 /// Compare the plan with what happened and follow up on interruptions.
 public struct AnalyticsScreen: View {
     @Environment(\.anchorTheme) private var theme
+    @ScaledMetric(relativeTo: .caption) private var comparisonDeltaWidth: CGFloat = 48
     @Query(sort: \FocusSession.startedAt, order: .reverse) private var sessions: [FocusSession]
     @Query(sort: \PlanBlock.plannedStart) private var plans: [PlanBlock]
     @Query(sort: \DivergenceEvent.occurredAt) private var divergences: [DivergenceEvent]
@@ -97,7 +98,7 @@ public struct AnalyticsScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
                 #if os(macOS)
-                Text("Analysis").font(.title.bold())
+                Text("Analysis").font(AnchorTypography.pageTitle)
                 #endif
 
                 header
@@ -246,11 +247,11 @@ public struct AnalyticsScreen: View {
                 SectionHeader("Compared with the prior period", subtitle: range == .all ? "Choose 7 or 30 days to compare" : "Same-length period immediately before this one")
                 if range == .all {
                     Text("Period comparison is available for 7- and 30-day views.")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(theme.textSecondary)
                 } else if previous.isEmpty {
                     Text("No sessions in the prior period yet.")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     comparisonRow("Focused time", current: current.focusedSeconds, previous: prior.focusedSeconds, format: Format.duration)
@@ -270,15 +271,16 @@ public struct AnalyticsScreen: View {
     ) -> some View {
         let delta = previous == 0 ? nil : (current - previous) / abs(previous)
         return HStack {
-            Text(label).font(.system(size: 12)).foregroundStyle(theme.textSecondary)
+            Text(label).font(.footnote).foregroundStyle(theme.textSecondary)
             Spacer()
             Text(format(current))
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .font(.system(.footnote, design: .rounded).weight(.semibold))
                 .foregroundStyle(theme.textPrimary)
             Text(delta.map { String(format: "%+.0f%%", $0 * 100) } ?? "new")
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .font(.system(.caption, design: .rounded).weight(.semibold))
                 .foregroundStyle(theme.textTertiary)
-                .frame(width: 48, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: comparisonDeltaWidth, alignment: .trailing)
         }
     }
 
@@ -291,7 +293,7 @@ public struct AnalyticsScreen: View {
                 SectionHeader("Active versus logged", subtitle: "Keyboard/mouse presence only — no app or window tracking")
                 if presence.activeSeconds < 1 {
                     Text("Anchor starts collecting privacy-safe activity totals while it runs in the menu bar.")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     HStack(spacing: Space.lg) {
@@ -301,7 +303,7 @@ public struct AnalyticsScreen: View {
                     }
                     ProportionBar(fraction: presence.trackedRate, tint: theme.positive)
                     Text("\(Format.percent(presence.trackedRate)) of active computer time had a running Anchor session.")
-                        .font(.system(size: 11))
+                        .font(.caption)
                         .foregroundStyle(theme.textTertiary)
                 }
             }
@@ -311,8 +313,8 @@ public struct AnalyticsScreen: View {
 
     private func presenceMetric(_ label: String, _ value: String, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.system(size: 17, weight: .semibold, design: .rounded)).foregroundStyle(color)
-            Text(label).font(.system(size: 10)).foregroundStyle(theme.textTertiary)
+            Text(value).font(.system(.headline, design: .rounded).weight(.semibold)).foregroundStyle(color)
+            Text(label).font(.caption).foregroundStyle(theme.textTertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -399,14 +401,14 @@ public struct AnalyticsScreen: View {
 
                 if let summary {
                     Text(summary)
-                        .font(.system(size: 14))
+                        .font(.callout)
                         .foregroundStyle(theme.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if isSummarising {
                     HStack(spacing: Space.xs) {
                         ProgressView().controlSize(.small)
                         Text("Reading your \(range.label.lowercased())…")
-                            .font(.system(size: 13))
+                            .font(.subheadline)
                             .foregroundStyle(theme.textSecondary)
                     }
                 } else {
@@ -418,7 +420,7 @@ public struct AnalyticsScreen: View {
                         .buttonStyle(QuietButtonStyle(expands: false))
                     } else {
                         Text(availability.explanation)
-                            .font(.system(size: 12))
+                            .font(.footnote)
                             .foregroundStyle(theme.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -531,7 +533,7 @@ public struct AnalyticsScreen: View {
                 )
                 if stats.isEmpty {
                     Text("No interruptions captured in this period.")
-                        .font(.system(size: 13))
+                        .font(.subheadline)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     ForEach(stats.prefix(8)) { stat in
@@ -540,11 +542,11 @@ public struct AnalyticsScreen: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
                                     Text(stat.kind.label)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(.subheadline.weight(.medium))
                                         .foregroundStyle(theme.textPrimary)
                                     Spacer()
                                     Text("\(stat.count)")
-                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
                                         .monospacedDigit()
                                         .foregroundStyle(theme.textPrimary)
                                 }
@@ -560,7 +562,7 @@ public struct AnalyticsScreen: View {
                                     }
                                     Text("· typically \(Format.duration(stat.medianOffsetSeconds)) in")
                                 }
-                                .font(.system(size: 11))
+                                .font(.caption)
                                 .foregroundStyle(theme.textTertiary)
                             }
                         }
@@ -582,7 +584,7 @@ public struct AnalyticsScreen: View {
                 )
                 if split.isEmpty {
                     Text("Nothing captured yet.")
-                        .font(.system(size: 13))
+                        .font(.subheadline)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     // A single stacked bar reads faster than a pie for two or three parts.
@@ -604,7 +606,7 @@ public struct AnalyticsScreen: View {
                                     .fill(theme.color(for: entry.origin))
                                     .frame(width: 7, height: 7)
                                 Text("\(entry.origin.label) · \(Format.percent(Double(entry.count) / Double(total)))")
-                                    .font(.system(size: 11))
+                                    .font(.caption)
                                     .foregroundStyle(theme.textSecondary)
                             }
                         }
@@ -622,7 +624,7 @@ public struct AnalyticsScreen: View {
                 SectionHeader("When you focus", subtitle: "Hours focused against interruptions taken")
                 if buckets.isEmpty {
                     Text("Not enough data yet.")
-                        .font(.system(size: 13))
+                        .font(.subheadline)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     let maxHours = max(0.5, buckets.map { $0.focusedSeconds / 3600 }.max() ?? 1)
@@ -728,7 +730,7 @@ public struct AnalyticsScreen: View {
     private func legendDot(_ color: Color, _ label: String) -> some View {
         HStack(spacing: Space.xxs) {
             Circle().fill(color).frame(width: 7, height: 7)
-            Text(label).font(.system(size: 11)).foregroundStyle(theme.textSecondary)
+            Text(label).font(.caption).foregroundStyle(theme.textSecondary)
         }
     }
 
@@ -744,16 +746,16 @@ public struct AnalyticsScreen: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
                                 Text(stat.title)
-                                    .font(.system(size: 13, weight: .medium))
+                                    .font(.subheadline.weight(.medium))
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
                                 if let theme = stat.theme {
                                     Chip(theme.label, symbol: theme.symbolName)
-                                        .font(.system(size: 10))
+                                        .font(.caption)
                                 }
                                 Spacer()
                                 Text(Format.duration(stat.focusedSeconds))
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(theme.textPrimary)
                             }
@@ -762,7 +764,7 @@ public struct AnalyticsScreen: View {
                                 tint: AnchorTheme.tint(index)
                             )
                             Text("\(sessionCountLabel(stat.sessionCount)) · \(interruptionCountLabel(stat.distractionCount))")
-                                .font(.system(size: 11))
+                                .font(.caption)
                                 .foregroundStyle(theme.textTertiary)
                         }
                     }
@@ -783,19 +785,19 @@ public struct AnalyticsScreen: View {
                 SectionHeader(title, subtitle: subtitle)
                 if shown.isEmpty {
                     Text("No \(title.lowercased()) used in this period.")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { index, stat in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
                                 Text(stat.label)
-                                    .font(.system(size: 13, weight: .medium))
+                                    .font(.subheadline.weight(.medium))
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(Format.duration(stat.focusedSeconds))
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
                                     .foregroundStyle(theme.textPrimary)
                             }
                             ProportionBar(
@@ -805,7 +807,7 @@ public struct AnalyticsScreen: View {
                             Text(
                                 "\(sessionCountLabel(stat.sessionCount)) · \(Format.percent(stat.completionRate)) completed · \(String(format: "%.1f", stat.interruptionsPerHour))/h"
                             )
-                            .font(.system(size: 11))
+                            .font(.caption)
                             .foregroundStyle(theme.textTertiary)
                         }
                     }
@@ -824,17 +826,17 @@ public struct AnalyticsScreen: View {
                     ForEach(phases) { phase in
                         VStack(spacing: Space.xxs) {
                             Text("\(phase.count)")
-                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .font(.system(.callout, design: .rounded).weight(.semibold))
                                 .foregroundStyle(theme.textPrimary)
                             RoundedRectangle(cornerRadius: 4)
                                 .fill(theme.caution.gradient)
                                 .frame(height: max(6, 70 * Double(phase.count) / Double(maximum)))
                             Text(phase.phase.label)
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(theme.textSecondary)
                             if phase.brokeSessionCount > 0 {
                                 Text("\(phase.brokeSessionCount) ended")
-                                    .font(.system(size: 9))
+                                    .font(.caption2)
                                     .foregroundStyle(theme.negative)
                             }
                         }

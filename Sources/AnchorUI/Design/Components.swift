@@ -71,22 +71,18 @@ public struct DoodleScene: View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             if let eyebrow {
                 Text(eyebrow)
-                    .font(.system(.caption2, design: .rounded).weight(.semibold))
-                    .tracking(1.25)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.accent)
             }
             Text(title)
-                .font(
-                    .system(compact ? .title2 : .title, design: .rounded)
-                        .weight(.semibold)
-                )
+                .font(AnchorTypography.pageTitle)
                 .foregroundStyle(theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
             DrawnUnderline(width: compact ? 48 : 64)
             .accessibilityHidden(true)
             Text(message)
-                .font(compact ? .caption : .subheadline)
+                .font(.subheadline)
                 .foregroundStyle(theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -381,7 +377,7 @@ private struct PlannerActionStyle: ButtonStyle {
         let tint = destructive || configuration.role == .destructive ? theme.negative : theme.accent
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
         configuration.label
-            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+            .font(AnchorTypography.control)
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             #if os(macOS)

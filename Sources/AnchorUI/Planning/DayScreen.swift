@@ -546,7 +546,7 @@ struct PlanScreen: View {
             Button { showsDatePicker.toggle() } label: {
                 HStack(spacing: Space.xxs) {
                     Text(today, format: navigationDateStyle)
-                        .font(.subheadline.weight(.semibold))
+                        .font(AnchorTypography.control)
                     Image(systemName: "chevron.down").font(.caption2)
                 }
                 .fixedSize(horizontal: true, vertical: false)

@@ -100,7 +100,7 @@ public struct FocusScreen: View {
                         if let next = nextAppointment {
                             VStack(alignment: .leading, spacing: Space.xxs) {
                                 Text("Up next").font(.caption).foregroundStyle(theme.textSecondary)
-                                Text(next.title).font(.headline)
+                                Text(next.title).font(AnchorTypography.sectionTitle)
                                 Text(next.plannedStart.formatted(date: Calendar.current.isDateInToday(next.plannedStart) ? .omitted : .abbreviated, time: .shortened))
                                     .font(.subheadline).foregroundStyle(theme.textSecondary)
                             }
