@@ -10,7 +10,7 @@ struct ChecklistInsightsView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     let periodStart: Date
-    var chartDays = 7
+    let chartDays: Int
     var onOpenDetails: (() -> Void)? = nil
     @State private var checklist: DailyChecklist?
     @State private var loadFailed = false

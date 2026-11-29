@@ -64,6 +64,8 @@ public struct AnalyticsScreen: View {
         return Calendar.current.date(byAdding: .day, value: 1 - days, to: Calendar.current.startOfDay(for: Date())) ?? .distantPast
     }
 
+    private var checklistChartDays: Int { range.days ?? 30 }
+
     private var records: [SessionRecord] {
         let all = sessions.map { $0.snapshot() }
         let cutoff = periodStart
@@ -107,7 +109,7 @@ public struct AnalyticsScreen: View {
                 case .overview:
                     overview
                 case .checklist:
-                    ChecklistInsightsView(periodStart: periodStart, chartDays: range.days ?? 30)
+                    ChecklistInsightsView(periodStart: periodStart, chartDays: checklistChartDays)
                 case .focusTrends:
                     focusTrends(records)
                 }
@@ -204,7 +206,7 @@ public struct AnalyticsScreen: View {
                         }
                     }
                 }
-                ChecklistInsightsView(periodStart: periodStart) { page = .checklist }
+                ChecklistInsightsView(periodStart: periodStart, chartDays: checklistChartDays) { page = .checklist }
                 VStack(alignment: .leading, spacing: Space.sm) {
                     Text("Interruptions").font(.headline)
                     InterruptionLog(since: periodStart)
