@@ -45,6 +45,9 @@ public struct SettingsScreen: View {
         case patterns = "Patterns and replacements"
         case privacy = "Account and privacy"
         case data = "Data & continuity"
+        #if os(macOS)
+        case diagnostics = "Diagnostics"
+        #endif
 
         var id: Self { self }
     }
@@ -98,6 +101,10 @@ public struct SettingsScreen: View {
                     detailRow(.privacy)
                     Divider()
                     detailRow(.data)
+                    #if os(macOS)
+                    Divider()
+                    detailRow(.diagnostics).accessibilityIdentifier("anchor.settings.diagnostics")
+                    #endif
                     if let onShowOnboarding {
                         Divider()
                         Button(action: onShowOnboarding) {
@@ -129,6 +136,10 @@ public struct SettingsScreen: View {
                                 privacyPreferences
                             case .data:
                                 dataPreferences
+                            #if os(macOS)
+                            case .diagnostics:
+                                DiagnosticsSettings()
+                            #endif
                             default:
                                 EmptyView()
                             }
@@ -143,7 +154,9 @@ public struct SettingsScreen: View {
                     }
                 }
                 #if os(macOS)
-                .frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: 560)
+                .frame(minWidth: 480, idealWidth: 560,
+                       minHeight: selected == .diagnostics ? 160 : 420,
+                       idealHeight: selected == .diagnostics ? 220 : 560)
                 #endif
                 .anchorTheme()
             }

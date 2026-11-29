@@ -426,8 +426,15 @@ struct CalendarActuals<Content: View>: View {
     }
 
     private func save(_ entry: DayLedgerEntry, replacing previous: DayLedgerEntry?) throws {
+        #if os(macOS)
+        try AnchorDiagnostics.shared.measure(.actualSave) {
+            guard let store else { throw CocoaError(.fileWriteUnknown) }
+            try store.save(entry, replacing: previous)
+        }
+        #else
         guard let store else { throw CocoaError(.fileWriteUnknown) }
         try store.save(entry, replacing: previous)
+        #endif
         NotificationCenter.default.post(name: .actualEntriesChanged, object: nil)
     }
 

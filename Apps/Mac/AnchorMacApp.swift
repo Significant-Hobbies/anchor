@@ -13,6 +13,7 @@ struct AnchorMacApp: App {
 
     init() {
         _world = State(initialValue: makeAnchorAppWorld())
+        AnchorSystemDiagnostics.start()
     }
 
     /// Raise the main window from the menu bar. Activation is explicit because a
