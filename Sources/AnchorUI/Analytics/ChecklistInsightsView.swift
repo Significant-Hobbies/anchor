@@ -223,7 +223,7 @@ private struct ChecklistActivityChart: View {
         let maxCount = max(2, points.map(\.count).max() ?? 0)
         let dates = Dictionary(uniqueKeysWithValues: points.map { ($0.id, $0.date) })
         let ticks = points.enumerated().compactMap { index, point in
-            dayCount == 7 || index % 5 == 0 || index == points.count - 1 ? point.id : nil
+            dayCount == 7 || (index > 0 && index.isMultiple(of: 5)) ? point.id : nil
         }
 
         Card {
