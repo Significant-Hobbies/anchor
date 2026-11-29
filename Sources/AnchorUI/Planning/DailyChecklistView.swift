@@ -41,6 +41,7 @@ private struct DailyChecklistView: View {
     @State private var title = ""
     @State private var kind: DailyChecklist.Item.Kind = .checkbox
     @State private var numberDrafts: [NumberDraftKey: String] = [:]
+    @State private var itemToRename: DailyChecklist.Item?
 
     private struct NumberDraftKey: Hashable {
         let item: UUID
@@ -76,6 +77,12 @@ private struct DailyChecklistView: View {
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
         .onChange(of: checklist?.items.isEmpty) { _, isEmpty in
             if isEmpty == true { isEditing = false }
+        }
+        .sheet(item: $itemToRename) { item in
+            ChecklistRenameSheet(title: item.title) { name in
+                save { try store.rename(item.id, to: name) }
+                    ? nil : message ?? "This checklist item is no longer available."
+            }
         }
     }
 
@@ -228,6 +235,13 @@ private struct DailyChecklistView: View {
             }
 
             if isEditing {
+                Button("Rename \(item.title)", systemImage: "pencil") {
+                    itemToRename = item
+                }
+                .buttonStyle(.plain)
+                .labelStyle(.iconOnly)
+                .foregroundStyle(theme.textSecondary)
+
                 Button("Remove \(item.title)", systemImage: "minus.circle") {
                     save { try store.remove(item.id) }
                 }
@@ -296,12 +310,61 @@ private struct DailyChecklistView: View {
             message = "You can only log checklist entries for today and yesterday."
         } catch DailyChecklistStore.EditError.itemRemoved {
             reload()
+        } catch DailyChecklistStore.EditError.emptyTitle {
+            message = "Enter a name for this item."
+        } catch DailyChecklistStore.EditError.titleAlreadyUsed {
+            message = "That name is already used by an item of the same type."
         } catch is DecodingError {
             reload()
         } catch {
             message = "Couldn’t save the checklist. Try again."
         }
         return false
+    }
+}
+
+private struct ChecklistRenameSheet: View {
+    @Environment(\.anchorTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var title: String
+    @State private var error: String?
+    let onSave: (String) -> String?
+
+    init(title: String, onSave: @escaping (String) -> String?) {
+        _title = State(initialValue: title)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text("Rename checklist item").font(.headline)
+            TextField("Item name", text: $title)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit(commit)
+            if let error {
+                Text(error).font(.footnote).foregroundStyle(theme.caution)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save", action: commit)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(Space.lg)
+        #if os(macOS)
+        .frame(width: 360)
+        #endif
+        .presentationDetents([.height(200)])
+        .onAppear { focused = true }
+    }
+
+    private func commit() {
+        error = onSave(title)
+        if error == nil { dismiss() }
     }
 }
 

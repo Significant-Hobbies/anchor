@@ -3,6 +3,39 @@ import Testing
 @testable import AnchorCore
 
 struct DailyChecklistTests {
+    @Test func renamingKeepsIdentityAndReadingsWithoutMergingHistory() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let store = DailyChecklistStore(storeURL: url)
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-29T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = "2026-11-29"
+        let checkbox = try #require(store.add("Exericse").items.last)
+        let number = try #require(store.add("Reading houres", kind: .number).items.last)
+        let archived = try #require(store.add("Walk").items.last)
+        _ = try store.setChecked(true, itemID: checkbox.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setNumber(0, itemID: number.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setChecked(true, itemID: archived.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.remove(archived.id)
+
+        #expect(throws: DailyChecklistStore.EditError.emptyTitle) { try store.rename(checkbox.id, to: "  ") }
+        #expect(throws: DailyChecklistStore.EditError.titleAlreadyUsed) { try store.rename(checkbox.id, to: " walk ") }
+        #expect(throws: DailyChecklistStore.EditError.itemRemoved) { try store.rename(archived.id, to: "Run") }
+        _ = try store.rename(checkbox.id, to: " exercise ")
+        _ = try store.rename(checkbox.id, to: "Exercise")
+        _ = try store.rename(number.id, to: "Reading hours")
+
+        let reopened = try DailyChecklistStore(storeURL: url).load()
+        #expect(reopened.items.map(\.id) == [checkbox.id, number.id])
+        #expect(reopened.items.first?.isChecked(on: today) == true)
+        #expect(reopened.items.last?.number(on: today) == 0)
+        let history = reopened.history(in: DateInterval(start: now, end: now), timeZone: zone)
+        #expect(history.days.first?.items.map(\.title) == ["Exercise", "Reading hours", "Walk"])
+        #expect(history.numbers.first?.average == 0)
+    }
+
     @Test func recoveryPreservesUnreadableFile() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

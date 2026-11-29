@@ -3,7 +3,7 @@ import Foundation
 public struct DailyChecklist: Codable, Equatable {
     public struct Item: Codable, Identifiable, Equatable {
         public let id: UUID
-        public let title: String
+        public fileprivate(set) var title: String
         fileprivate var checkedDates: Set<String> = []
         // Legacy rows decode without this key and stay checkboxes.
         fileprivate var numbers: [String: Double]?
@@ -157,11 +157,32 @@ public struct DailyChecklistStore {
         }
     }
 
+    public func rename(_ id: UUID, to title: String) throws -> DailyChecklist {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw EditError.emptyTitle }
+        return try update { checklist in
+            guard let index = checklist.items.firstIndex(where: { $0.id == id }) else {
+                throw EditError.itemRemoved
+            }
+            let item = checklist.items[index]
+            let key = title.lowercased()
+            if key != item.title.lowercased() {
+                let otherItems = checklist.items + (checklist.archivedItems ?? [])
+                guard !otherItems.contains(where: { $0.kind == item.kind && $0.title.lowercased() == key }) else {
+                    throw EditError.titleAlreadyUsed
+                }
+            }
+            checklist.items[index].title = title
+        }
+    }
+
     public enum EditError: Error {
         case dateClosed
         case itemRemoved
         case wrongItemKind
         case invalidNumber
+        case emptyTitle
+        case titleAlreadyUsed
     }
 
     public func setChecked(_ checked: Bool, itemID: UUID, on day: String,
