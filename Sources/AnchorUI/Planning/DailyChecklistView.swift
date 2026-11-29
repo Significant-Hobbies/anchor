@@ -225,7 +225,7 @@ private struct DailyChecklistView: View {
                 checkboxRow(item, date: date, weekdays: weekdays)
             case .number:
                 HStack(spacing: Space.sm) {
-                    rowLabel(item.title) {
+                    rowLabel(Text(item.title)) {
                         numberWeekLabel(item.weekResult(ending: day))
                     }
                     let key = NumberDraftKey(item: item.id, date: date)
@@ -265,30 +265,37 @@ private struct DailyChecklistView: View {
         let completionText = checkedDays.isEmpty
             ? "No days checked this week"
             : "Checked this week on \(checkedDays.map(\.name).formatted(.list(type: .and)))"
-        return Button {
+        func toggle() {
             save { try store.setChecked(!isChecked, itemID: item.id, on: date) }
-        } label: {
-            HStack(spacing: Space.sm) {
-                rowLabel(item.title) {
-                    ChecklistWeekStrip(weekdays: weekdays, item: item)
-                }
-                .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
+        }
+        return HStack(spacing: Space.xs) {
+            rowLabel(
+                Text(item.title)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggle)
+            ) {
+                ChecklistWeekStrip(weekdays: weekdays, item: item)
+            }
+            .foregroundStyle(isChecked ? theme.textSecondary : theme.textPrimary)
+            .accessibilityHidden(true)
+
+            Button(action: toggle) {
                 Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                     .font(.title3.weight(.medium))
                     .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
-                    .accessibilityHidden(true)
+                    .frame(minWidth: rowHeight, minHeight: rowHeight, alignment: .trailing)
+                    .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(ChecklistRowStyle())
+            .accessibilityLabel(item.title)
+            .accessibilityValue("\(isChecked ? "Checked" : "Unchecked"). \(completionText)")
         }
-        .buttonStyle(ChecklistRowStyle())
-        .accessibilityLabel(item.title)
-        .accessibilityValue("\(isChecked ? "Checked" : "Unchecked"). \(completionText)")
     }
 
-    private func rowLabel<Detail: View>(_ title: String, @ViewBuilder detail: () -> Detail) -> some View {
+    private func rowLabel<Title: View, Detail: View>(_ title: Title, @ViewBuilder detail: () -> Detail) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).fixedSize(horizontal: false, vertical: true)
+            title.fixedSize(horizontal: false, vertical: true)
             detail()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -371,7 +378,6 @@ private struct DailyChecklistView: View {
 private struct ChecklistWeekday: Identifiable {
     let key: String
     let name: String
-    let abbreviation: String
     let initial: String
 
     var id: String { key }
@@ -379,42 +385,41 @@ private struct ChecklistWeekday: Identifiable {
     init(_ date: Date) {
         key = DailyChecklist.dateKey(for: date)
         name = date.formatted(.dateTime.weekday(.wide))
-        abbreviation = date.formatted(.dateTime.weekday(.abbreviated))
         initial = date.formatted(.dateTime.weekday(.narrow))
     }
 }
 
 private struct ChecklistWeekStrip: View {
     @Environment(\.anchorTheme) private var theme
+    @ScaledMetric(relativeTo: .caption2) private var cellSize: CGFloat = 17
     let weekdays: [ChecklistWeekday]
     let item: DailyChecklist.Item
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            markers(compact: false)
-                .fixedSize(horizontal: true, vertical: false)
-            markers(compact: true)
-        }
-        .padding(.top, 2)
-        .accessibilityHidden(true)
-    }
-
-    private func markers(compact: Bool) -> some View {
-        HStack(spacing: compact ? Space.xxs : Space.xs) {
+        let border = theme.textTertiary.opacity(0.55)
+        let shape = RoundedRectangle(cornerRadius: 3)
+        let size = min(cellSize, 28)
+        HStack(spacing: 0) {
             ForEach(weekdays) { day in
                 let checked = item.isChecked(on: day.key)
-                VStack(spacing: 2) {
-                    Text(compact ? day.initial : day.abbreviation)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(checked ? theme.positive : theme.textSecondary)
-                        .fixedSize()
-                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(checked ? theme.positive : theme.textTertiary)
-                }
-                .frame(minWidth: compact ? 16 : 25)
+                Text(day.initial)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(checked ? (theme.isDark ? theme.onAccent : Color.white) : theme.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(width: size, height: size)
+                    .background(checked ? theme.positive : theme.surface)
+                    .overlay(alignment: .trailing) {
+                        if day.id != weekdays.last?.id {
+                            Rectangle().fill(border).frame(width: 1)
+                        }
+                    }
             }
         }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(border, lineWidth: 1) }
+        .padding(.top, 2)
+        .allowsHitTesting(false)
     }
 }
 
