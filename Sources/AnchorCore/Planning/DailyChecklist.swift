@@ -189,13 +189,28 @@ public struct DailyChecklistStore {
             }
             let item = checklist.items[index]
             let key = title.lowercased()
-            if key != item.title.lowercased() {
-                let otherItems = checklist.items + (checklist.archivedItems ?? [])
-                guard !otherItems.contains(where: { $0.kind == item.kind && $0.title.lowercased() == key }) else {
+            let oldKey = item.title.lowercased()
+            func matches(_ candidate: DailyChecklist.Item, key: String) -> Bool {
+                candidate.kind == item.kind && candidate.title.lowercased() == key
+            }
+            if key != oldKey {
+                guard !checklist.items.contains(where: { matches($0, key: key) }) else {
                     throw EditError.titleAlreadyUsed
+                }
+                guard checklist.archivedItems?.contains(where: { matches($0, key: key) }) != true else {
+                    throw EditError.archivedTitleAlreadyUsed
                 }
             }
             checklist.items[index].title = title
+            let anotherItemKeepsOldName = checklist.items.contains {
+                $0.id != id && matches($0, key: oldKey)
+            }
+            if !anotherItemKeepsOldName, var archive = checklist.archivedItems {
+                for index in archive.indices where matches(archive[index], key: oldKey) {
+                    archive[index].title = title
+                }
+                checklist.archivedItems = archive
+            }
         }
     }
 
@@ -206,6 +221,7 @@ public struct DailyChecklistStore {
         case invalidNumber
         case emptyTitle
         case titleAlreadyUsed
+        case archivedTitleAlreadyUsed
     }
 
     public func setChecked(_ checked: Bool, itemID: UUID, on day: String,

@@ -77,7 +77,7 @@ private struct DailyChecklistView: View {
         .onChange(of: checklist?.items.isEmpty) { _, isEmpty in
             if isEmpty == true { isEditing = false }
         }
-        .sheet(item: $itemToRename) { item in
+        .sheet(item: $itemToRename, onDismiss: { message = nil }) { item in
             ChecklistRenameSheet(title: item.title) { name in
                 save { try store.rename(item.id, to: name) }
                     ? nil : message ?? "This checklist item is no longer available."
@@ -336,6 +336,8 @@ private struct DailyChecklistView: View {
             message = "Enter a name for this item."
         } catch DailyChecklistStore.EditError.titleAlreadyUsed {
             message = "That name is already used by an item of the same type."
+        } catch DailyChecklistStore.EditError.archivedTitleAlreadyUsed {
+            message = "A removed item with this name still has history. Choose a different name."
         } catch is DecodingError {
             reload()
         } catch {
@@ -359,6 +361,15 @@ private struct ChecklistRenameSheet: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        form.frame(width: 360)
+        #else
+        ScrollView { form }
+            .presentationDetents([.medium, .large])
+        #endif
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             Text("Rename checklist item").font(.headline)
             TextField("Item name", text: $title)
@@ -377,10 +388,6 @@ private struct ChecklistRenameSheet: View {
             }
         }
         .padding(Space.lg)
-        #if os(macOS)
-        .frame(width: 360)
-        #endif
-        .presentationDetents([.height(200)])
         .onAppear { focused = true }
     }
 

@@ -30,6 +30,10 @@ struct DailyChecklistTests {
         let now = try #require(ISO8601DateFormatter().date(from: "2026-11-29T12:00:00Z"))
         let zone = try #require(TimeZone(secondsFromGMT: 0))
         let today = "2026-11-29"
+        let yesterday = "2026-11-28"
+        let previous = try #require(store.add("Exericse").items.last)
+        _ = try store.setChecked(true, itemID: previous.id, on: yesterday, now: { now }, timeZone: { zone })
+        _ = try store.remove(previous.id)
         let checkbox = try #require(store.add("Exericse").items.last)
         let number = try #require(store.add("Reading houres", kind: .number).items.last)
         let archived = try #require(store.add("Walk").items.last)
@@ -39,7 +43,7 @@ struct DailyChecklistTests {
         _ = try store.remove(archived.id)
 
         #expect(throws: DailyChecklistStore.EditError.emptyTitle) { try store.rename(checkbox.id, to: "  ") }
-        #expect(throws: DailyChecklistStore.EditError.titleAlreadyUsed) { try store.rename(checkbox.id, to: " walk ") }
+        #expect(throws: DailyChecklistStore.EditError.archivedTitleAlreadyUsed) { try store.rename(checkbox.id, to: " walk ") }
         #expect(throws: DailyChecklistStore.EditError.itemRemoved) { try store.rename(archived.id, to: "Run") }
         _ = try store.rename(checkbox.id, to: " exercise ")
         _ = try store.rename(checkbox.id, to: "Exercise")
@@ -49,8 +53,10 @@ struct DailyChecklistTests {
         #expect(reopened.items.map(\.id) == [checkbox.id, number.id])
         #expect(reopened.items.first?.isChecked(on: today) == true)
         #expect(reopened.items.last?.number(on: today) == 0)
-        let history = reopened.history(in: DateInterval(start: now, end: now), timeZone: zone)
+        let history = reopened.history(in: DateInterval(start: now.addingTimeInterval(-86_400), end: now), timeZone: zone)
         #expect(history.days.first?.items.map(\.title) == ["Exercise", "Reading hours", "Walk"])
+        #expect(history.days.last?.items.map(\.title) == ["Exercise"])
+        #expect(history.itemTotals.first?.count == 2)
         #expect(history.numbers.first?.average == 0)
     }
 
