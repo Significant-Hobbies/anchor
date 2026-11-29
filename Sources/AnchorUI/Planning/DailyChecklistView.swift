@@ -294,7 +294,10 @@ private struct DailyChecklistView: View {
             return "\(days) of 7 days checked"
         case .measured(let average, let days):
             guard let average else { return "No readings in 7 days" }
-            let value = average.formatted(.number.precision(.significantDigits(1...4)))
+            let format: FloatingPointFormatStyle<Double> = average != 0 && abs(average) < 0.001
+                ? .number.notation(.scientific).precision(.significantDigits(1...4))
+                : .number.precision(.fractionLength(0...3))
+            let value = average.formatted(format)
             return "7-day avg \(value) · \(days) logged"
         }
     }

@@ -10,6 +10,7 @@ import SwiftUI
 /// Compare the plan with what happened and follow up on interruptions.
 public struct AnalyticsScreen: View {
     @Environment(\.anchorTheme) private var theme
+    @ScaledMetric(relativeTo: .caption) private var comparisonDeltaWidth: CGFloat = 48
     @Query(sort: \FocusSession.startedAt, order: .reverse) private var sessions: [FocusSession]
     @Query(sort: \PlanBlock.plannedStart) private var plans: [PlanBlock]
     @Query(sort: \DivergenceEvent.occurredAt) private var divergences: [DivergenceEvent]
@@ -278,7 +279,8 @@ public struct AnalyticsScreen: View {
             Text(delta.map { String(format: "%+.0f%%", $0 * 100) } ?? "new")
                 .font(.system(.caption, design: .rounded).weight(.semibold))
                 .foregroundStyle(theme.textTertiary)
-                .frame(width: 48, alignment: .trailing)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: comparisonDeltaWidth, alignment: .trailing)
         }
     }
 
