@@ -3,6 +3,21 @@ import Testing
 @testable import AnchorCore
 
 struct DailyChecklistTests {
+    @Test func mondayWeekFollowsTheSelectedLocalDateAcrossTheWeekBoundary() throws {
+        let zone = try #require(TimeZone(identifier: "America/New_York"))
+        let formatter = ISO8601DateFormatter()
+        let sunday = try #require(formatter.date(from: "2026-03-09T02:00:00Z"))
+        let monday = try #require(formatter.date(from: "2026-03-09T15:00:00Z"))
+
+        let keys: (Date) -> [String] = { day in
+            DailyChecklist.mondayWeek(containing: day, timeZone: zone).map {
+                DailyChecklist.dateKey(for: $0, timeZone: zone)
+            }
+        }
+        #expect(keys(sunday) == (2...8).map { "2026-3-\($0)" })
+        #expect(keys(monday) == (9...15).map { "2026-3-\($0)" })
+    }
+
     @Test func weekResultUsesSevenLocalDaysEndingOnTheSelectedDay() throws {
         let zone = try #require(TimeZone(identifier: "America/New_York"))
         let selected = try #require(ISO8601DateFormatter().date(from: "2026-03-10T02:00:00Z"))

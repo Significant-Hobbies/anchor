@@ -151,6 +151,14 @@ public struct DailyChecklist: Codable, Equatable {
         else { return [today] }
         return [today, dateKey(for: yesterday, timeZone: timeZone)]
     }
+
+    public static func mondayWeek(containing day: Date, timeZone: TimeZone = .current) -> [Date] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        calendar.firstWeekday = 2
+        guard let monday = calendar.dateInterval(of: .weekOfYear, for: day)?.start else { return [] }
+        return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: monday) }
+    }
 }
 
 public struct DailyChecklistStore {
