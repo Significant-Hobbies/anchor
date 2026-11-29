@@ -145,8 +145,10 @@ private struct DailyChecklistView: View {
                 Divider()
             }
 
-            composer
-                .padding(.top, items.isEmpty ? 0 : Space.md)
+            if items.isEmpty || isEditing {
+                composer
+                    .padding(.top, items.isEmpty ? 0 : Space.md)
+            }
         }
     }
 
