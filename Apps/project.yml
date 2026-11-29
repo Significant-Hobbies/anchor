@@ -104,7 +104,6 @@ targets:
         GoogleOAuthClientID: $(GOOGLE_OAUTH_CLIENT_ID)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSScreenCaptureUsageDescription: Anchor records the window you select when you start a diagnostic recording.
         LSMinimumSystemVersion: "26.0"
         LSApplicationCategoryType: public.app-category.productivity
         ITSAppUsesNonExemptEncryption: false

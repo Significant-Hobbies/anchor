@@ -42,8 +42,6 @@ struct AnchorMacApp: App {
                 openMainWindow: openMainWindow
             )
 
-            AnchorRecordingCommands()
-
             CommandMenu("Focus") {
                 Button("Lock a Distraction") {
                     world.controller.beginManualCapture()
