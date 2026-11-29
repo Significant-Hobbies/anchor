@@ -60,6 +60,27 @@ struct DailyChecklistTests {
         #expect(history.numbers.first?.average == 0)
     }
 
+    @Test func renamingOneDuplicateLeavesSharedHistoryWithTheOther() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DailyChecklistStore(storeURL: folder.appendingPathComponent("anchor.store"))
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-29T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = "2026-11-29"
+        let original = try #require(store.add("Walk").items.last)
+        _ = try store.setChecked(true, itemID: original.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.remove(original.id)
+        let first = try #require(store.add("Walk").items.last)
+        _ = try store.add("Walk")
+        _ = try store.add("Cycle")
+        #expect(throws: DailyChecklistStore.EditError.titleAlreadyUsed) { try store.rename(first.id, to: "CYCLE") }
+        let revised = try store.rename(first.id, to: "Run")
+        let history = revised.history(in: DateInterval(start: now, end: now), timeZone: zone)
+        #expect(revised.items.map(\.title) == ["Run", "Walk", "Cycle"])
+        #expect(history.itemTotals.map(\.title) == ["Walk"])
+    }
+
     @Test func recoveryPreservesUnreadableFile() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

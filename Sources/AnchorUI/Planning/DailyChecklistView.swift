@@ -77,10 +77,13 @@ private struct DailyChecklistView: View {
         .onChange(of: checklist?.items.isEmpty) { _, isEmpty in
             if isEmpty == true { isEditing = false }
         }
-        .sheet(item: $itemToRename, onDismiss: { message = nil }) { item in
+        .sheet(item: $itemToRename) { item in
             ChecklistRenameSheet(title: item.title) { name in
-                save { try store.rename(item.id, to: name) }
-                    ? nil : message ?? "This checklist item is no longer available."
+                var renameError: String?
+                let saved = save(reportError: { renameError = $0 }) {
+                    try store.rename(item.id, to: name)
+                }
+                return saved ? nil : renameError ?? message ?? "This checklist item is no longer available."
             }
         }
     }
@@ -103,7 +106,7 @@ private struct DailyChecklistView: View {
     private func heading(_ day: Date) -> some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             #if os(macOS)
-            Text("Daily checklist").font(.title.weight(.semibold))
+            Text("Daily checklist").font(AnchorTypography.pageTitle)
             #endif
             Text(day, format: .dateTime.weekday(.wide).month(.wide).day())
                 .font(.subheadline)
@@ -134,7 +137,7 @@ private struct DailyChecklistView: View {
                     Spacer()
                     Button(isEditing ? "Done" : "Edit") { isEditing.toggle() }
                         .buttonStyle(.plain)
-                        .font(.subheadline.weight(.semibold))
+                        .font(AnchorTypography.control)
                         .padding(.leading, Space.sm)
                         .frame(minHeight: rowHeight)
                 }
@@ -291,7 +294,7 @@ private struct DailyChecklistView: View {
             return "\(days) of 7 days checked"
         case .measured(let average, let days):
             guard let average else { return "No readings in 7 days" }
-            let value = average.formatted(.number.precision(.significantDigits(1...8)))
+            let value = average.formatted(.number.precision(.significantDigits(1...4)))
             return "7-day avg \(value) · \(days) logged"
         }
     }
@@ -318,7 +321,14 @@ private struct DailyChecklistView: View {
     }
 
     @discardableResult
-    private func save(_ change: () throws -> DailyChecklist) -> Bool {
+    private func save(reportError: ((String) -> Void)? = nil, _ change: () throws -> DailyChecklist) -> Bool {
+        func report(_ detail: String) {
+            if let reportError {
+                reportError(detail)
+            } else {
+                message = detail
+            }
+        }
         do {
             #if os(macOS)
             checklist = try AnchorDiagnostics.shared.measure(.checklistSave, change)
@@ -329,19 +339,19 @@ private struct DailyChecklistView: View {
             NotificationCenter.default.post(name: .dailyChecklistChanged, object: nil)
             return true
         } catch DailyChecklistStore.EditError.dateClosed {
-            message = "You can only log checklist entries for today and yesterday."
+            report("You can only log checklist entries for today and yesterday.")
         } catch DailyChecklistStore.EditError.itemRemoved {
             reload()
         } catch DailyChecklistStore.EditError.emptyTitle {
-            message = "Enter a name for this item."
+            report("Enter a name for this item.")
         } catch DailyChecklistStore.EditError.titleAlreadyUsed {
-            message = "That name is already used by an item of the same type."
+            report("That name is already used by an item of the same type.")
         } catch DailyChecklistStore.EditError.archivedTitleAlreadyUsed {
-            message = "A removed item with this name still has history. Choose a different name."
+            report("A removed item with this name still has history. Choose a different name.")
         } catch is DecodingError {
             reload()
         } catch {
-            message = "Couldn’t save the checklist. Try again."
+            report("Couldn’t save the checklist. Try again.")
         }
         return false
     }
@@ -371,7 +381,7 @@ private struct ChecklistRenameSheet: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Text("Rename checklist item").font(.headline)
+            Text("Rename checklist item").font(AnchorTypography.sectionTitle)
             TextField("Item name", text: $title)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
