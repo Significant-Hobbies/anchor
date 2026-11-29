@@ -106,7 +106,7 @@ public struct AnalyticsScreen: View {
                 case .overview:
                     overview
                 case .checklist:
-                    ChecklistInsightsView(periodStart: periodStart)
+                    ChecklistInsightsView(periodStart: periodStart, chartDays: range.days ?? 30)
                 case .focusTrends:
                     focusTrends(records)
                 }
@@ -216,7 +216,6 @@ public struct AnalyticsScreen: View {
     @ViewBuilder
     private func focusTrends(_ records: [SessionRecord]) -> some View {
         if records.isEmpty {
-            dailyChart(records)
             Text("Timed sessions will appear here after you use Focus.")
                 .font(.subheadline)
                 .foregroundStyle(theme.textSecondary)

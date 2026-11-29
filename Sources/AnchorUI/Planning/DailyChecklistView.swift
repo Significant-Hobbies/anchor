@@ -40,6 +40,12 @@ private struct DailyChecklistView: View {
     @State private var canRecover = false
     @State private var title = ""
     @State private var kind: DailyChecklist.Item.Kind = .checkbox
+    @State private var numberDrafts: [NumberDraftKey: String] = [:]
+
+    private struct NumberDraftKey: Hashable {
+        let item: UUID
+        let date: String
+    }
     @State private var message: String?
     var body: some View {
         TimelineView(.everyMinute) { clock in
@@ -212,7 +218,12 @@ private struct DailyChecklistView: View {
                         .accessibilityHidden(true)
                     Text(item.title).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: Space.xs)
-                    ChecklistNumberField(title: item.title, value: item.number(on: date)) { value in
+                    let key = NumberDraftKey(item: item.id, date: date)
+                    ChecklistNumberField(
+                        title: item.title,
+                        value: item.number(on: date),
+                        draft: Binding(get: { numberDrafts[key] }, set: { numberDrafts[key] = $0 })
+                    ) { value in
                         save { try store.setNumber(value, itemID: item.id, on: date) }
                     }
                     .id(date)
@@ -299,8 +310,8 @@ private struct ChecklistNumberField: View {
     @Environment(\.locale) private var locale
     let title: String
     let value: Double?
+    @Binding var draft: String?
     let onSave: (Double?) -> Bool
-    @State private var draft: String?
     @State private var invalid = false
     @FocusState private var focused: Bool
 
@@ -342,6 +353,9 @@ private struct ChecklistNumberField: View {
         .onChange(of: focused) { _, active in
             if !active { commit() }
         }
+        .onAppear {
+            if let draft { invalid = !isValid(draft) }
+        }
         .onDisappear(perform: commit)
     }
 
@@ -354,12 +368,31 @@ private struct ChecklistNumberField: View {
     private func commit() {
         guard let draft else { return }
         let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsed = Double(clean.replacingOccurrences(of: locale.decimalSeparator ?? ".", with: "."))
-        guard clean.isEmpty || parsed?.isFinite == true else {
+        let parsed = parse(clean)
+        guard clean.isEmpty || parsed != nil else {
             invalid = true
             return
         }
         if onSave(parsed) { self.draft = nil }
+    }
+
+    private func isValid(_ text: String) -> Bool {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty || parse(clean) != nil
+    }
+
+    private func parse(_ text: String) -> Double? {
+        guard !text.isEmpty else { return nil }
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        var object: AnyObject?
+        let entireInput = NSRange(location: 0, length: text.utf16.count)
+        var parsedRange = entireInput
+        guard (try? formatter.getObjectValue(&object, for: text, range: &parsedRange)) != nil,
+              parsedRange == entireInput, let value = (object as? NSNumber)?.doubleValue,
+              value.isFinite else { return nil }
+        return value
     }
 }
 

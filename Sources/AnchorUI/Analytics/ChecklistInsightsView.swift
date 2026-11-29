@@ -10,6 +10,7 @@ struct ChecklistInsightsView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     let periodStart: Date
+    var chartDays = 7
     var onOpenDetails: (() -> Void)? = nil
     @State private var checklist: DailyChecklist?
     @State private var loadFailed = false
@@ -23,9 +24,15 @@ struct ChecklistInsightsView: View {
             } else if let checklist {
                 let history = checklist.history(in: DateInterval(start: periodStart, end: max(periodStart, clock.date)))
                 VStack(alignment: .leading, spacing: Space.lg) {
-                    ChecklistActivityChart(history: history, now: clock.date, onOpenDetails: onOpenDetails)
-                    if onOpenDetails == nil && !history.days.isEmpty {
-                        content(history)
+                    ChecklistActivityChart(history: history, now: clock.date, dayCount: chartDays, onOpenDetails: onOpenDetails)
+                    if onOpenDetails == nil {
+                        if history.days.isEmpty {
+                            Text("No checklist entries in the selected period.")
+                                .font(.subheadline)
+                                .foregroundStyle(theme.textSecondary)
+                        } else {
+                            content(history)
+                        }
                     }
                 }
             } else if loadFailed {
@@ -150,6 +157,7 @@ private struct ChecklistActivityChart: View {
     @Environment(\.anchorTheme) private var theme
     let history: DailyChecklist.History
     let now: Date
+    let dayCount: Int
     let onOpenDetails: (() -> Void)?
 
     private struct Point: Identifiable {
@@ -162,7 +170,7 @@ private struct ChecklistActivityChart: View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         let counts = Dictionary(uniqueKeysWithValues: history.days.map { (DailyChecklist.dateKey(for: $0.date), $0.items.count) })
-        let points = (-6...0).compactMap { offset -> Point? in
+        let points = ((1 - dayCount)...0).compactMap { offset -> Point? in
             guard let date = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
             let key = DailyChecklist.dateKey(for: date)
             return Point(id: key, date: date, count: counts[key, default: 0])
@@ -170,13 +178,16 @@ private struct ChecklistActivityChart: View {
         let total = points.reduce(0) { $0 + $1.count }
         let maxCount = max(2, points.map(\.count).max() ?? 0)
         let dates = Dictionary(uniqueKeysWithValues: points.map { ($0.id, $0.date) })
+        let ticks = points.enumerated().compactMap { index, point in
+            dayCount == 7 || index % 5 == 0 || index == points.count - 1 ? point.id : nil
+        }
 
         Card {
             VStack(alignment: .leading, spacing: Space.sm) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: Space.xxs) {
                         Text("Checklist activity").font(.headline)
-                        Text(total == 1 ? "1 entry in the last 7 days" : "\(total) entries in the last 7 days")
+                        Text(total == 1 ? "1 entry in the last \(dayCount) days" : "\(total) entries in the last \(dayCount) days")
                             .font(.subheadline)
                             .foregroundStyle(theme.textSecondary)
                     }
@@ -196,9 +207,15 @@ private struct ChecklistActivityChart: View {
                         .accessibilityValue(String(point.count))
                 }
                 .chartXAxis {
-                    AxisMarks(values: points.map(\.id)) { value in
+                    AxisMarks(values: ticks) { value in
                         if let key = value.as(String.self), let date = dates[key] {
-                            AxisValueLabel { Text(date, format: .dateTime.weekday(.abbreviated)) }
+                            AxisValueLabel {
+                                if dayCount == 7 {
+                                    Text(date, format: .dateTime.weekday(.abbreviated))
+                                } else {
+                                    Text(date, format: .dateTime.month(.abbreviated).day())
+                                }
+                            }
                         }
                     }
                 }
@@ -210,7 +227,7 @@ private struct ChecklistActivityChart: View {
                     }
                 }
                 .frame(height: 100)
-                .accessibilityLabel("Checklist entries over the last seven days")
+                .accessibilityLabel("Checklist entries over the last \(dayCount) days")
             }
         }
     }
