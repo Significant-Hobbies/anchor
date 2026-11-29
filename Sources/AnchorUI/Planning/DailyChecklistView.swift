@@ -391,33 +391,26 @@ private struct ChecklistWeekday: Identifiable {
 
 private struct ChecklistWeekStrip: View {
     @Environment(\.anchorTheme) private var theme
-    @ScaledMetric(relativeTo: .caption2) private var cellSize: CGFloat = 17
+    @ScaledMetric(relativeTo: .caption2) private var cellSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption2) private var initialSize: CGFloat = 9
     let weekdays: [ChecklistWeekday]
     let item: DailyChecklist.Item
 
     var body: some View {
-        let border = theme.textTertiary.opacity(0.55)
-        let shape = RoundedRectangle(cornerRadius: 3)
         let size = min(cellSize, 28)
         HStack(spacing: 0) {
             ForEach(weekdays) { day in
                 let checked = item.isChecked(on: day.key)
                 Text(day.initial)
-                    .font(.caption2.weight(.semibold))
+                    .font(.system(size: initialSize, weight: .medium))
                     .foregroundStyle(checked ? (theme.isDark ? theme.onAccent : Color.white) : theme.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .frame(width: size, height: size)
                     .background(checked ? theme.positive : theme.surface)
-                    .overlay(alignment: .trailing) {
-                        if day.id != weekdays.last?.id {
-                            Rectangle().fill(border).frame(width: 1)
-                        }
-                    }
             }
         }
-        .clipShape(shape)
-        .overlay { shape.strokeBorder(border, lineWidth: 1) }
+        .clipShape(.rect(cornerRadius: 3))
         .padding(.top, 2)
         .allowsHitTesting(false)
     }
