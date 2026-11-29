@@ -139,25 +139,19 @@ private struct DailyChecklistView: View {
     }
 
     private var composer: some View {
-        HStack(spacing: Space.sm) {
-            Image(systemName: "plus")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(theme.textSecondary)
-                .accessibilityHidden(true)
-            TextField("New checklist item", text: $title)
-                .textFieldStyle(.plain)
-                .onSubmit(add)
-            Picker("Item type", selection: $kind) {
-                Text("Checkbox").tag(DailyChecklist.Item.Kind.checkbox)
-                Text("Number").tag(DailyChecklist.Item.Kind.number)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.sm) {
+                titleInput.frame(minWidth: 140)
+                kindPicker.fixedSize()
+                addButton
             }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .fixedSize()
-            .accessibilityIdentifier("anchor.checklist.item-kind")
-            Button("Add", action: add)
-                .buttonStyle(QuietButtonStyle(expands: false))
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(spacing: Space.sm) {
+                    titleInput
+                    addButton
+                }
+                kindPicker
+            }
         }
         .padding(.horizontal, Space.sm)
         .padding(.vertical, Space.xs)
@@ -167,6 +161,34 @@ private struct DailyChecklistView: View {
                 .strokeBorder(theme.hairline, lineWidth: 1)
                 .allowsHitTesting(false)
         }
+    }
+
+    private var titleInput: some View {
+        HStack(spacing: Space.sm) {
+            Image(systemName: "plus")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(theme.textSecondary)
+                .accessibilityHidden(true)
+            TextField("New checklist item", text: $title)
+                .textFieldStyle(.plain)
+                .onSubmit(add)
+        }
+    }
+
+    private var kindPicker: some View {
+        Picker("Item type", selection: $kind) {
+            Text("Checkbox").tag(DailyChecklist.Item.Kind.checkbox)
+            Text("Number").tag(DailyChecklist.Item.Kind.number)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("anchor.checklist.item-kind")
+    }
+
+    private var addButton: some View {
+        Button("Add", action: add)
+            .buttonStyle(QuietButtonStyle(expands: false))
+            .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private var rowHeight: CGFloat {
@@ -285,6 +307,13 @@ private struct ChecklistNumberField: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: Space.xxs) {
             HStack(spacing: Space.xs) {
+                if draft != nil {
+                    Button("Save", action: commit)
+                        .buttonStyle(.plain)
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityLabel("Save number for \(title)")
+                }
+
                 TextField("Enter number", text: Binding(
                     get: { draft ?? value.map(display) ?? "" },
                     set: {
@@ -303,12 +332,6 @@ private struct ChecklistNumberField: View {
                 #endif
                 .onSubmit(commit)
 
-                if draft != nil {
-                    Button("Save", action: commit)
-                        .buttonStyle(.plain)
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityLabel("Save number for \(title)")
-                }
             }
             if invalid {
                 Text("Enter a valid number.")
