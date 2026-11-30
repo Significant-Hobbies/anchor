@@ -337,6 +337,10 @@ public struct DailyChecklistStore {
         try update(recoverUnreadable: true) { _ in }
     }
 
+    public func recoverText() throws -> DailyChecklist {
+        try update(recoverUnreadableText: true) { _ in }
+    }
+
     private func load(from file: URL) throws -> DailyChecklist {
         do {
             return try JSONDecoder().decode(DailyChecklist.self, from: Data(contentsOf: file))
@@ -384,7 +388,8 @@ public struct DailyChecklistStore {
     }
 
     private func update(
-        recoverUnreadable: Bool = false, allowUnavailableText: Bool = false, structuredItem: UUID? = nil,
+        recoverUnreadable: Bool = false, recoverUnreadableText: Bool = false,
+        allowUnavailableText: Bool = false, structuredItem: UUID? = nil,
         _ edit: (inout DailyChecklist) throws -> Void
     ) throws -> DailyChecklist {
         var coordinationError: NSError?
@@ -394,7 +399,7 @@ public struct DailyChecklistStore {
                 let structured = try loadForUpdate(file, recoverUnreadable: recoverUnreadable)
                 let text: (contents: DailyChecklist, recovered: Bool)
                 do {
-                    text = try loadForUpdate(textURL, recoverUnreadable: recoverUnreadable, privateText: true)
+                    text = try loadForUpdate(textURL, recoverUnreadable: recoverUnreadable || recoverUnreadableText, privateText: true)
                 } catch where allowUnavailableText || structured.contents.items.contains(where: { $0.id == structuredItem }) {
                     text = (DailyChecklist(), false)
                 }

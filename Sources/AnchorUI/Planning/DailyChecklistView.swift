@@ -367,7 +367,7 @@ private struct DailyChecklistView: View {
         return ForEach(keys, id: \.self) { key in
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Unsaved checklist answer").font(.subheadline.weight(.semibold))
-                Text("Copy this answer before discarding it. Its date or item is no longer editable.")
+                Text("This answer is still a draft. You can select and copy it here.")
                     .font(.footnote)
                     .foregroundStyle(theme.textSecondary)
                 Text(textDrafts[key] ?? "").textSelection(.enabled)
@@ -400,11 +400,10 @@ private struct DailyChecklistView: View {
             Text("Text answers couldn’t be opened. Checkboxes and numbers are available.")
                 .font(.footnote)
                 .foregroundStyle(theme.caution)
+            Button("Retry", action: reload)
             if textStorage == .unreadable {
-                Button("Reset unreadable text storage") { save { try store.recover() } }
+                Button("Reset unreadable text storage") { save { try store.recoverText() } }
                     .help("Keeps a local copy of the unreadable file.")
-            } else {
-                Button("Retry", action: reload)
             }
         }
     }

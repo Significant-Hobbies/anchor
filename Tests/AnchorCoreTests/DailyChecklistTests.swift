@@ -100,7 +100,12 @@ struct DailyChecklistTests {
         #expect(available.checklist.items.first?.isChecked(on: today) == true)
         _ = try store.setChecked(false, itemID: check.id, on: today, now: { now }, timeZone: { zone })
         #expect(try Data(contentsOf: privateFile) == invalid)
-        let recovered = try store.recover()
+        let preserved = try Data(contentsOf: base)
+        try invalid.write(to: base)
+        #expect(throws: DecodingError.self) { try store.recoverText() }
+        #expect(try Data(contentsOf: base) == invalid && Data(contentsOf: privateFile) == invalid)
+        try preserved.write(to: base)
+        let recovered = try store.recoverText()
         #expect(recovered.items.map(\.id) == [check.id])
         #expect(recovered.items.first?.isChecked(on: today) == false)
         let copies = try FileManager.default.contentsOfDirectory(at: privateFolder, includingPropertiesForKeys: nil)
