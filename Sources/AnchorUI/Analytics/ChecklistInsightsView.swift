@@ -14,6 +14,7 @@ struct ChecklistInsightsView: View {
     var onOpenDetails: (() -> Void)? = nil
     @State private var checklist: DailyChecklist?
     @State private var loadFailed = false
+    @State private var textStorageUnavailable = false
 
     var body: some View {
         TimelineView(.everyMinute) { clock in
@@ -25,6 +26,11 @@ struct ChecklistInsightsView: View {
                 let history = checklist.history(in: DateInterval(start: periodStart, end: max(periodStart, clock.date)))
                 VStack(alignment: .leading, spacing: Space.lg) {
                     ChecklistActivityChart(history: history, now: clock.date, dayCount: chartDays, onOpenDetails: onOpenDetails)
+                    if textStorageUnavailable {
+                        Text("Checklist history is missing text answers because their storage couldn’t be opened.")
+                            .font(.footnote)
+                            .foregroundStyle(theme.caution)
+                    }
                     if onOpenDetails == nil {
                         summary(checklist, now: clock.date)
                         datedHistory(history)
@@ -158,21 +164,34 @@ struct ChecklistInsightsView: View {
                             .font(.subheadline.weight(.semibold))
                             .accessibilityAddTraits(.isHeader)
                         ForEach(day.items) { item in
-                            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                                Text(item.title)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                if let number = item.number {
-                                    Text(number, format: Self.numberFormat).monospacedDigit()
-                                } else {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(theme.positive)
-                                        .accessibilityLabel("Checked")
+                            if let text = item.text {
+                                VStack(alignment: .leading, spacing: Space.xxs) {
+                                    Text(item.title).font(.subheadline.weight(.medium))
+                                    Text(text)
+                                        .font(.subheadline)
+                                        .foregroundStyle(theme.textSecondary)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityElement(children: .combine)
+                            } else {
+                                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                                    Text(item.title)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if let number = item.number {
+                                        Text(number, format: Self.numberFormat).monospacedDigit()
+                                    } else {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(theme.positive)
+                                            .accessibilityLabel("Checked")
+                                    }
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(theme.textSecondary)
+                                .accessibilityElement(children: .combine)
                             }
-                            .font(.subheadline)
-                            .foregroundStyle(theme.textSecondary)
-                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
@@ -185,10 +204,12 @@ struct ChecklistInsightsView: View {
         do {
             let store = DailyChecklistStore(storeURL: url)
             #if os(macOS)
-            checklist = try AnchorDiagnostics.shared.measure(.checklistAnalysisLoad) { try store.load() }
+            let available = try AnchorDiagnostics.shared.measure(.checklistAnalysisLoad) { try store.loadAvailable() }
             #else
-            checklist = try store.load()
+            let available = try store.loadAvailable()
             #endif
+            checklist = available.checklist
+            textStorageUnavailable = available.textStorage != .available
             loadFailed = false
         } catch {
             checklist = nil

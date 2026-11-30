@@ -393,6 +393,7 @@ public struct RootView: View {
     private let storeKind: AnchorStore.StoreKind
     @Bindable private var navigation: AnchorNavigationModel
     @State private var plannerDay = Date()
+    @State private var checklistTextDrafts: [ChecklistEntryDraftKey: String] = [:]
     @State private var lastCalendarDay = Date()
     @State private var forcedOnboardingFinished = false
     @State private var presentsOnboarding = false
@@ -594,7 +595,7 @@ public struct RootView: View {
             switch tab {
             case .focus: FocusScreen(controller: controller)
             case .today: PlanScreen(controller: controller, calendarCoordinator: calendarCoordinator, day: $plannerDay) { navigation.select(.focus) }
-            case .checklist: DailyChecklistScreen()
+            case .checklist: DailyChecklistScreen(textDrafts: $checklistTextDrafts)
             case .history: AnalyticsScreen()
             }
         }

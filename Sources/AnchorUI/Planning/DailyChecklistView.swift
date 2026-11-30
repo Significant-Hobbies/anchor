@@ -7,15 +7,21 @@ extension Notification.Name {
     static let dailyChecklistChanged = Self("anchor.dailyChecklist.changed")
 }
 
+struct ChecklistEntryDraftKey: Hashable {
+    let item: UUID
+    let date: String
+}
+
 struct DailyChecklistScreen: View {
     @Environment(\.modelContext) private var context
     @Environment(\.anchorTheme) private var theme
+    @Binding var textDrafts: [ChecklistEntryDraftKey: String]
 
     var body: some View {
         ScrollView {
             Group {
                 if let url = context.plannerSidecarURL {
-                    DailyChecklistView(store: DailyChecklistStore(storeURL: url))
+                    DailyChecklistView(store: DailyChecklistStore(storeURL: url), textDrafts: $textDrafts)
                 } else {
                     Text("The checklist is unavailable while Anchor is using a temporary planner.")
                         .foregroundStyle(theme.textSecondary)
@@ -38,15 +44,13 @@ private struct DailyChecklistView: View {
     @State private var yesterday = false
     @State private var isEditing = false
     @State private var canRecover = false
+    @State private var textStorage: DailyChecklistStore.TextStorageStatus = .available
     @State private var title = ""
     @State private var kind: DailyChecklist.Item.Kind = .checkbox
-    @State private var numberDrafts: [NumberDraftKey: String] = [:]
+    @Binding var textDrafts: [ChecklistEntryDraftKey: String]
+    @State private var numberDrafts: [ChecklistEntryDraftKey: String] = [:]
     @State private var itemToRename: DailyChecklist.Item?
 
-    private struct NumberDraftKey: Hashable {
-        let item: UUID
-        let date: String
-    }
     @State private var message: String?
     var body: some View {
         TimelineView(.everyMinute) { clock in
@@ -56,7 +60,9 @@ private struct DailyChecklistView: View {
                 header(day)
                 if let checklist {
                     checklistRows(checklist.items, day: day)
+                    if textStorage != .available { textStorageNotice }
                 }
+                unavailableTextDrafts(at: clock.date, items: checklist?.items ?? [])
                 if let message {
                     Text(message).font(.footnote).foregroundStyle(theme.caution)
                 }
@@ -68,8 +74,12 @@ private struct DailyChecklistView: View {
                     }
                 }
             }
+            .onChange(of: DailyChecklist.dateKey(for: day)) { _, _ in
+                saveTextDrafts()
+            }
         }
         .onAppear(perform: reload)
+        .onDisappear { _ = saveTextDrafts() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reload() }
         }
@@ -115,7 +125,14 @@ private struct DailyChecklistView: View {
     }
 
     private var dayPicker: some View {
-        Picker("Checklist day", selection: $yesterday) {
+        Picker("Checklist day", selection: Binding(
+            get: { yesterday },
+            set: { selected in
+                guard selected != yesterday else { return }
+                saveTextDrafts()
+                yesterday = selected
+            }
+        )) {
             Text("Today").tag(false)
             Text("Yesterday").tag(true)
         }
@@ -127,8 +144,8 @@ private struct DailyChecklistView: View {
     private func checklistRows(_ items: [DailyChecklist.Item], day: Date) -> some View {
         let key = DailyChecklist.dateKey(for: day)
         let weekdays = DailyChecklist.mondayWeek(containing: day).map(ChecklistWeekday.init)
-        let completed = items.count(where: { $0.isChecked(on: key) || $0.number(on: key) != nil })
-        let progressWord = items.contains(where: { $0.kind == .number }) ? "logged" : "complete"
+        let completed = items.count(where: { $0.isLogged(on: key) })
+        let progressWord = items.contains(where: { $0.kind != .checkbox }) ? "logged" : "complete"
         return VStack(alignment: .leading, spacing: 0) {
             if !items.isEmpty {
                 HStack {
@@ -198,6 +215,7 @@ private struct DailyChecklistView: View {
         Picker("Item type", selection: $kind) {
             Text("Checkbox").tag(DailyChecklist.Item.Kind.checkbox)
             Text("Number").tag(DailyChecklist.Item.Kind.number)
+            Text("Text").tag(DailyChecklist.Item.Kind.text)
         }
         .labelsHidden()
         .pickerStyle(.segmented)
@@ -219,7 +237,8 @@ private struct DailyChecklistView: View {
     }
 
     private func row(_ item: DailyChecklist.Item, date: String, day: Date, weekdays: [ChecklistWeekday]) -> some View {
-        HStack {
+        let key = ChecklistEntryDraftKey(item: item.id, date: date)
+        return HStack {
             switch item.kind {
             case .checkbox:
                 checkboxRow(item, date: date, weekdays: weekdays)
@@ -228,7 +247,6 @@ private struct DailyChecklistView: View {
                     rowLabel(Text(item.title)) {
                         numberWeekLabel(item.weekResult(ending: day))
                     }
-                    let key = NumberDraftKey(item: item.id, date: date)
                     ChecklistNumberField(
                         title: item.title,
                         value: item.number(on: date),
@@ -239,6 +257,14 @@ private struct DailyChecklistView: View {
                     .id(date)
                 }
                 .frame(minHeight: rowHeight)
+            case .text:
+                rowLabel(Text(item.title)) {
+                    ChecklistTextField(title: item.title, value: item.text(on: date),
+                                       draft: Binding(get: { textDrafts[key] }, set: { textDrafts[key] = $0 })) { value in
+                        save { try store.setText(value, itemID: item.id, on: date) }
+                    }
+                    .id(date)
+                }
             }
 
             if isEditing {
@@ -322,9 +348,40 @@ private struct DailyChecklistView: View {
         if save({ try store.add(title, kind: kind) }) { title = "" }
     }
 
+    @discardableResult
+    private func saveTextDrafts() -> Bool {
+        let editableDays = Set(DailyChecklist.availableDates(at: .now))
+        let textItems = Set(checklist?.items.filter { $0.kind == .text }.map(\.id) ?? [])
+        for (key, draft) in textDrafts where editableDays.contains(key.date) && textItems.contains(key.item) {
+            guard save({ try store.setText(draft, itemID: key.item, on: key.date) }) else { return false }
+            textDrafts[key] = nil
+        }
+        return true
+    }
+
+    private func unavailableTextDrafts(at now: Date, items: [DailyChecklist.Item]) -> some View {
+        let editableDays = Set(DailyChecklist.availableDates(at: now))
+        let itemIDs = Set(items.map(\.id))
+        let keys = textDrafts.keys.filter { !editableDays.contains($0.date) || !itemIDs.contains($0.item) }
+            .sorted { ($0.date, $0.item.uuidString) < ($1.date, $1.item.uuidString) }
+        return ForEach(keys, id: \.self) { key in
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Unsaved checklist answer").font(.subheadline.weight(.semibold))
+                Text("This answer is still a draft. You can select and copy it here.")
+                    .font(.footnote)
+                    .foregroundStyle(theme.textSecondary)
+                Text(textDrafts[key] ?? "").textSelection(.enabled)
+                Button("Discard draft", role: .destructive) { textDrafts[key] = nil }
+                    .buttonStyle(.plain)
+            }
+        }
+    }
+
     private func reload() {
         do {
-            checklist = try store.load()
+            let available = try store.loadAvailable()
+            checklist = available.checklist
+            textStorage = available.textStorage
             message = nil
             canRecover = false
         } catch is DecodingError {
@@ -335,6 +392,19 @@ private struct DailyChecklistView: View {
             checklist = nil
             canRecover = false
             message = "Couldn’t open the checklist."
+        }
+    }
+
+    private var textStorageNotice: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text("Text answers couldn’t be opened. Checkboxes and numbers are available.")
+                .font(.footnote)
+                .foregroundStyle(theme.caution)
+            Button("Retry", action: reload)
+            if textStorage == .unreadable {
+                Button("Reset unreadable text storage") { save { try store.recoverText() } }
+                    .help("Keeps a local copy of the unreadable file.")
+            }
         }
     }
 
@@ -555,6 +625,34 @@ private struct ChecklistNumberField: View {
               parsedRange == entireInput, let value = (object as? NSNumber)?.doubleValue,
               value.isFinite else { return nil }
         return value
+    }
+}
+
+private struct ChecklistTextField: View {
+    let title: String
+    let value: String?
+    @Binding var draft: String?
+    let onSave: (String) -> Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            TextField("Write here", text: Binding(get: { draft ?? value ?? "" }, set: { draft = $0 }), axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
+                .accessibilityLabel("Text for \(title)")
+            if draft != nil {
+                Button("Save", action: commit)
+                    .buttonStyle(.plain)
+                    .font(AnchorTypography.control)
+                    .accessibilityLabel("Save text for \(title)")
+            }
+        }
+        .padding(.top, Space.xxs)
+    }
+
+    private func commit() {
+        guard let draft else { return }
+        if onSave(draft) { self.draft = nil }
     }
 }
 
