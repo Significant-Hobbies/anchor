@@ -208,6 +208,39 @@ struct DailyChecklistTests {
         #expect(day.entryCount == 1 && history.completions == 1)
         #expect(day.items.filter(\.isChecked).map(\.id) == [first.id])
         #expect(day.items.first { $0.id == second.id }?.text == "Taken after dinner")
+
+        _ = try store.setChecked(false, itemID: first.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setChecked(false, itemID: second.id, on: today, now: { now }, timeZone: { zone })
+        let notesOnly = try store.setNote("Taken before lunch", itemID: first.id, on: today, now: { now }, timeZone: { zone })
+        let notesHistory = notesOnly.history(in: DateInterval(start: now, end: now), timeZone: zone)
+        #expect(notesHistory.days.first?.entryCount == 2 && notesHistory.completions == 0)
+    }
+
+    @Test func privateRecoveryReportsPartialRepairAndKeepsTheInaccessibleSibling() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (unavailable, malformed) in [("entries.json", "notes.json"), ("notes.json", "entries.json")] {
+            let url = folder.appendingPathComponent(UUID().uuidString)
+            let store = DailyChecklistStore(storeURL: url)
+            let item = try #require(store.add("Walk").items.first)
+            let privateFolder = url.appendingPathExtension("daily-checklist-text")
+            let unreadable = privateFolder.appendingPathComponent(unavailable)
+            try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: true)
+            let broken = privateFolder.appendingPathComponent(malformed)
+            let invalid = Data("{".utf8)
+            try invalid.write(to: broken)
+            #expect(try store.loadAvailable().textStorage == .unreadable)
+            #expect(throws: DailyChecklistStore.EditError.privateRecoveryPartial) { try store.recoverText() }
+            let remaining = try store.loadAvailable()
+            #expect(remaining.textStorage == .unavailable)
+            #expect(remaining.checklist.items.first?.id == item.id)
+            let backups = try FileManager.default.contentsOfDirectory(at: privateFolder, includingPropertiesForKeys: nil)
+            let backup = try #require(backups.first { $0.pathExtension == "unreadable" })
+            #expect(try Data(contentsOf: backup) == invalid)
+            #expect(try unreadable.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+            #expect(throws: DailyChecklistStore.EditError.privateRecoveryFailed) { try store.recoverText() }
+        }
     }
 
     @Test func mondayWeekFollowsTheSelectedLocalDateAcrossTheWeekBoundary() throws {

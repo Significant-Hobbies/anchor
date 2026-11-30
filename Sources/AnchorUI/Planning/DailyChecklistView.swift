@@ -293,9 +293,14 @@ private struct DailyChecklistView: View {
         let isOpen = openNote == key || textDrafts[key] != nil
         let label = note == nil ? "Add note" : "Edit note"
         return Button {
-            let previousNote = openNote ?? (isOpen ? key : nil)
-            openNote = isOpen ? nil : key
-            if let previousNote { saveTextDraft(previousNote) }
+            if isOpen {
+                if openNote == key { openNote = nil }
+                saveTextDraft(key)
+            } else {
+                let previousNote = openNote
+                openNote = key
+                if let previousNote { saveTextDraft(previousNote) }
+            }
         } label: {
             Image(systemName: note == nil ? "text.bubble" : "text.bubble.fill")
                 .font(.subheadline)
@@ -476,6 +481,12 @@ private struct DailyChecklistView: View {
             report("That name is already used by an item of the same type.")
         } catch DailyChecklistStore.EditError.archivedTitleAlreadyUsed {
             report("A removed item with this name still has history. Choose a different name.")
+        } catch DailyChecklistStore.EditError.privateRecoveryPartial {
+            NotificationCenter.default.post(name: .dailyChecklistChanged, object: nil)
+            report("Some checklist storage was recovered. Anchor still can’t access the remaining notes.")
+        } catch DailyChecklistStore.EditError.privateRecoveryFailed {
+            reload()
+            report("Couldn’t recover the checklist notes. The original files are still in place.")
         } catch is DecodingError {
             reload()
         } catch {

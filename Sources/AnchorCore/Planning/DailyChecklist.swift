@@ -91,13 +91,7 @@ public struct DailyChecklist: Codable, Equatable {
             public let items: [Reading]
             public var id: Date { date }
 
-            public var entryCount: Int {
-                let legacy = items.count { $0.kind == .text }
-                let grouped = Dictionary(grouping: items.filter { $0.kind != .text }, by: \.kind)
-                return grouped.values.reduce(legacy) { count, readings in
-                    count + Set(readings.map { $0.title.lowercased() }).count
-                }
-            }
+            public var entryCount: Int { items.count(where: \.countsAsActivity) }
         }
 
         public struct Reading: Equatable, Identifiable {
@@ -107,6 +101,7 @@ public struct DailyChecklist: Codable, Equatable {
             public let text: String?
             public let kind: Item.Kind
             public let isChecked: Bool
+            fileprivate let countsAsActivity: Bool
         }
 
         public struct ItemTotal: Equatable, Identifiable {
@@ -155,12 +150,14 @@ public struct DailyChecklist: Codable, Equatable {
                 let primaryKey = Key(title: title, kind: checked ? .checkbox : item.kind, noteItemID: nil)
                 if checked || number != nil, itemsByDay[date]?[primaryKey] == nil {
                     itemsByDay[date, default: [:]][primaryKey] = .init(
-                        id: item.id, title: item.title, number: number, text: note, kind: item.kind, isChecked: checked
+                        id: item.id, title: item.title, number: number, text: note, kind: item.kind,
+                        isChecked: checked, countsAsActivity: true
                     )
                 } else if let note {
                     let noteKey = Key(title: title, kind: item.kind, noteItemID: item.id)
                     itemsByDay[date, default: [:]][noteKey] = .init(
-                        id: item.id, title: item.title, number: nil, text: note, kind: item.kind, isChecked: false
+                        id: item.id, title: item.title, number: nil, text: note, kind: item.kind,
+                        isChecked: false, countsAsActivity: !checked && number == nil
                     )
                 }
             }
@@ -335,6 +332,8 @@ public struct DailyChecklistStore {
         case emptyTitle
         case titleAlreadyUsed
         case archivedTitleAlreadyUsed
+        case privateRecoveryFailed
+        case privateRecoveryPartial
     }
 
     public func setChecked(_ checked: Bool, itemID: UUID, on day: String,
@@ -471,17 +470,20 @@ public struct DailyChecklistStore {
             result = Result {
                 let structured = try loadForUpdate(file, default: DailyChecklist(), recoverUnreadable: recoverUnreadable)
                 let recoverPrivate = recoverUnreadable || recoverUnreadableText
+                var recoveryFailed = false
                 let structuredTarget = structured.contents.items.first { $0.id == structuredItem }
                 let text: (contents: DailyChecklist, recovered: Bool)
                 do {
                     text = try loadForUpdate(textURL, default: DailyChecklist(), recoverUnreadable: recoverPrivate, privateText: true)
                 } catch where recoverPrivate || allowUnavailableText || structuredTarget != nil {
+                    recoveryFailed = recoverPrivate
                     text = (DailyChecklist(), false)
                 }
                 let notes: (contents: [UUID: [String: String]], recovered: Bool)
                 do {
                     notes = try loadForUpdate(notesURL, default: [:], recoverUnreadable: recoverPrivate, privateText: true)
                 } catch where recoverPrivate || structuredTarget.map(requiresNotes) != true {
+                    if recoverPrivate { recoveryFailed = true }
                     notes = ([:], false)
                 }
                 var checklist = combined(structured.contents, text.contents, notes.contents)
@@ -491,14 +493,25 @@ public struct DailyChecklistStore {
                 if structured.recovered || nextStructured != structured.contents {
                     try JSONEncoder().encode(nextStructured).write(to: file, options: .atomic)
                 }
+                var repairedFile = structured.recovered
+                func writePrivate<Value: Encodable>(_ value: Value, at path: URL, recovered: Bool) throws {
+                    do {
+                        try prepareTextDirectory()
+                        try JSONEncoder().encode(value).write(to: path, options: .atomic)
+                        repairedFile = repairedFile || recovered
+                    } catch where recoverPrivate {
+                        recoveryFailed = true
+                    }
+                }
                 if text.recovered || nextText != text.contents {
-                    try prepareTextDirectory()
-                    try JSONEncoder().encode(nextText).write(to: textURL, options: .atomic)
+                    try writePrivate(nextText, at: textURL, recovered: text.recovered)
                 }
                 let nextNotes = checklist.notes ?? [:]
                 if notes.recovered || nextNotes != notes.contents {
-                    try prepareTextDirectory()
-                    try JSONEncoder().encode(nextNotes).write(to: notesURL, options: .atomic)
+                    try writePrivate(nextNotes, at: notesURL, recovered: notes.recovered)
+                }
+                if recoveryFailed {
+                    throw repairedFile ? EditError.privateRecoveryPartial : EditError.privateRecoveryFailed
                 }
                 return combined(nextStructured, nextText, nextNotes)
             }
