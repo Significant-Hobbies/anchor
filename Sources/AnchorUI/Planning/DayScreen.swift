@@ -136,7 +136,7 @@ struct PlanScreen: View {
                 } else if let periodSyncError {
                     VStack(alignment: .leading, spacing: Space.xs) {
                         Label("Calendar sync", systemImage: "exclamationmark.triangle").font(.headline)
-                        Text(periodSyncError).font(.subheadline).foregroundStyle(theme.textSecondary)
+                        Text(periodSyncError).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                         HStack {
                             Button("Retry") { refreshRequest = UUID() }
                             Button("Manage calendars") { showsCalendars = true }
@@ -452,7 +452,7 @@ struct PlanScreen: View {
                         HStack {
                             VStack(alignment: .leading, spacing: Space.xxs) {
                                 Text(item.title).font(.subheadline.weight(.semibold))
-                                Text(item.reason).font(.subheadline)
+                                Text(item.reason).font(AnchorTypography.detail)
                                 Text(item.plannedStart.formatted(date: .abbreviated, time: .shortened))
                                     .font(.caption).foregroundStyle(theme.textSecondary)
                             }
@@ -1211,7 +1211,7 @@ struct PlanBlockEditor: View {
                         TextField("What will you do?", text: $title, axis: .vertical)
                             .accessibilityIdentifier("anchor.plan.editor.title")
                             .textFieldStyle(.plain)
-                            .font(.system(size: 23, weight: .semibold, design: .rounded))
+                            .font(.system(.title2, design: .rounded).weight(.semibold))
                             .foregroundStyle(theme.textPrimary)
                             .lineLimit(1...3)
                         Divider().overlay(theme.hairline)
@@ -1258,12 +1258,12 @@ struct PlanBlockEditor: View {
                             editorLabel("Time", detail: placingHabit == nil ? "A useful edge, not a promise carved in stone" : "Choose a time for this day")
                             HStack(spacing: Space.lg) {
                                 VStack(alignment: .leading, spacing: Space.xxs) {
-                                    Text("STARTS").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(theme.textTertiary)
+                                    Text("STARTS").font(AnchorTypography.label).tracking(1).foregroundStyle(theme.textTertiary)
                                     DatePicker("Starts", selection: $plannedStart)
                                         .labelsHidden()
                                 }
                                 VStack(alignment: .leading, spacing: Space.xxs) {
-                                    Text("DURATION").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(theme.textTertiary)
+                                    Text("DURATION").font(AnchorTypography.label).tracking(1).foregroundStyle(theme.textTertiary)
                                     Stepper("\(minutes) min", value: $minutes, in: 5...maximumMinutes, step: 5)
                                         .font(.subheadline.weight(.semibold))
                                         .monospacedDigit()

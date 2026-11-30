@@ -162,11 +162,11 @@ private struct AnchorNavigationRail: View {
                 AnchorFaceMark(size: 42)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Anchor")
-                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .font(.system(.title3, design: .rounded).weight(.semibold))
                         .foregroundStyle(theme.textPrimary)
                     if metrics.showsBrandPromise {
                         Text("Draw the day")
-                            .font(.caption)
+                            .font(AnchorTypography.label)
                             .foregroundStyle(theme.textTertiary)
                     }
                 }
@@ -255,7 +255,7 @@ private struct MacRailDestination: View {
                 if presentation != .icons {
                     Text(item.label)
                         .accessibilityLabel(item.label)
-                        .font(.system(size: 14, weight: isSelected ? .semibold : .medium, design: .rounded))
+                        .font(.system(.body, design: .rounded).weight(isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? theme.textPrimary : theme.textSecondary)
                     Spacer(minLength: 0)
                 }

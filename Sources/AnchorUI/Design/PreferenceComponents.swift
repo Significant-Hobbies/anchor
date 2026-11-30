@@ -27,12 +27,12 @@ public struct PreferenceGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(.headline, design: .rounded).weight(.semibold))
+                    .font(AnchorTypography.sectionTitle)
                     .foregroundStyle(theme.textPrimary)
 
                 if let subtitle {
                     Text(subtitle)
-                        .font(.caption)
+                        .font(AnchorTypography.detail)
                         .foregroundStyle(theme.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -185,7 +185,7 @@ private struct PreferenceRowContent<Trailing: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(theme.textPrimary)
                 Text(detail)
-                    .font(.caption)
+                    .font(AnchorTypography.detail)
                     .foregroundStyle(theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

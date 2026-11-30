@@ -91,7 +91,7 @@ struct WatchSessionView: View {
                                 .minimumScaleFactor(0.5)
                                 .lineLimit(1)
                             Text(controller.isPaused ? "PAUSED" : "LEFT")
-                                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                                .font(AnchorTypography.label.weight(.semibold))
                                 .tracking(1)
                                 .foregroundStyle(theme.textTertiary)
                         }
@@ -195,11 +195,11 @@ struct WatchStartView: View {
                 }
                 if activeGoals.isEmpty {
                     Text("Start a session on your phone or Mac first — its goals show up here.")
-                        .font(.system(size: 12))
+                        .font(AnchorTypography.detail)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     Text("PICK UP")
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .font(AnchorTypography.label.weight(.semibold))
                         .tracking(1)
                         .foregroundStyle(theme.textTertiary)
 

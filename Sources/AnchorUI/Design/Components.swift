@@ -82,7 +82,7 @@ public struct DoodleScene: View {
             DrawnUnderline(width: compact ? 48 : 64)
             .accessibilityHidden(true)
             Text(message)
-                .font(.subheadline)
+                .font(AnchorTypography.detail)
                 .foregroundStyle(theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

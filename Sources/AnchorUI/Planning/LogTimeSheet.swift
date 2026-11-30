@@ -74,7 +74,7 @@ struct LogTimeSheet: View {
                                 editorLabel("What happened", detail: "The thing you actually did")
                                 TextField("What did you do?", text: $title, axis: .vertical)
                                     .textFieldStyle(.plain)
-                                    .font(.system(size: 23, weight: .semibold, design: .rounded))
+                                    .font(.system(.title2, design: .rounded).weight(.semibold))
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1...3)
                                     .accessibilityIdentifier("anchor.log.title")

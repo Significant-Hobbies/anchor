@@ -195,7 +195,7 @@ public struct AnalyticsScreen: View {
                     Card {
                         if comparison.plans.isEmpty && comparison.actuals.isEmpty {
                             VStack(alignment: .leading, spacing: Space.xxs) {
-                                Text("Plan vs. actual").font(.headline)
+                                Text("Plan vs. actual").font(AnchorTypography.sectionTitle)
                                 Text("Your finished time blocks will appear here.")
                                     .font(.subheadline)
                                     .foregroundStyle(theme.textSecondary)
@@ -208,7 +208,7 @@ public struct AnalyticsScreen: View {
                 }
                 ChecklistInsightsView(periodStart: periodStart, chartDays: checklistChartDays) { page = .checklist }
                 VStack(alignment: .leading, spacing: Space.sm) {
-                    Text("Interruptions").font(.headline)
+                    Text("Interruptions").font(AnchorTypography.sectionTitle)
                     InterruptionLog(since: periodStart)
                 }
                 ObservedHabitsCard(entries: data.entries, blocks: visible, days: range.days)
@@ -273,10 +273,10 @@ public struct AnalyticsScreen: View {
     ) -> some View {
         let delta = previous == 0 ? nil : (current - previous) / abs(previous)
         return HStack {
-            Text(label).font(.footnote).foregroundStyle(theme.textSecondary)
+            Text(label).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
             Spacer()
             Text(format(current))
-                .font(.system(.footnote, design: .rounded).weight(.semibold))
+                .font(AnchorTypography.control.monospacedDigit())
                 .foregroundStyle(theme.textPrimary)
             Text(delta.map { String(format: "%+.0f%%", $0 * 100) } ?? "new")
                 .font(.system(.caption, design: .rounded).weight(.semibold))

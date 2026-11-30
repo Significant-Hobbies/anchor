@@ -77,12 +77,12 @@ public struct CompactPanel: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(theme.textSecondary)
             Text("ANCHOR")
-                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .font(AnchorTypography.label.weight(.semibold))
                 .tracking(1.2)
                 .foregroundStyle(theme.textSecondary)
             Spacer()
             Text(controller.isCapturing ? "CAPTURE" : controller.hasSession ? (controller.isPaused ? "PAUSED" : "FOCUSING") : "READY")
-                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .font(AnchorTypography.label.weight(.semibold))
                 .tracking(0.8)
                 .foregroundStyle(theme.textTertiary)
         }
@@ -203,13 +203,13 @@ public struct CompactPanel: View {
                     .font(.system(size: 18, weight: .semibold, design: .rounded))
                     .foregroundStyle(theme.textPrimary)
                 Text("Make a little space for what matters.")
-                    .font(.system(size: 11))
+                    .font(AnchorTypography.detail)
                     .foregroundStyle(theme.textSecondary)
             }
 
             TextField("What are you working on?", text: $intent)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
+                .font(.body)
                 .foregroundStyle(theme.textPrimary)
                 .padding(Space.xs)
                 .background(theme.surfaceRaised, in: .rect(cornerRadius: Radius.sm))
@@ -221,7 +221,7 @@ public struct CompactPanel: View {
                 .onSubmit(start)
 
             Text("DURATION")
-                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .font(AnchorTypography.label.weight(.semibold))
                 .tracking(0.8)
                 .foregroundStyle(theme.textTertiary)
 
@@ -424,7 +424,7 @@ struct CompactCapture: View {
 
             TextField("Name it in a few words", text: $note)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
+                .font(.body)
                 .foregroundStyle(theme.textPrimary)
                 .padding(Space.xs)
                 .background(theme.surfaceRaised, in: .rect(cornerRadius: Radius.sm))
