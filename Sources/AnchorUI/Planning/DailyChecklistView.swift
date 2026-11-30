@@ -27,6 +27,7 @@ struct DailyChecklistScreen: View {
                         .foregroundStyle(theme.textSecondary)
                 }
             }
+            .font(.body)
             .padding(Space.lg)
             .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity)
@@ -51,6 +52,7 @@ private struct DailyChecklistView: View {
     @State private var numberDrafts: [ChecklistEntryDraftKey: String] = [:]
     @State private var itemToRename: DailyChecklist.Item?
     @State private var openNote: ChecklistEntryDraftKey?
+    @FocusState private var focusedNote: ChecklistEntryDraftKey?
 
     @State private var message: String?
     var body: some View {
@@ -65,7 +67,7 @@ private struct DailyChecklistView: View {
                 }
                 unavailableTextDrafts(at: clock.date, items: checklist?.items ?? [])
                 if let message {
-                    Text(message).font(.footnote).foregroundStyle(theme.caution)
+                    Text(message).font(AnchorTypography.detail).foregroundStyle(theme.caution)
                 }
                 if checklist == nil {
                     if canRecover {
@@ -76,11 +78,17 @@ private struct DailyChecklistView: View {
                 }
             }
             .onChange(of: DailyChecklist.dateKey(for: day)) { _, _ in
+                focusedNote = nil
+                openNote = nil
                 saveTextDrafts()
             }
         }
         .onAppear(perform: reload)
-        .onDisappear { _ = saveTextDrafts() }
+        .onDisappear {
+            focusedNote = nil
+            openNote = nil
+            saveTextDrafts()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reload() }
         }
@@ -120,7 +128,7 @@ private struct DailyChecklistView: View {
             Text("Daily checklist").font(AnchorTypography.pageTitle)
             #endif
             Text(day, format: .dateTime.weekday(.wide).month(.wide).day())
-                .font(.subheadline)
+                .font(AnchorTypography.detail)
                 .foregroundStyle(theme.textSecondary)
         }
     }
@@ -151,7 +159,7 @@ private struct DailyChecklistView: View {
             if !items.isEmpty {
                 HStack {
                     Text("\(completed) of \(items.count) \(progressWord)")
-                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .font(AnchorTypography.detail.weight(.medium).monospacedDigit())
                         .foregroundStyle(completed == items.count ? theme.positive : theme.textSecondary)
                     Spacer()
                     Button(isEditing ? "Done" : "Edit") { isEditing.toggle() }
@@ -207,6 +215,7 @@ private struct DailyChecklistView: View {
                 .foregroundStyle(theme.textSecondary)
                 .accessibilityHidden(true)
             TextField("New checklist item", text: $title)
+                .font(.body)
                 .textFieldStyle(.plain)
                 .onSubmit(add)
         }
@@ -278,8 +287,8 @@ private struct DailyChecklistView: View {
             }
             .frame(minHeight: rowHeight)
 
-            if openNote == key || textDrafts[key] != nil {
-                ChecklistTextField(title: item.title, value: note,
+            if openNote == key {
+                ChecklistTextField(title: item.title, value: note, focus: $focusedNote, key: key,
                                    draft: Binding(get: { textDrafts[key] }, set: { textDrafts[key] = $0 })) { value in
                     save { try store.setNote(value, itemID: item.id, on: date) }
                 }
@@ -290,32 +299,38 @@ private struct DailyChecklistView: View {
     }
 
     private func noteButton(for item: DailyChecklist.Item, key: ChecklistEntryDraftKey, note: String?) -> some View {
-        let isOpen = openNote == key || textDrafts[key] != nil
-        let label = note == nil ? "Add note" : "Edit note"
+        let isOpen = openNote == key
+        let hasDraft = textDrafts[key] != nil
+        let hasNote = note != nil
+        let label = hasDraft ? "Resume note draft" : (hasNote ? "Edit note" : "Add note")
+        let emphasis = hasDraft ? theme.caution : theme.textPrimary
         return Button {
             if isOpen {
-                if openNote == key { openNote = nil }
+                openNote = nil
+                if focusedNote == key { focusedNote = nil }
                 saveTextDraft(key)
             } else {
                 let previousNote = openNote
                 openNote = key
+                focusedNote = key
                 if let previousNote { saveTextDraft(previousNote) }
             }
         } label: {
-            Image(systemName: note == nil ? "text.bubble" : "text.bubble.fill")
+            Image(systemName: hasNote || hasDraft ? "text.bubble.fill" : "text.bubble")
                 .font(.subheadline)
-                .foregroundStyle(note != nil || isOpen ? theme.textPrimary : theme.textSecondary)
+                .foregroundStyle(hasNote || hasDraft || isOpen ? emphasis : theme.textSecondary)
                 .frame(width: rowHeight, height: rowHeight)
                 .contentShape(Rectangle())
         }
         .buttonStyle(ChecklistRowStyle())
         .accessibilityLabel("\(label) for \(item.title)")
-        .accessibilityValue(noteState(isOpen: isOpen, hasNote: note != nil))
+        .accessibilityValue(noteState(isOpen: isOpen, hasNote: hasNote, hasDraft: hasDraft))
         .help(isOpen ? "Close note" : label)
     }
 
-    private func noteState(isOpen: Bool, hasNote: Bool) -> String {
+    private func noteState(isOpen: Bool, hasNote: Bool, hasDraft: Bool) -> String {
         let state = isOpen ? "Expanded" : "Collapsed"
+        if hasDraft { return "Unsaved note. \(state)" }
         return hasNote ? "Note saved. \(state)" : state
     }
 
@@ -374,7 +389,7 @@ private struct DailyChecklistView: View {
                 return "7-day avg \(value.formatted(format)) · \(days) logged"
             } ?? "No readings in 7 days"
             Text(label)
-                .font(.caption.monospacedDigit())
+                .font(AnchorTypography.label.monospacedDigit())
                 .foregroundStyle(theme.textSecondary)
         }
     }
@@ -563,11 +578,13 @@ private struct ChecklistRenameSheet: View {
         VStack(alignment: .leading, spacing: Space.sm) {
             Text("Rename checklist item").font(AnchorTypography.sectionTitle)
             TextField("Item name", text: $title)
+                .font(.body)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
+                .accessibilityLabel("Item name")
                 .onSubmit(commit)
             if let error {
-                Text(error).font(.footnote).foregroundStyle(theme.caution)
+                Text(error).font(AnchorTypography.detail).foregroundStyle(theme.caution)
             }
             HStack {
                 Spacer()
@@ -604,7 +621,7 @@ private struct ChecklistNumberField: View {
                 if draft != nil {
                     Button("Save", action: commit)
                         .buttonStyle(.plain)
-                        .font(.subheadline.weight(.semibold))
+                        .font(AnchorTypography.control)
                         .accessibilityLabel("Save number for \(title)")
                 }
 
@@ -615,6 +632,7 @@ private struct ChecklistNumberField: View {
                         invalid = false
                     }
                 ))
+                .font(.body)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
@@ -629,7 +647,7 @@ private struct ChecklistNumberField: View {
             }
             if invalid {
                 Text("Enter a valid number.")
-                    .font(.caption)
+                    .font(AnchorTypography.label)
                     .foregroundStyle(theme.caution)
             }
         }
@@ -680,19 +698,21 @@ private struct ChecklistNumberField: View {
 }
 
 private struct ChecklistTextField: View {
-    @FocusState private var isFocused: Bool
     @Environment(\.anchorTheme) private var theme
     let title: String
     let value: String?
+    let focus: FocusState<ChecklistEntryDraftKey?>.Binding
+    let key: ChecklistEntryDraftKey
     @Binding var draft: String?
     let onSave: (String) -> Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             TextField("Optional note", text: Binding(get: { draft ?? value ?? "" }, set: { draft = $0 }), axis: .vertical)
+                .font(.body)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...4)
-                .focused($isFocused)
+                .focused(focus, equals: key)
                 .accessibilityLabel("Note for \(title)")
             if draft != nil {
                 Button("Discard note draft", systemImage: "xmark") { draft = nil }
@@ -708,7 +728,6 @@ private struct ChecklistTextField: View {
             }
         }
         .padding(.top, Space.xxs)
-        .onAppear { isFocused = true }
     }
 
     private func commit() {

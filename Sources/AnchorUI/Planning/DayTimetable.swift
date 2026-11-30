@@ -82,7 +82,7 @@ enum TimetableLayout {
 
 private func calendarEntryTitleFont(height: CGFloat, compact: Bool) -> Font {
     if height < 22 { return .caption2.weight(.semibold) }
-    if height < 38 || compact { return .caption.weight(.semibold) }
+    if height < 38 || compact { return AnchorTypography.label.weight(.semibold) }
     return AnchorTypography.control
 }
 
@@ -103,7 +103,7 @@ private struct SlotTimeRange: View {
             Text("\(category.rawValue.capitalized) · \(range)").fixedSize()
             Text(range).lineLimit(1)
         }
-        .font(.caption2.monospacedDigit())
+        .font(AnchorTypography.label.monospacedDigit())
         .accessibilityLabel("\(category.rawValue.capitalized), \(range)")
     }
 }
@@ -361,7 +361,7 @@ struct DayTimetable: View {
                         .overlay { RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(theme.accent) }
                         .overlay(alignment: .topLeading) {
                             Text("\(selection.interval.start.formatted(date: .omitted, time: .shortened)) – \(selection.interval.end.formatted(date: .omitted, time: .shortened))")
-                                .font(.caption2.monospacedDigit()).padding(.horizontal, 4)
+                                .font(AnchorTypography.label.monospacedDigit()).padding(.horizontal, 4)
                                 .background(theme.surfaceRaised, in: .rect(cornerRadius: Radius.sm))
                                 .fixedSize()
                         }

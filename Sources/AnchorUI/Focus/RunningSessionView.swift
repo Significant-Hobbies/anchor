@@ -32,7 +32,7 @@ public struct RunningSessionView: View {
                     Text("Up next · " + nextBlock.title + " · " + nextBlock.plannedStart.formatted(date: Calendar.current.isDateInToday(nextBlock.plannedStart) ? .omitted : .abbreviated, time: .shortened))
                         .font(.subheadline).foregroundStyle(theme.textSecondary)
                 } else {
-                    Text("Nothing else scheduled").font(.subheadline).foregroundStyle(theme.textSecondary)
+                    Text("Nothing else scheduled").font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                 }
 
                 FocusRing(
@@ -86,7 +86,7 @@ public struct RunningSessionView: View {
                     Image(systemName: project.symbolName)
                     Text(project.name)
                 }
-                .font(.system(.caption2, design: .rounded).weight(.semibold))
+                .font(AnchorTypography.label.weight(.semibold))
                 .foregroundStyle(AnchorTheme.tint(project.tintIndex))
             }
             if showGoal, let goal {
@@ -112,7 +112,7 @@ public struct RunningSessionView: View {
             }
             if !tagNames.isEmpty {
                 Text(tagNames.map { "#\($0)" }.joined(separator: "  "))
-                    .font(.system(.caption2, design: .rounded).weight(.medium))
+                    .font(AnchorTypography.label)
                     .foregroundStyle(theme.textTertiary)
                     .lineLimit(1)
             }
@@ -160,6 +160,7 @@ public struct RunningSessionView: View {
             .buttonStyle(QuietButtonStyle(expands: false))
             .alert("Switch activity", isPresented: $replacing) {
                 TextField("New activity", text: $replacementTitle)
+                    .font(.body)
                 Button("Cancel", role: .cancel) {}
                 Button("Switch") {
                     let title = replacementTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -216,7 +217,7 @@ public struct RunningSessionView: View {
                             }
                             Spacer(minLength: Space.xs)
                             Text(Format.duration(distraction.offsetSeconds))
-                                .font(.system(.caption2, design: .rounded).weight(.medium))
+                                .font(AnchorTypography.label)
                                 .monospacedDigit()
                                 .foregroundStyle(theme.textTertiary)
                         }

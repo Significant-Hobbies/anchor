@@ -67,6 +67,7 @@ public struct FocusScreen: View {
                             }
                             TextField("Add an activity", text: $activity, prompt: Text("Add an activity").foregroundColor(theme.textSecondary))
                                 .textFieldStyle(.plain)
+                                .font(.body)
                                 .focused($editingActivity)
                                 .padding(.horizontal, Space.md)
                                 .frame(minHeight: 44)
@@ -99,10 +100,10 @@ public struct FocusScreen: View {
                         Divider()
                         if let next = nextAppointment {
                             VStack(alignment: .leading, spacing: Space.xxs) {
-                                Text("Up next").font(.caption).foregroundStyle(theme.textSecondary)
+                                Text("Up next").font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
                                 Text(next.title).font(AnchorTypography.sectionTitle)
                                 Text(next.plannedStart.formatted(date: Calendar.current.isDateInToday(next.plannedStart) ? .omitted : .abbreviated, time: .shortened))
-                                    .font(.subheadline).foregroundStyle(theme.textSecondary)
+                                    .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                             }
                         }
                         Button("Add to schedule", systemImage: "calendar.badge.plus") { showsEditor = true }

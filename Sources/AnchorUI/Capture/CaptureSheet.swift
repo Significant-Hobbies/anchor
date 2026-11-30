@@ -81,16 +81,16 @@ public struct CaptureSheet: View {
                     .font(.system(size: 22, weight: .light))
                     .foregroundStyle(theme.accent)
                 Text(isReturningFromPause ? "Welcome back. What pulled you away?" : "What's pulling at you?")
-                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .font(AnchorTypography.pageTitle)
                     .foregroundStyle(theme.textPrimary)
                     .multilineTextAlignment(.center)
                 if let awaySeconds, awaySeconds >= 5 {
                     Text("You were away \(Format.duration(awaySeconds)).")
-                        .font(.system(size: 13))
+                        .font(AnchorTypography.detail)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     Text("Name it once. It'll be here when you're done.")
-                        .font(.system(size: 13))
+                        .font(AnchorTypography.detail)
                         .foregroundStyle(theme.textSecondary)
                 }
             }
@@ -118,7 +118,7 @@ public struct CaptureSheet: View {
 
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Category — optional, otherwise it's tagged on-device")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .font(AnchorTypography.label)
                     .tracking(0.8)
                     .foregroundStyle(theme.textTertiary)
 
@@ -146,7 +146,7 @@ public struct CaptureSheet: View {
             Spacer(minLength: 0)
 
             VStack(spacing: Space.xs) {
-                if let error = controller.lastError { Text(error).font(.caption).foregroundStyle(theme.textSecondary) }
+                if let error = controller.lastError { Text(error).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary) }
                 Button(action: park) {
                     Label(
                         isReturningFromPause ? "Log it — back to work" : "Park it — back to work",
@@ -180,7 +180,7 @@ public struct CaptureSheet: View {
                     dismiss()
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12))
+                .font(AnchorTypography.control)
                 .foregroundStyle(theme.textTertiary)
                 .keyboardShortcut(.cancelAction)
             }
@@ -211,7 +211,7 @@ public struct CaptureSheet: View {
             }
 
             Text("Parked.")
-                .font(.system(size: 26, weight: .semibold, design: .rounded))
+                .font(AnchorTypography.pageTitle)
                 .foregroundStyle(theme.textPrimary)
 
             Text("“\(parked.note)”")
@@ -224,7 +224,7 @@ public struct CaptureSheet: View {
             Card(padding: Space.md) {
                 VStack(spacing: Space.xxs) {
                     Text("BACK TO")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .font(AnchorTypography.label)
                         .tracking(1.2)
                         .foregroundStyle(theme.textTertiary)
                     Text(parked.goal)

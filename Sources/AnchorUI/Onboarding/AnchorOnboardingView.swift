@@ -139,7 +139,7 @@ public struct AnchorOnboardingView: View {
             Button(isExistingOwnerOrientation ? "return to anchor" : "i’ll explore first") { onOpenApp() }
                 .buttonStyle(QuietButtonStyle())
             Text("About two minutes · everything is editable later")
-                .font(.footnote)
+                .font(AnchorTypography.detail)
                 .foregroundStyle(theme.textTertiary)
         }
     }
@@ -340,7 +340,7 @@ public struct AnchorOnboardingView: View {
             Card(padding: Space.lg) {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     Text("WHAT DESERVES YOUR FOCUS?")
-                        .font(.caption2.weight(.semibold))
+                        .font(AnchorTypography.label.weight(.semibold))
                         .tracking(1.1)
                         .foregroundStyle(theme.textTertiary)
                     TextField("Your focus goal", text: $goal, axis: .vertical)
@@ -377,7 +377,7 @@ public struct AnchorOnboardingView: View {
             FocusRing(fraction: 0.24, isRunning: true, isOpenEnded: false) {
                 VStack(spacing: Space.xxs) {
                     Text("25:00").font(.title.monospacedDigit().weight(.semibold))
-                    Text("PRACTICE").font(.caption2.weight(.semibold)).tracking(1.1)
+                    Text("PRACTICE").font(AnchorTypography.label.weight(.semibold)).tracking(1.1)
                 }
             }
             .frame(maxWidth: 300)
@@ -445,7 +445,7 @@ public struct AnchorOnboardingView: View {
                 .foregroundStyle(theme.textPrimary)
             Card(padding: Space.lg) {
                 VStack(spacing: Space.xs) {
-                    Text("BACK TO").font(.caption2.weight(.semibold)).tracking(1.1)
+                    Text("BACK TO").font(AnchorTypography.label.weight(.semibold)).tracking(1.1)
                         .foregroundStyle(theme.textTertiary)
                     Text(rehearsal.goal).font(.title3.weight(.semibold))
                         .foregroundStyle(theme.textPrimary)
@@ -469,7 +469,7 @@ public struct AnchorOnboardingView: View {
 
             VStack(spacing: Space.sm) {
                 profileSaveFailure
-                Text("YOUR SCHEDULE IS READY").font(.caption2.weight(.semibold)).tracking(1.1)
+                Text("YOUR SCHEDULE IS READY").font(AnchorTypography.label.weight(.semibold)).tracking(1.1)
                     .foregroundStyle(theme.textTertiary)
                 Text("Focus will now choose the current or next item from that schedule. You can always tell it when reality changed.")
                     .font(.footnote)
@@ -505,14 +505,14 @@ public struct AnchorOnboardingView: View {
 
     private func onboardingProgress(_ text: String) -> some View {
         Text(text)
-            .font(.caption2.weight(.semibold))
+            .font(AnchorTypography.label.weight(.semibold))
             .tracking(1.1)
             .foregroundStyle(theme.textTertiary)
     }
 
     private var rehearsalLabel: some View {
         Text("REHEARSAL · NOTHING IS SAVED")
-            .font(.caption2.weight(.semibold))
+            .font(AnchorTypography.label.weight(.semibold))
             .tracking(1.1)
             .foregroundStyle(theme.textTertiary)
     }
@@ -521,11 +521,11 @@ public struct AnchorOnboardingView: View {
     private var platformCaptureHint: some View {
         #if os(macOS)
         Text("During a real session, press ⌘⇧L or use Lock a Distraction from the menu bar.")
-            .font(.footnote).foregroundStyle(theme.textTertiary).multilineTextAlignment(.center)
+            .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary).multilineTextAlignment(.center)
             .accessibilityIdentifier("anchor.onboarding.platform-guidance")
         #else
         Text("During a real session, the large Lock a distraction button stays within reach.")
-            .font(.footnote).foregroundStyle(theme.textTertiary).multilineTextAlignment(.center)
+            .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary).multilineTextAlignment(.center)
             .accessibilityIdentifier("anchor.onboarding.platform-guidance")
         #endif
     }

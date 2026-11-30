@@ -20,7 +20,7 @@ struct ChecklistInsightsView: View {
         TimelineView(.everyMinute) { clock in
             if context.plannerSidecarURL == nil {
                 Text("Checklist history is unavailable while Anchor is using a temporary planner.")
-                    .font(.subheadline)
+                    .font(AnchorTypography.detail)
                     .foregroundStyle(theme.textSecondary)
             } else if let checklist {
                 let history = checklist.history(in: DateInterval(start: periodStart, end: max(periodStart, clock.date)))
@@ -38,7 +38,7 @@ struct ChecklistInsightsView: View {
                 }
             } else if loadFailed {
                 Label("Couldn’t open checklist history.", systemImage: "exclamationmark.triangle")
-                    .font(.subheadline)
+                    .font(AnchorTypography.detail)
                     .foregroundStyle(theme.caution)
             }
         }
@@ -112,7 +112,7 @@ struct ChecklistInsightsView: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             Divider()
             Text(title)
-                .font(.caption.weight(.medium))
+                .font(AnchorTypography.label)
                 .foregroundStyle(theme.textSecondary)
                 .accessibilityAddTraits(.isHeader)
             ForEach(rows) { row in
@@ -127,7 +127,7 @@ struct ChecklistInsightsView: View {
     private func summaryLine(_ title: String, week: String, month: String, header: Bool = false) -> some View {
         HStack(spacing: Space.xs) {
             Text(title)
-                .font(header ? .headline : .subheadline)
+                .font(header ? AnchorTypography.control : .body)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(week).modifier(SummaryValue(header: header))
@@ -141,7 +141,7 @@ struct ChecklistInsightsView: View {
 
         func body(content: Content) -> some View {
             content
-                .font(header ? .caption.weight(.medium) : .subheadline.weight(.medium).monospacedDigit())
+                .font(header ? AnchorTypography.label : AnchorTypography.detail.monospacedDigit())
                 .foregroundStyle(header ? theme.textSecondary : theme.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -151,10 +151,10 @@ struct ChecklistInsightsView: View {
 
     private func datedHistory(_ history: DailyChecklist.History) -> some View {
         LazyVStack(alignment: .leading, spacing: Space.xs) {
-            Text("Logged history").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Logged history").font(AnchorTypography.sectionTitle).accessibilityAddTraits(.isHeader)
             if history.days.isEmpty {
                 Text("No checklist entries in the selected period.")
-                    .font(.subheadline)
+                    .font(AnchorTypography.detail)
                     .foregroundStyle(theme.textSecondary)
             }
             ForEach(history.days) { day in
@@ -183,7 +183,7 @@ struct ChecklistInsightsView: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
-                            .font(.subheadline)
+                            .font(AnchorTypography.detail)
                             .foregroundStyle(theme.textSecondary)
                             .accessibilityElement(children: .combine)
                         }
@@ -245,9 +245,9 @@ private struct ChecklistActivityChart: View {
             VStack(alignment: .leading, spacing: Space.sm) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: Space.xxs) {
-                        Text("Checklist activity").font(.headline)
+                        Text("Checklist activity").font(AnchorTypography.sectionTitle)
                         Text(total == 1 ? "1 entry in the last \(dayCount) days" : "\(total) entries in the last \(dayCount) days")
-                            .font(.subheadline)
+                            .font(AnchorTypography.detail)
                             .foregroundStyle(theme.textSecondary)
                     }
                     Spacer()

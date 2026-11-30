@@ -72,7 +72,7 @@ public struct SettingsScreen: View {
                             }
                         }
                         if let appearanceSaveError {
-                            Text(appearanceSaveError).font(.caption).foregroundStyle(theme.negative)
+                            Text(appearanceSaveError).font(AnchorTypography.detail).foregroundStyle(theme.negative)
                         }
                         Divider()
                         PlannerStartReminderSettings(compact: true)
@@ -87,7 +87,7 @@ public struct SettingsScreen: View {
                                 .accessibilityIdentifier("anchor.settings.calendars")
                         }
                         if let issue = calendarCoordinator.connectionIssue {
-                            Text(issue).font(.caption).foregroundStyle(theme.caution)
+                            Text(issue).font(AnchorTypography.detail).foregroundStyle(theme.caution)
                         }
                     }
                 }
@@ -194,7 +194,7 @@ public struct SettingsScreen: View {
 
     private func rowLabel(_ title: String, symbol: String = "chevron.right") -> some View {
         HStack {
-            Text(title)
+            Text(title).font(.body)
             Spacer()
             Image(systemName: symbol).font(.caption.weight(.medium)).foregroundStyle(theme.textTertiary)
         }

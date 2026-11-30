@@ -273,8 +273,10 @@ public extension View {
 
 enum AnchorTypography {
     static let pageTitle = Font.system(.title, design: .rounded).weight(.semibold)
-    static let sectionTitle = Font.headline
-    static let control = Font.subheadline.weight(.semibold)
+    static let sectionTitle = Font.title3.weight(.semibold)
+    static let detail = Font.callout
+    static let label = Font.footnote.weight(.medium)
+    static let control = Font.callout.weight(.semibold)
 }
 
 /// One spacing scale, used everywhere. Values are multiples of 4 so optical
