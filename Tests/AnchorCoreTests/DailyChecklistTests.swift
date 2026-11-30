@@ -14,8 +14,8 @@ struct DailyChecklistTests {
         let today = "2026-11-30"
         let yesterday = "2026-11-29"
         let text = try #require(store.add("Reflection", kind: .text).items.last)
-        let check = try #require(store.add("Reflection").items.last)
-        let number = try #require(store.add("Reflection", kind: .number).items.last)
+        let check = try #require(store.add("Reflection").items.first { $0.kind == .checkbox })
+        let number = try #require(store.add("Reflection", kind: .number).items.first { $0.kind == .number })
         #expect(text.kind == .text && !text.isLogged(on: today))
         #expect(throws: DailyChecklistStore.EditError.wrongItemKind) {
             try store.setText("No", itemID: check.id, on: today, now: { now }, timeZone: { zone })
@@ -29,7 +29,7 @@ struct DailyChecklistTests {
         _ = try store.setChecked(true, itemID: check.id, on: today, now: { now }, timeZone: { zone })
 
         let reopened = try DailyChecklistStore(storeURL: url).load()
-        let entry = try #require(reopened.items.first)
+        let entry = try #require(reopened.items.first { $0.id == text.id })
         #expect(entry.text(on: today) == "Walked outside 🌿\nFelt good.")
         #expect(entry.text(on: yesterday) == "Read a chapter")
         #expect(entry.isLogged(on: today))
@@ -42,10 +42,65 @@ struct DailyChecklistTests {
         #expect(history.numbers.first?.average == 0)
 
         let cleared = try store.setText(" \n ", itemID: text.id, on: today, now: { now }, timeZone: { zone })
-        #expect(cleared.items.first?.isLogged(on: today) == false)
-        #expect(cleared.items.first?.kind == .text)
+        #expect(cleared.items.first { $0.id == text.id }?.isLogged(on: today) == false)
+        #expect(cleared.items.first { $0.id == text.id }?.kind == .text)
         let removed = try store.remove(text.id)
         #expect(removed.history(in: period, timeZone: zone).days.last?.items.first?.text == "Read a chapter")
+    }
+
+    @Test func textHistoryStaysPrivateAndIndependentOfTheOldChecklistFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let store = DailyChecklistStore(storeURL: url)
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-30T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = "2026-11-30"
+        let base = url.appendingPathExtension("daily-checklist.json")
+        let privateFolder = url.appendingPathExtension("daily-checklist-text")
+        let privateFile = privateFolder.appendingPathComponent("entries.json")
+        let check = try #require(store.add("Walk").items.first)
+        let oldBytes = try Data(contentsOf: base)
+        let first = try #require(store.add("Daily note", kind: .text).items.last)
+        let second = try #require(store.add("Daily note", kind: .text).items.last)
+        _ = try store.setText("First", itemID: first.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.remove(first.id)
+        _ = try store.setText("Second", itemID: second.id, on: today, now: { now }, timeZone: { zone })
+        let interval = DateInterval(start: now, end: now)
+        let duplicateTitles = try store.load().history(in: interval, timeZone: zone)
+        #expect(Set(duplicateTitles.days.first?.items.compactMap(\.text) ?? []) == ["First", "Second"])
+        _ = try store.rename(second.id, to: "Second note")
+        #expect(try Data(contentsOf: base) == oldBytes)
+        #expect(try privateFolder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        let history = try store.load().history(in: interval, timeZone: zone)
+        #expect(history.days.first?.items.map(\.title) == ["Daily note", "Second note"])
+        #expect(history.days.first?.items.compactMap(\.text) == ["First", "Second"])
+
+        struct LegacyFile: Codable {
+            struct Item: Codable {
+                let id: UUID
+                let title: String
+                var checkedDates: Set<String>
+            }
+            var items: [Item]
+        }
+        var legacy = try JSONDecoder().decode(LegacyFile.self, from: Data(contentsOf: base))
+        #expect(legacy.items.map(\.id) == [check.id])
+        legacy.items[0].checkedDates.insert(today)
+        try JSONEncoder().encode(legacy).write(to: base, options: .atomic)
+        let reopened = try store.load()
+        #expect(reopened.items.first?.isChecked(on: today) == true)
+        #expect(reopened.history(in: interval, timeZone: zone).days.first?.items.compactMap(\.text) == ["First", "Second"])
+
+        let invalid = Data("{".utf8)
+        try invalid.write(to: privateFile)
+        let recovered = try store.recover()
+        #expect(recovered.items.map(\.id) == [check.id])
+        let copies = try FileManager.default.contentsOfDirectory(at: privateFolder, includingPropertiesForKeys: nil)
+        let backup = try #require(copies.first { $0.pathExtension == "unreadable" })
+        #expect(try Data(contentsOf: backup) == invalid)
+        #expect(try privateFolder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
     @Test func mondayWeekFollowsTheSelectedLocalDateAcrossTheWeekBoundary() throws {

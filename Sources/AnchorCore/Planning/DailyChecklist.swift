@@ -122,10 +122,11 @@ public struct DailyChecklist: Codable, Equatable {
         struct Key: Hashable {
             let title: String
             let kind: Item.Kind
+            let textItemID: UUID?
         }
         var itemsByDay: [Date: [Key: History.Reading]] = [:]
         for item in items + (archivedItems ?? []) {
-            let itemKey = Key(title: item.title.lowercased(), kind: item.kind)
+            let itemKey = Key(title: item.title.lowercased(), kind: item.kind, textItemID: item.kind == .text ? item.id : nil)
             for key in item.loggedDates {
                 let parts = key.split(separator: "-").compactMap { Int($0) }
                 guard parts.count == 3,
@@ -143,7 +144,9 @@ public struct DailyChecklist: Codable, Equatable {
             History.Day(date: date, items: readings.values.sorted {
                 let left = $0.title.lowercased()
                 let right = $1.title.lowercased()
-                return left == right ? $0.kind.rawValue < $1.kind.rawValue : left < right
+                if left != right { return left < right }
+                if $0.kind != $1.kind { return $0.kind.rawValue < $1.kind.rawValue }
+                return $0.id.uuidString < $1.id.uuidString
             })
         }.sorted { $0.date > $1.date }
         let readings = days.flatMap(\.items)
@@ -197,13 +200,16 @@ public struct DailyChecklist: Codable, Equatable {
 
 public struct DailyChecklistStore {
     private let url: URL
+    private let textDirectory: URL
+    private var textURL: URL { textDirectory.appendingPathComponent("entries.json") }
 
     public init(storeURL: URL) {
         url = storeURL.appendingPathExtension("daily-checklist.json")
+        textDirectory = storeURL.appendingPathExtension("daily-checklist-text")
     }
 
     public func load() throws -> DailyChecklist {
-        try load(from: url)
+        try combined(load(from: url), load(from: textURL))
     }
 
     public func add(_ title: String, kind: DailyChecklist.Item.Kind = .checkbox) throws -> DailyChecklist {
@@ -234,6 +240,10 @@ public struct DailyChecklistStore {
                 throw EditError.itemRemoved
             }
             let item = checklist.items[index]
+            if item.kind == .text {
+                checklist.items[index].title = title
+                return
+            }
             let key = title.lowercased()
             let oldKey = item.title.lowercased()
             func matches(_ candidate: DailyChecklist.Item, key: String) -> Bool {
@@ -320,22 +330,63 @@ public struct DailyChecklistStore {
         }
     }
 
+    private func combined(_ structured: DailyChecklist, _ text: DailyChecklist) -> DailyChecklist {
+        var checklist = structured
+        checklist.items.append(contentsOf: text.items)
+        if let archive = text.archivedItems {
+            checklist.archivedItems = (checklist.archivedItems ?? []) + archive
+        }
+        return checklist
+    }
+
+    private func partition(_ checklist: DailyChecklist, text: Bool) -> DailyChecklist {
+        var part = DailyChecklist()
+        part.items = checklist.items.filter { ($0.kind == .text) == text }
+        let archive = checklist.archivedItems?.filter { ($0.kind == .text) == text }
+        part.archivedItems = archive?.isEmpty == false ? archive : nil
+        return part
+    }
+
+    private func prepareTextDirectory() throws {
+        try FileManager.default.createDirectory(at: textDirectory, withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o700])
+        var directory = textDirectory
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try directory.setResourceValues(flags)
+    }
+
+    private func loadForUpdate(_ file: URL, recoverUnreadable: Bool, privateText: Bool = false)
+        throws -> (contents: DailyChecklist, recovered: Bool) {
+        do {
+            return (try load(from: file), false)
+        } catch is DecodingError where recoverUnreadable {
+            if privateText { try prepareTextDirectory() }
+            let backup = file.appendingPathExtension(UUID().uuidString + ".unreadable")
+            try FileManager.default.copyItem(at: file, to: backup)
+            return (DailyChecklist(), true)
+        }
+    }
+
     private func update(recoverUnreadable: Bool = false, _ edit: (inout DailyChecklist) throws -> Void) throws -> DailyChecklist {
         var coordinationError: NSError?
         var result: Result<DailyChecklist, Error>?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { file in
             result = Result {
-                var checklist: DailyChecklist
-                do {
-                    checklist = try load(from: file)
-                } catch is DecodingError where recoverUnreadable {
-                    let backup = file.appendingPathExtension(UUID().uuidString + ".unreadable")
-                    try FileManager.default.copyItem(at: file, to: backup)
-                    checklist = DailyChecklist()
-                }
+                let structured = try loadForUpdate(file, recoverUnreadable: recoverUnreadable)
+                let text = try loadForUpdate(textURL, recoverUnreadable: recoverUnreadable, privateText: true)
+                var checklist = combined(structured.contents, text.contents)
                 try edit(&checklist)
-                try JSONEncoder().encode(checklist).write(to: file, options: .atomic)
-                return checklist
+                let nextStructured = partition(checklist, text: false)
+                let nextText = partition(checklist, text: true)
+                if structured.recovered || nextStructured != structured.contents {
+                    try JSONEncoder().encode(nextStructured).write(to: file, options: .atomic)
+                }
+                if text.recovered || nextText != text.contents {
+                    try prepareTextDirectory()
+                    try JSONEncoder().encode(nextText).write(to: textURL, options: .atomic)
+                }
+                return combined(nextStructured, nextText)
             }
         }
         if let coordinationError { throw coordinationError }
