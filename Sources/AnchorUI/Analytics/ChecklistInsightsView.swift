@@ -228,7 +228,7 @@ private struct ChecklistActivityChart: View {
     var body: some View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
-        let counts = Dictionary(uniqueKeysWithValues: history.days.map { (DailyChecklist.dateKey(for: $0.date), $0.items.count) })
+        let counts = Dictionary(uniqueKeysWithValues: history.days.map { (DailyChecklist.dateKey(for: $0.date), $0.entryCount) })
         let points = ((1 - dayCount)...0).compactMap { offset -> Point? in
             guard let date = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
             let key = DailyChecklist.dateKey(for: date)

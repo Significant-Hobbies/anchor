@@ -178,11 +178,36 @@ struct DailyChecklistTests {
         let availableLegacy = try #require(available.checklist.items.first { $0.id == legacy.id })
         #expect(available.checklist.note(on: today, for: availableLegacy) == "Updated reflection")
         _ = try store.setNumber(2, itemID: number.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setNote("Revised reflection", itemID: legacy.id, on: today, now: { now }, timeZone: { zone })
+        let empty = try #require(store.add("Unlogged").items.last(where: { $0.kind == .checkbox }))
+        #expect(throws: DecodingError.self) { try store.remove(empty.id) }
+        _ = try store.remove(number.id)
         #expect(try Data(contentsOf: notesFile) == invalid)
-        #expect(throws: DecodingError.self) { try store.remove(number.id) }
+
         let recovered = try store.recoverText()
-        #expect(recovered.items.first { $0.id == number.id }?.number(on: today) == 2)
-        #expect(recovered.items.first { $0.id == legacy.id }?.text(on: today) == "Updated reflection")
+        #expect(recovered.items.allSatisfy { $0.id != number.id })
+        #expect(recovered.history(in: period, timeZone: zone).numbers.first?.average == 2)
+        #expect(recovered.items.first { $0.id == legacy.id }?.text(on: today) == "Revised reflection")
+    }
+
+    @Test func duplicateNotesDoNotDuplicateTheStructuredReadingOrActivity() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DailyChecklistStore(storeURL: folder.appendingPathComponent("anchor.store"))
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-30T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = DailyChecklist.dateKey(for: now, timeZone: zone)
+        let first = try #require(store.add("Walk").items.last)
+        let second = try #require(store.add("WALK").items.last)
+        _ = try store.setChecked(true, itemID: first.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setChecked(true, itemID: second.id, on: today, now: { now }, timeZone: { zone })
+        let withNote = try store.setNote("Taken after dinner", itemID: second.id, on: today, now: { now }, timeZone: { zone })
+        let history = withNote.history(in: DateInterval(start: now, end: now), timeZone: zone)
+        let day = try #require(history.days.first)
+        #expect(day.entryCount == 1 && history.completions == 1)
+        #expect(day.items.filter(\.isChecked).map(\.id) == [first.id])
+        #expect(day.items.first { $0.id == second.id }?.text == "Taken after dinner")
     }
 
     @Test func mondayWeekFollowsTheSelectedLocalDateAcrossTheWeekBoundary() throws {

@@ -90,6 +90,14 @@ public struct DailyChecklist: Codable, Equatable {
             public let date: Date
             public let items: [Reading]
             public var id: Date { date }
+
+            public var entryCount: Int {
+                let legacy = items.count { $0.kind == .text }
+                let grouped = Dictionary(grouping: items.filter { $0.kind != .text }, by: \.kind)
+                return grouped.values.reduce(legacy) { count, readings in
+                    count + Set(readings.map { $0.title.lowercased() }).count
+                }
+            }
         }
 
         public struct Reading: Equatable, Identifiable {
@@ -152,7 +160,7 @@ public struct DailyChecklist: Codable, Equatable {
                 } else if let note {
                     let noteKey = Key(title: title, kind: item.kind, noteItemID: item.id)
                     itemsByDay[date, default: [:]][noteKey] = .init(
-                        id: item.id, title: item.title, number: number, text: note, kind: item.kind, isChecked: checked
+                        id: item.id, title: item.title, number: nil, text: note, kind: item.kind, isChecked: false
                     )
                 }
             }
@@ -272,7 +280,7 @@ public struct DailyChecklistStore {
     }
 
     public func remove(_ id: UUID) throws -> DailyChecklist {
-        try update(structuredItem: id, requiresNotes: true) { checklist in
+        try update(structuredItem: id, requiresNotes: { $0.loggedDates.isEmpty }) { checklist in
             guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { return }
             let item = checklist.items.remove(at: index)
             if !item.loggedDates.isEmpty || checklist.notes?[id]?.isEmpty == false {
@@ -362,7 +370,7 @@ public struct DailyChecklistStore {
                         now: () -> Date = Date.init, timeZone: () -> TimeZone = { .current }) throws -> DailyChecklist {
         let text = value?.trimmingCharacters(in: .whitespacesAndNewlines)
         let note = text.flatMap { $0.isEmpty ? nil : $0 }
-        return try update(structuredItem: itemID, requiresNotes: true) { checklist in
+        return try update(structuredItem: itemID, requiresNotes: { _ in true }) { checklist in
             let index = try self.itemIndex(itemID, in: checklist, on: day, now: now, timeZone: timeZone)
             if checklist.items[index].kind == .text {
                 checklist.items[index].texts?[day] = note
@@ -453,7 +461,8 @@ public struct DailyChecklistStore {
 
     private func update(
         recoverUnreadable: Bool = false, recoverUnreadableText: Bool = false,
-        allowUnavailableText: Bool = false, structuredItem: UUID? = nil, requiresNotes: Bool = false,
+        allowUnavailableText: Bool = false, structuredItem: UUID? = nil,
+        requiresNotes: (DailyChecklist.Item) -> Bool = { _ in false },
         _ edit: (inout DailyChecklist) throws -> Void
     ) throws -> DailyChecklist {
         var coordinationError: NSError?
@@ -462,16 +471,17 @@ public struct DailyChecklistStore {
             result = Result {
                 let structured = try loadForUpdate(file, default: DailyChecklist(), recoverUnreadable: recoverUnreadable)
                 let recoverPrivate = recoverUnreadable || recoverUnreadableText
+                let structuredTarget = structured.contents.items.first { $0.id == structuredItem }
                 let text: (contents: DailyChecklist, recovered: Bool)
                 do {
                     text = try loadForUpdate(textURL, default: DailyChecklist(), recoverUnreadable: recoverPrivate, privateText: true)
-                } catch where allowUnavailableText || structured.contents.items.contains(where: { $0.id == structuredItem }) {
+                } catch where recoverPrivate || allowUnavailableText || structuredTarget != nil {
                     text = (DailyChecklist(), false)
                 }
                 let notes: (contents: [UUID: [String: String]], recovered: Bool)
                 do {
                     notes = try loadForUpdate(notesURL, default: [:], recoverUnreadable: recoverPrivate, privateText: true)
-                } catch where !requiresNotes && !recoverPrivate {
+                } catch where recoverPrivate || structuredTarget.map(requiresNotes) != true {
                     notes = ([:], false)
                 }
                 var checklist = combined(structured.contents, text.contents, notes.contents)
