@@ -68,8 +68,12 @@ private struct DailyChecklistView: View {
                     }
                 }
             }
+            .onChange(of: DailyChecklist.dateKey(for: day)) { _, _ in
+                saveTextDrafts()
+            }
         }
         .onAppear(perform: reload)
+        .onDisappear { _ = saveTextDrafts() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reload() }
         }
@@ -115,7 +119,12 @@ private struct DailyChecklistView: View {
     }
 
     private var dayPicker: some View {
-        Picker("Checklist day", selection: $yesterday) {
+        Picker("Checklist day", selection: Binding(
+            get: { yesterday },
+            set: { selected in
+                if selected != yesterday, saveTextDrafts() { yesterday = selected }
+            }
+        )) {
             Text("Today").tag(false)
             Text("Yesterday").tag(true)
         }
@@ -329,6 +338,16 @@ private struct DailyChecklistView: View {
     private func add() {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if save({ try store.add(title, kind: kind) }) { title = "" }
+    }
+
+    @discardableResult
+    private func saveTextDrafts() -> Bool {
+        let textItems = Set(checklist?.items.filter { $0.kind == .text }.map(\.id) ?? [])
+        for (key, draft) in entryDrafts where textItems.contains(key.item) {
+            guard save({ try store.setText(draft, itemID: key.item, on: key.date) }) else { return false }
+            entryDrafts[key] = nil
+        }
+        return true
     }
 
     private func reload() {
