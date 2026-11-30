@@ -3,6 +3,51 @@ import Testing
 @testable import AnchorCore
 
 struct DailyChecklistTests {
+    @Test func textEntriesSurviveReopenAndHaveTheirOwnHistory() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let store = DailyChecklistStore(storeURL: url)
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-30T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = "2026-11-30"
+        let yesterday = "2026-11-29"
+        let text = try #require(store.add("Reflection", kind: .text).items.last)
+        let check = try #require(store.add("Reflection").items.last)
+        let number = try #require(store.add("Reflection", kind: .number).items.last)
+        #expect(text.kind == .text && !text.isLogged(on: today))
+        #expect(throws: DailyChecklistStore.EditError.wrongItemKind) {
+            try store.setText("No", itemID: check.id, on: today, now: { now }, timeZone: { zone })
+        }
+        #expect(throws: DailyChecklistStore.EditError.dateClosed) {
+            try store.setText("No", itemID: text.id, on: "2026-11-28", now: { now }, timeZone: { zone })
+        }
+        _ = try store.setText("  Walked outside 🌿\nFelt good.\n ", itemID: text.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setText("Read a chapter", itemID: text.id, on: yesterday, now: { now }, timeZone: { zone })
+        _ = try store.setNumber(0, itemID: number.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setChecked(true, itemID: check.id, on: today, now: { now }, timeZone: { zone })
+
+        let reopened = try DailyChecklistStore(storeURL: url).load()
+        let entry = try #require(reopened.items.first)
+        #expect(entry.text(on: today) == "Walked outside 🌿\nFelt good.")
+        #expect(entry.text(on: yesterday) == "Read a chapter")
+        #expect(entry.isLogged(on: today))
+        #expect(entry.weekResult(ending: now, timeZone: zone) == .written(days: 2))
+        let period = DateInterval(start: now.addingTimeInterval(-86_400), end: now)
+        let history = reopened.history(in: period, timeZone: zone)
+        #expect(history.days.first?.items.map(\.kind) == [.checkbox, .number, .text])
+        #expect(history.days.first?.items.last?.text == "Walked outside 🌿\nFelt good.")
+        #expect(history.completions == 1 && history.daysWithChecks == 1)
+        #expect(history.numbers.first?.average == 0)
+
+        let cleared = try store.setText(" \n ", itemID: text.id, on: today, now: { now }, timeZone: { zone })
+        #expect(cleared.items.first?.isLogged(on: today) == false)
+        #expect(cleared.items.first?.kind == .text)
+        let removed = try store.remove(text.id)
+        #expect(removed.history(in: period, timeZone: zone).days.last?.items.first?.text == "Read a chapter")
+    }
+
     @Test func mondayWeekFollowsTheSelectedLocalDateAcrossTheWeekBoundary() throws {
         let zone = try #require(TimeZone(identifier: "America/New_York"))
         let formatter = ISO8601DateFormatter()

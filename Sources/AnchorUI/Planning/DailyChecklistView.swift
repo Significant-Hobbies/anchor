@@ -40,10 +40,10 @@ private struct DailyChecklistView: View {
     @State private var canRecover = false
     @State private var title = ""
     @State private var kind: DailyChecklist.Item.Kind = .checkbox
-    @State private var numberDrafts: [NumberDraftKey: String] = [:]
+    @State private var entryDrafts: [EntryDraftKey: String] = [:]
     @State private var itemToRename: DailyChecklist.Item?
 
-    private struct NumberDraftKey: Hashable {
+    private struct EntryDraftKey: Hashable {
         let item: UUID
         let date: String
     }
@@ -127,8 +127,8 @@ private struct DailyChecklistView: View {
     private func checklistRows(_ items: [DailyChecklist.Item], day: Date) -> some View {
         let key = DailyChecklist.dateKey(for: day)
         let weekdays = DailyChecklist.mondayWeek(containing: day).map(ChecklistWeekday.init)
-        let completed = items.count(where: { $0.isChecked(on: key) || $0.number(on: key) != nil })
-        let progressWord = items.contains(where: { $0.kind == .number }) ? "logged" : "complete"
+        let completed = items.count(where: { $0.isLogged(on: key) })
+        let progressWord = items.contains(where: { $0.kind != .checkbox }) ? "logged" : "complete"
         return VStack(alignment: .leading, spacing: 0) {
             if !items.isEmpty {
                 HStack {
@@ -198,6 +198,7 @@ private struct DailyChecklistView: View {
         Picker("Item type", selection: $kind) {
             Text("Checkbox").tag(DailyChecklist.Item.Kind.checkbox)
             Text("Number").tag(DailyChecklist.Item.Kind.number)
+            Text("Text").tag(DailyChecklist.Item.Kind.text)
         }
         .labelsHidden()
         .pickerStyle(.segmented)
@@ -219,7 +220,9 @@ private struct DailyChecklistView: View {
     }
 
     private func row(_ item: DailyChecklist.Item, date: String, day: Date, weekdays: [ChecklistWeekday]) -> some View {
-        HStack {
+        let key = EntryDraftKey(item: item.id, date: date)
+        let draft = Binding(get: { entryDrafts[key] }, set: { entryDrafts[key] = $0 })
+        return HStack {
             switch item.kind {
             case .checkbox:
                 checkboxRow(item, date: date, weekdays: weekdays)
@@ -228,17 +231,23 @@ private struct DailyChecklistView: View {
                     rowLabel(Text(item.title)) {
                         numberWeekLabel(item.weekResult(ending: day))
                     }
-                    let key = NumberDraftKey(item: item.id, date: date)
                     ChecklistNumberField(
                         title: item.title,
                         value: item.number(on: date),
-                        draft: Binding(get: { numberDrafts[key] }, set: { numberDrafts[key] = $0 })
+                        draft: draft
                     ) { value in
                         save { try store.setNumber(value, itemID: item.id, on: date) }
                     }
                     .id(date)
                 }
                 .frame(minHeight: rowHeight)
+            case .text:
+                rowLabel(Text(item.title)) {
+                    ChecklistTextField(title: item.title, value: item.text(on: date), draft: draft) { value in
+                        save { try store.setText(value, itemID: item.id, on: date) }
+                    }
+                    .id(date)
+                }
             }
 
             if isEditing {
@@ -555,6 +564,40 @@ private struct ChecklistNumberField: View {
               parsedRange == entireInput, let value = (object as? NSNumber)?.doubleValue,
               value.isFinite else { return nil }
         return value
+    }
+}
+
+private struct ChecklistTextField: View {
+    let title: String
+    let value: String?
+    @Binding var draft: String?
+    let onSave: (String) -> Bool
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            TextField("Write here", text: Binding(get: { draft ?? value ?? "" }, set: { draft = $0 }), axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
+                .focused($focused)
+                .accessibilityLabel("Text for \(title)")
+            if draft != nil {
+                Button("Save", action: commit)
+                    .buttonStyle(.plain)
+                    .font(AnchorTypography.control)
+                    .accessibilityLabel("Save text for \(title)")
+            }
+        }
+        .padding(.top, Space.xxs)
+        .onChange(of: focused) { _, active in
+            if !active { commit() }
+        }
+        .onDisappear(perform: commit)
+    }
+
+    private func commit() {
+        guard let draft else { return }
+        if onSave(draft) { self.draft = nil }
     }
 }
 
