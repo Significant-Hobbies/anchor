@@ -114,6 +114,135 @@ struct DailyChecklistTests {
         #expect(try privateFolder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
+    @Test func dailyNotesKeepTheirOwnDatesAndFollowReadingsIntoHistory() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let store = DailyChecklistStore(storeURL: url)
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-30T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = "2026-11-30"
+        let yesterday = "2026-11-29"
+        let check = try #require(store.add("Walk").items.last)
+        let number = try #require(store.add("Learning hours", kind: .number).items.last)
+        let legacy = try #require(store.add("Reflection", kind: .text).items.last)
+        _ = try store.setText("Existing answer", itemID: legacy.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setChecked(true, itemID: check.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setNumber(0, itemID: number.id, on: today, now: { now }, timeZone: { zone })
+        let structuredFile = url.appendingPathExtension("daily-checklist.json")
+        let structuredBytes = try Data(contentsOf: structuredFile)
+
+        _ = try store.setNote("  Went outside. ", itemID: check.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setNote("Weather changed.", itemID: check.id, on: yesterday, now: { now }, timeZone: { zone })
+        _ = try store.setNote("Rest day.", itemID: number.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setNote("No time.", itemID: number.id, on: yesterday, now: { now }, timeZone: { zone })
+        #expect(try Data(contentsOf: structuredFile) == structuredBytes)
+        #expect(throws: DailyChecklistStore.EditError.dateClosed) {
+            try store.setNote("Closed", itemID: check.id, on: "2026-11-28", now: { now }, timeZone: { zone })
+        }
+
+        let reopened = try DailyChecklistStore(storeURL: url).load()
+        let reopenedLegacy = try #require(reopened.items.first { $0.id == legacy.id })
+        #expect(reopened.note(on: today, for: reopenedLegacy) == "Existing answer")
+        #expect(reopened.note(on: yesterday, for: check) == "Weather changed.")
+        let period = DateInterval(start: now.addingTimeInterval(-86_400), end: now)
+        let history = reopened.history(in: period, timeZone: zone)
+        let checked = try #require(history.days.first?.items.first { $0.id == check.id })
+        let measured = try #require(history.days.first?.items.first { $0.id == number.id })
+        #expect(checked.isChecked && checked.text == "Went outside.")
+        #expect(measured.number == 0 && measured.text == "Rest day.")
+        #expect(history.days.last?.items.compactMap(\.text) == ["No time.", "Weather changed."])
+        #expect(history.completions == 1 && history.daysWithChecks == 1)
+        #expect(history.numbers.first?.count == 1 && history.numbers.first?.average == 0)
+
+        _ = try store.setNote("Updated reflection", itemID: legacy.id, on: today, now: { now }, timeZone: { zone })
+        let withLegacyCheck = try store.setChecked(true, itemID: legacy.id, on: today, now: { now }, timeZone: { zone })
+        let legacyReading = try #require(withLegacyCheck.history(in: period, timeZone: zone).days.first?.items.first { $0.id == legacy.id })
+        #expect(legacyReading.isChecked && legacyReading.text == "Updated reflection")
+
+        let cleared = try store.setNote(" ", itemID: number.id, on: today, now: { now }, timeZone: { zone })
+        #expect(cleared.note(on: today, for: number) == nil)
+        #expect(cleared.note(on: yesterday, for: number) == "No time.")
+        #expect(cleared.history(in: period, timeZone: zone).numbers.first?.average == 0)
+
+        _ = try store.setChecked(false, itemID: check.id, on: today, now: { now }, timeZone: { zone })
+        let removed = try store.remove(check.id)
+        #expect(removed.history(in: period, timeZone: zone).days.last?.items.last?.text == "Weather changed.")
+
+        let notesFile = url.appendingPathExtension("daily-checklist-text").appendingPathComponent("notes.json")
+        let invalid = Data("{".utf8)
+        try invalid.write(to: notesFile)
+        let available = try store.loadAvailable()
+        #expect(available.textStorage == .unreadable)
+        let availableLegacy = try #require(available.checklist.items.first { $0.id == legacy.id })
+        #expect(available.checklist.note(on: today, for: availableLegacy) == "Updated reflection")
+        _ = try store.setNumber(2, itemID: number.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setNote("Revised reflection", itemID: legacy.id, on: today, now: { now }, timeZone: { zone })
+        let empty = try #require(store.add("Unlogged").items.last(where: { $0.kind == .checkbox }))
+        #expect(throws: DecodingError.self) { try store.remove(empty.id) }
+        _ = try store.remove(number.id)
+        #expect(try Data(contentsOf: notesFile) == invalid)
+
+        let recovered = try store.recoverText()
+        #expect(recovered.items.allSatisfy { $0.id != number.id })
+        #expect(recovered.history(in: period, timeZone: zone).numbers.first?.average == 2)
+        #expect(recovered.items.first { $0.id == legacy.id }?.text(on: today) == "Revised reflection")
+    }
+
+    @Test func duplicateNotesDoNotDuplicateTheStructuredReadingOrActivity() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = DailyChecklistStore(storeURL: folder.appendingPathComponent("anchor.store"))
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-11-30T12:00:00Z"))
+        let zone = try #require(TimeZone(secondsFromGMT: 0))
+        let today = DailyChecklist.dateKey(for: now, timeZone: zone)
+        let first = try #require(store.add("Walk").items.last)
+        let second = try #require(store.add("WALK").items.last)
+        _ = try store.setChecked(true, itemID: first.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setChecked(true, itemID: second.id, on: today, now: { now }, timeZone: { zone })
+        let withNote = try store.setNote("Taken after dinner", itemID: second.id, on: today, now: { now }, timeZone: { zone })
+        let history = withNote.history(in: DateInterval(start: now, end: now), timeZone: zone)
+        let day = try #require(history.days.first)
+        #expect(day.entryCount == 1 && history.completions == 1)
+        #expect(day.items.filter(\.isChecked).map(\.id) == [first.id])
+        #expect(day.items.first { $0.id == second.id }?.text == "Taken after dinner")
+
+        _ = try store.setChecked(false, itemID: first.id, on: today, now: { now }, timeZone: { zone })
+        _ = try store.setChecked(false, itemID: second.id, on: today, now: { now }, timeZone: { zone })
+        let notesOnly = try store.setNote("Taken before lunch", itemID: first.id, on: today, now: { now }, timeZone: { zone })
+        let notesHistory = notesOnly.history(in: DateInterval(start: now, end: now), timeZone: zone)
+        #expect(notesHistory.days.first?.entryCount == 2 && notesHistory.completions == 0)
+    }
+
+    @Test func privateRecoveryReportsPartialRepairAndKeepsTheInaccessibleSibling() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (unavailable, malformed) in [("entries.json", "notes.json"), ("notes.json", "entries.json")] {
+            let url = folder.appendingPathComponent(UUID().uuidString)
+            let store = DailyChecklistStore(storeURL: url)
+            let item = try #require(store.add("Walk").items.first)
+            let privateFolder = url.appendingPathExtension("daily-checklist-text")
+            let unreadable = privateFolder.appendingPathComponent(unavailable)
+            try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: true)
+            let broken = privateFolder.appendingPathComponent(malformed)
+            let invalid = Data("{".utf8)
+            try invalid.write(to: broken)
+            #expect(try store.loadAvailable().textStorage == .unreadable)
+            #expect(throws: DailyChecklistStore.EditError.privateRecoveryPartial) { try store.recoverText() }
+            let remaining = try store.loadAvailable()
+            #expect(remaining.textStorage == .unavailable)
+            #expect(remaining.checklist.items.first?.id == item.id)
+            let backups = try FileManager.default.contentsOfDirectory(at: privateFolder, includingPropertiesForKeys: nil)
+            let backup = try #require(backups.first { $0.pathExtension == "unreadable" })
+            #expect(try Data(contentsOf: backup) == invalid)
+            #expect(try unreadable.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+            #expect(throws: DailyChecklistStore.EditError.privateRecoveryFailed) { try store.recoverText() }
+        }
+    }
+
     @Test func mondayWeekFollowsTheSelectedLocalDateAcrossTheWeekBoundary() throws {
         let zone = try #require(TimeZone(identifier: "America/New_York"))
         let formatter = ISO8601DateFormatter()

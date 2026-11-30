@@ -164,34 +164,28 @@ struct ChecklistInsightsView: View {
                             .font(.subheadline.weight(.semibold))
                             .accessibilityAddTraits(.isHeader)
                         ForEach(day.items) { item in
-                            if let text = item.text {
-                                VStack(alignment: .leading, spacing: Space.xxs) {
-                                    Text(item.title).font(.subheadline.weight(.medium))
-                                    Text(text)
-                                        .font(.subheadline)
-                                        .foregroundStyle(theme.textSecondary)
-                                        .textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityElement(children: .combine)
-                            } else {
+                            VStack(alignment: .leading, spacing: Space.xxs) {
                                 HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                                     Text(item.title)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     if let number = item.number {
                                         Text(number, format: Self.numberFormat).monospacedDigit()
-                                    } else {
+                                    } else if item.isChecked {
                                         Image(systemName: "checkmark")
                                             .foregroundStyle(theme.positive)
                                             .accessibilityLabel("Checked")
                                     }
                                 }
-                                .font(.subheadline)
-                                .foregroundStyle(theme.textSecondary)
-                                .accessibilityElement(children: .combine)
+                                if let text = item.text {
+                                    Text(text)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
+                            .font(.subheadline)
+                            .foregroundStyle(theme.textSecondary)
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
@@ -234,7 +228,7 @@ private struct ChecklistActivityChart: View {
     var body: some View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
-        let counts = Dictionary(uniqueKeysWithValues: history.days.map { (DailyChecklist.dateKey(for: $0.date), $0.items.count) })
+        let counts = Dictionary(uniqueKeysWithValues: history.days.map { (DailyChecklist.dateKey(for: $0.date), $0.entryCount) })
         let points = ((1 - dayCount)...0).compactMap { offset -> Point? in
             guard let date = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
             let key = DailyChecklist.dateKey(for: date)
