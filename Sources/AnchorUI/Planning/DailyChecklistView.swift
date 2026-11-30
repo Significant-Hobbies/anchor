@@ -614,14 +614,12 @@ private struct ChecklistTextField: View {
     let value: String?
     @Binding var draft: String?
     let onSave: (String) -> Bool
-    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             TextField("Write here", text: Binding(get: { draft ?? value ?? "" }, set: { draft = $0 }), axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...4)
-                .focused($focused)
                 .accessibilityLabel("Text for \(title)")
             if draft != nil {
                 Button("Save", action: commit)
@@ -631,10 +629,6 @@ private struct ChecklistTextField: View {
             }
         }
         .padding(.top, Space.xxs)
-        .onChange(of: focused) { _, active in
-            if !active { commit() }
-        }
-        .onDisappear(perform: commit)
     }
 
     private func commit() {
