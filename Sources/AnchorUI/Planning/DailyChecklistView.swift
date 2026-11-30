@@ -44,6 +44,7 @@ private struct DailyChecklistView: View {
     @State private var yesterday = false
     @State private var isEditing = false
     @State private var canRecover = false
+    @State private var textStorage: DailyChecklistStore.TextStorageStatus = .available
     @State private var title = ""
     @State private var kind: DailyChecklist.Item.Kind = .checkbox
     @Binding var textDrafts: [ChecklistEntryDraftKey: String]
@@ -59,8 +60,9 @@ private struct DailyChecklistView: View {
                 header(day)
                 if let checklist {
                     checklistRows(checklist.items, day: day)
-                    unavailableTextDrafts(at: clock.date, items: checklist.items)
+                    if textStorage != .available { textStorageNotice }
                 }
+                unavailableTextDrafts(at: clock.date, items: checklist?.items ?? [])
                 if let message {
                     Text(message).font(.footnote).foregroundStyle(theme.caution)
                 }
@@ -126,7 +128,9 @@ private struct DailyChecklistView: View {
         Picker("Checklist day", selection: Binding(
             get: { yesterday },
             set: { selected in
-                if selected != yesterday, saveTextDrafts() { yesterday = selected }
+                guard selected != yesterday else { return }
+                saveTextDrafts()
+                yesterday = selected
             }
         )) {
             Text("Today").tag(false)
@@ -375,7 +379,9 @@ private struct DailyChecklistView: View {
 
     private func reload() {
         do {
-            checklist = try store.load()
+            let available = try store.loadAvailable()
+            checklist = available.checklist
+            textStorage = available.textStorage
             message = nil
             canRecover = false
         } catch is DecodingError {
@@ -386,6 +392,20 @@ private struct DailyChecklistView: View {
             checklist = nil
             canRecover = false
             message = "Couldn’t open the checklist."
+        }
+    }
+
+    private var textStorageNotice: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text("Text answers couldn’t be opened. Checkboxes and numbers are available.")
+                .font(.footnote)
+                .foregroundStyle(theme.caution)
+            if textStorage == .unreadable {
+                Button("Reset unreadable text storage") { save { try store.recover() } }
+                    .help("Keeps a local copy of the unreadable file.")
+            } else {
+                Button("Retry", action: reload)
+            }
         }
     }
 

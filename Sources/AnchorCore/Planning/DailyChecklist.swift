@@ -212,10 +212,25 @@ public struct DailyChecklistStore {
         try combined(load(from: url), load(from: textURL))
     }
 
+    public enum TextStorageStatus: Equatable {
+        case available, unreadable, unavailable
+    }
+
+    public func loadAvailable() throws -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
+        let structured = try load(from: url)
+        do {
+            return (try combined(structured, load(from: textURL)), .available)
+        } catch is DecodingError {
+            return (structured, .unreadable)
+        } catch {
+            return (structured, .unavailable)
+        }
+    }
+
     public func add(_ title: String, kind: DailyChecklist.Item.Kind = .checkbox) throws -> DailyChecklist {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return try load() }
-        return try update {
+        return try update(allowUnavailableText: kind != .text) {
             $0.items.append(.init(
                 id: UUID(), title: title, numbers: kind == .number ? [:] : nil, texts: kind == .text ? [:] : nil
             ))
@@ -223,7 +238,7 @@ public struct DailyChecklistStore {
     }
 
     public func remove(_ id: UUID) throws -> DailyChecklist {
-        try update { checklist in
+        try update(structuredItem: id) { checklist in
             guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { return }
             let item = checklist.items.remove(at: index)
             if !item.loggedDates.isEmpty {
@@ -235,7 +250,7 @@ public struct DailyChecklistStore {
     public func rename(_ id: UUID, to title: String) throws -> DailyChecklist {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw EditError.emptyTitle }
-        return try update { checklist in
+        return try update(structuredItem: id) { checklist in
             guard let index = checklist.items.firstIndex(where: { $0.id == id }) else {
                 throw EditError.itemRemoved
             }
@@ -309,7 +324,7 @@ public struct DailyChecklistStore {
 
     private func editItem(_ id: UUID, kind: DailyChecklist.Item.Kind, on day: String, now: () -> Date,
                           timeZone: () -> TimeZone, edit: (inout DailyChecklist.Item) -> Void) throws -> DailyChecklist {
-        try update { checklist in
+        try update(allowUnavailableText: kind != .text) { checklist in
             guard DailyChecklist.availableDates(at: now(), timeZone: timeZone()).contains(day)
             else { throw EditError.dateClosed }
             guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { throw EditError.itemRemoved }
@@ -368,13 +383,21 @@ public struct DailyChecklistStore {
         }
     }
 
-    private func update(recoverUnreadable: Bool = false, _ edit: (inout DailyChecklist) throws -> Void) throws -> DailyChecklist {
+    private func update(
+        recoverUnreadable: Bool = false, allowUnavailableText: Bool = false, structuredItem: UUID? = nil,
+        _ edit: (inout DailyChecklist) throws -> Void
+    ) throws -> DailyChecklist {
         var coordinationError: NSError?
         var result: Result<DailyChecklist, Error>?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { file in
             result = Result {
                 let structured = try loadForUpdate(file, recoverUnreadable: recoverUnreadable)
-                let text = try loadForUpdate(textURL, recoverUnreadable: recoverUnreadable, privateText: true)
+                let text: (contents: DailyChecklist, recovered: Bool)
+                do {
+                    text = try loadForUpdate(textURL, recoverUnreadable: recoverUnreadable, privateText: true)
+                } catch where allowUnavailableText || structured.contents.items.contains(where: { $0.id == structuredItem }) {
+                    text = (DailyChecklist(), false)
+                }
                 var checklist = combined(structured.contents, text.contents)
                 try edit(&checklist)
                 let nextStructured = partition(checklist, text: false)

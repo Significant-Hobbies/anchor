@@ -14,6 +14,7 @@ struct ChecklistInsightsView: View {
     var onOpenDetails: (() -> Void)? = nil
     @State private var checklist: DailyChecklist?
     @State private var loadFailed = false
+    @State private var textStorageUnavailable = false
 
     var body: some View {
         TimelineView(.everyMinute) { clock in
@@ -25,6 +26,11 @@ struct ChecklistInsightsView: View {
                 let history = checklist.history(in: DateInterval(start: periodStart, end: max(periodStart, clock.date)))
                 VStack(alignment: .leading, spacing: Space.lg) {
                     ChecklistActivityChart(history: history, now: clock.date, dayCount: chartDays, onOpenDetails: onOpenDetails)
+                    if textStorageUnavailable {
+                        Text("Checklist history is missing text answers because their storage couldn’t be opened.")
+                            .font(.footnote)
+                            .foregroundStyle(theme.caution)
+                    }
                     if onOpenDetails == nil {
                         summary(checklist, now: clock.date)
                         datedHistory(history)
@@ -198,10 +204,12 @@ struct ChecklistInsightsView: View {
         do {
             let store = DailyChecklistStore(storeURL: url)
             #if os(macOS)
-            checklist = try AnchorDiagnostics.shared.measure(.checklistAnalysisLoad) { try store.load() }
+            let available = try AnchorDiagnostics.shared.measure(.checklistAnalysisLoad) { try store.loadAvailable() }
             #else
-            checklist = try store.load()
+            let available = try store.loadAvailable()
             #endif
+            checklist = available.checklist
+            textStorageUnavailable = available.textStorage != .available
             loadFailed = false
         } catch {
             checklist = nil
