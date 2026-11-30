@@ -36,12 +36,12 @@ public struct DailyChecklist: Codable, Equatable {
             switch kind {
             case .checkbox: isChecked(on: date)
             case .number: number(on: date) != nil
-            case .text: text(on: date) != nil
+            case .text: isChecked(on: date) || text(on: date) != nil
             }
         }
 
         fileprivate var loggedDates: Set<String> {
-            if let texts { return Set(texts.keys) }
+            if let texts { return checkedDates.union(texts.keys) }
             if let numbers { return Set(numbers.keys) }
             return checkedDates
         }
@@ -74,6 +74,16 @@ public struct DailyChecklist: Codable, Equatable {
     public fileprivate(set) var items: [Item] = []
     // Optional for files saved before checklist history was introduced.
     fileprivate var archivedItems: [Item]?
+    // Notes are encoded separately, in the private checklist directory.
+    fileprivate var notes: [UUID: [String: String]]? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case items, archivedItems
+    }
+
+    public func note(on date: String, for item: Item) -> String? {
+        item.text(on: date) ?? notes?[item.id]?[date]
+    }
 
     public struct History: Equatable {
         public struct Day: Equatable, Identifiable {
@@ -87,11 +97,8 @@ public struct DailyChecklist: Codable, Equatable {
             public let title: String
             public let number: Double?
             public let text: String?
-            public var kind: Item.Kind {
-                if text != nil { return .text }
-                if number != nil { return .number }
-                return .checkbox
-            }
+            public let kind: Item.Kind
+            public let isChecked: Bool
         }
 
         public struct ItemTotal: Equatable, Identifiable {
@@ -111,7 +118,7 @@ public struct DailyChecklist: Codable, Equatable {
         public let itemTotals: [ItemTotal]
         public let numbers: [NumberSummary]
         public var completions: Int { itemTotals.reduce(0) { $0 + $1.count } }
-        public var daysWithChecks: Int { days.count(where: { day in day.items.contains { $0.kind == .checkbox } }) }
+        public var daysWithChecks: Int { days.count(where: { day in day.items.contains { $0.isChecked } }) }
     }
 
     public func history(in period: DateInterval, timeZone: TimeZone = .current) -> History {
@@ -122,21 +129,32 @@ public struct DailyChecklist: Codable, Equatable {
         struct Key: Hashable {
             let title: String
             let kind: Item.Kind
-            let textItemID: UUID?
+            let noteItemID: UUID?
         }
         var itemsByDay: [Date: [Key: History.Reading]] = [:]
         for item in items + (archivedItems ?? []) {
-            let itemKey = Key(title: item.title.lowercased(), kind: item.kind, textItemID: item.kind == .text ? item.id : nil)
-            for key in item.loggedDates {
+            let dates = item.loggedDates.union(notes?[item.id]?.keys ?? [:].keys)
+            let title = item.title.lowercased()
+            for key in dates {
                 let parts = key.split(separator: "-").compactMap { Int($0) }
                 guard parts.count == 3,
                       let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
                       date >= start, date <= end,
-                      Self.dateKey(for: date, timeZone: timeZone) == key,
-                      itemsByDay[date]?[itemKey] == nil else { continue }
-                itemsByDay[date, default: [:]][itemKey] = .init(
-                    id: item.id, title: item.title, number: item.number(on: key), text: item.text(on: key)
-                )
+                      Self.dateKey(for: date, timeZone: timeZone) == key else { continue }
+                let note = note(on: key, for: item)
+                let checked = item.isChecked(on: key)
+                let number = item.number(on: key)
+                let primaryKey = Key(title: title, kind: checked ? .checkbox : item.kind, noteItemID: nil)
+                if checked || number != nil, itemsByDay[date]?[primaryKey] == nil {
+                    itemsByDay[date, default: [:]][primaryKey] = .init(
+                        id: item.id, title: item.title, number: number, text: note, kind: item.kind, isChecked: checked
+                    )
+                } else if let note {
+                    let noteKey = Key(title: title, kind: item.kind, noteItemID: item.id)
+                    itemsByDay[date, default: [:]][noteKey] = .init(
+                        id: item.id, title: item.title, number: number, text: note, kind: item.kind, isChecked: checked
+                    )
+                }
             }
         }
 
@@ -149,8 +167,12 @@ public struct DailyChecklist: Codable, Equatable {
                 return $0.id.uuidString < $1.id.uuidString
             })
         }.sorted { $0.date > $1.date }
-        let readings = days.flatMap(\.items)
-        let checks = Dictionary(grouping: readings.filter { $0.kind == .checkbox }, by: { $0.title.lowercased() })
+        let readings = days.flatMap { day in
+            (itemsByDay[day.date] ?? [:]).compactMap { key, reading in
+                key.noteItemID == nil ? reading : nil
+            }
+        }
+        let checks = Dictionary(grouping: readings.filter(\.isChecked), by: { $0.title.lowercased() })
         let itemTotals = checks.values.compactMap { days -> History.ItemTotal? in
             guard let item = days.first else { return nil }
             return .init(title: item.title, count: days.count)
@@ -202,6 +224,7 @@ public struct DailyChecklistStore {
     private let url: URL
     private let textDirectory: URL
     private var textURL: URL { textDirectory.appendingPathComponent("entries.json") }
+    private var notesURL: URL { textDirectory.appendingPathComponent("notes.json") }
 
     public init(storeURL: URL) {
         url = storeURL.appendingPathExtension("daily-checklist.json")
@@ -209,7 +232,11 @@ public struct DailyChecklistStore {
     }
 
     public func load() throws -> DailyChecklist {
-        try combined(load(from: url), load(from: textURL))
+        try combined(
+            load(from: url, default: DailyChecklist()),
+            load(from: textURL, default: DailyChecklist()),
+            load(from: notesURL, default: [:])
+        )
     }
 
     public enum TextStorageStatus: Equatable {
@@ -217,14 +244,21 @@ public struct DailyChecklistStore {
     }
 
     public func loadAvailable() throws -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
-        let structured = try load(from: url)
-        do {
-            return (try combined(structured, load(from: textURL)), .available)
-        } catch is DecodingError {
-            return (structured, .unreadable)
-        } catch {
-            return (structured, .unavailable)
+        let structured = try load(from: url, default: DailyChecklist())
+        var status = TextStorageStatus.available
+        func loadPrivate<Value: Decodable>(from file: URL, default empty: Value) -> Value {
+            do {
+                return try load(from: file, default: empty)
+            } catch is DecodingError {
+                status = .unreadable
+            } catch {
+                if status == .available { status = .unavailable }
+            }
+            return empty
         }
+        let text = loadPrivate(from: textURL, default: DailyChecklist())
+        let notes = loadPrivate(from: notesURL, default: [UUID: [String: String]]())
+        return (combined(structured, text, notes), status)
     }
 
     public func add(_ title: String, kind: DailyChecklist.Item.Kind = .checkbox) throws -> DailyChecklist {
@@ -238,10 +272,10 @@ public struct DailyChecklistStore {
     }
 
     public func remove(_ id: UUID) throws -> DailyChecklist {
-        try update(structuredItem: id) { checklist in
+        try update(structuredItem: id, requiresNotes: true) { checklist in
             guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { return }
             let item = checklist.items.remove(at: index)
-            if !item.loggedDates.isEmpty {
+            if !item.loggedDates.isEmpty || checklist.notes?[id]?.isEmpty == false {
                 checklist.archivedItems = (checklist.archivedItems ?? []) + [item]
             }
         }
@@ -297,11 +331,13 @@ public struct DailyChecklistStore {
 
     public func setChecked(_ checked: Bool, itemID: UUID, on day: String,
                            now: () -> Date = Date.init, timeZone: () -> TimeZone = { .current }) throws -> DailyChecklist {
-        try editItem(itemID, kind: .checkbox, on: day, now: now, timeZone: timeZone) { item in
+        try update(structuredItem: itemID) { checklist in
+            let index = try self.itemIndex(itemID, in: checklist, on: day, now: now, timeZone: timeZone)
+            guard checklist.items[index].kind != .number else { throw EditError.wrongItemKind }
             if checked {
-                item.checkedDates.insert(day)
+                checklist.items[index].checkedDates.insert(day)
             } else {
-                item.checkedDates.remove(day)
+                checklist.items[index].checkedDates.remove(day)
             }
         }
     }
@@ -322,15 +358,40 @@ public struct DailyChecklistStore {
         }
     }
 
+    public func setNote(_ value: String?, itemID: UUID, on day: String,
+                        now: () -> Date = Date.init, timeZone: () -> TimeZone = { .current }) throws -> DailyChecklist {
+        let text = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = text.flatMap { $0.isEmpty ? nil : $0 }
+        return try update(structuredItem: itemID, requiresNotes: true) { checklist in
+            let index = try self.itemIndex(itemID, in: checklist, on: day, now: now, timeZone: timeZone)
+            if checklist.items[index].kind == .text {
+                checklist.items[index].texts?[day] = note
+            } else {
+                var notes = checklist.notes ?? [:]
+                var dates = notes[itemID] ?? [:]
+                dates[day] = note
+                notes[itemID] = dates.isEmpty ? nil : dates
+                checklist.notes = notes
+            }
+        }
+    }
+
     private func editItem(_ id: UUID, kind: DailyChecklist.Item.Kind, on day: String, now: () -> Date,
                           timeZone: () -> TimeZone, edit: (inout DailyChecklist.Item) -> Void) throws -> DailyChecklist {
         try update(allowUnavailableText: kind != .text) { checklist in
-            guard DailyChecklist.availableDates(at: now(), timeZone: timeZone()).contains(day)
-            else { throw EditError.dateClosed }
-            guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { throw EditError.itemRemoved }
+            let index = try self.itemIndex(id, in: checklist, on: day, now: now, timeZone: timeZone)
             guard checklist.items[index].kind == kind else { throw EditError.wrongItemKind }
             edit(&checklist.items[index])
         }
+    }
+
+    private func itemIndex(_ id: UUID, in checklist: DailyChecklist, on day: String,
+                           now: () -> Date, timeZone: () -> TimeZone) throws -> Int {
+        guard DailyChecklist.availableDates(at: now(), timeZone: timeZone()).contains(day)
+        else { throw EditError.dateClosed }
+        guard let index = checklist.items.firstIndex(where: { $0.id == id })
+        else { throw EditError.itemRemoved }
+        return index
     }
 
     public func recover() throws -> DailyChecklist {
@@ -341,16 +402,18 @@ public struct DailyChecklistStore {
         try update(recoverUnreadableText: true) { _ in }
     }
 
-    private func load(from file: URL) throws -> DailyChecklist {
+    private func load<Value: Decodable>(from file: URL, default empty: Value) throws -> Value {
         do {
-            return try JSONDecoder().decode(DailyChecklist.self, from: Data(contentsOf: file))
+            return try JSONDecoder().decode(Value.self, from: Data(contentsOf: file))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return DailyChecklist()
+            return empty
         }
     }
 
-    private func combined(_ structured: DailyChecklist, _ text: DailyChecklist) -> DailyChecklist {
+    private func combined(_ structured: DailyChecklist, _ text: DailyChecklist,
+                          _ notes: [UUID: [String: String]]) -> DailyChecklist {
         var checklist = structured
+        checklist.notes = notes.isEmpty ? nil : notes
         checklist.items.append(contentsOf: text.items)
         if let archive = text.archivedItems {
             checklist.archivedItems = (checklist.archivedItems ?? []) + archive
@@ -375,35 +438,43 @@ public struct DailyChecklistStore {
         try directory.setResourceValues(flags)
     }
 
-    private func loadForUpdate(_ file: URL, recoverUnreadable: Bool, privateText: Bool = false)
-        throws -> (contents: DailyChecklist, recovered: Bool) {
+    private func loadForUpdate<Value: Decodable>(
+        _ file: URL, default empty: Value, recoverUnreadable: Bool, privateText: Bool = false
+    ) throws -> (contents: Value, recovered: Bool) {
         do {
-            return (try load(from: file), false)
+            return (try load(from: file, default: empty), false)
         } catch is DecodingError where recoverUnreadable {
             if privateText { try prepareTextDirectory() }
             let backup = file.appendingPathExtension(UUID().uuidString + ".unreadable")
             try FileManager.default.copyItem(at: file, to: backup)
-            return (DailyChecklist(), true)
+            return (empty, true)
         }
     }
 
     private func update(
         recoverUnreadable: Bool = false, recoverUnreadableText: Bool = false,
-        allowUnavailableText: Bool = false, structuredItem: UUID? = nil,
+        allowUnavailableText: Bool = false, structuredItem: UUID? = nil, requiresNotes: Bool = false,
         _ edit: (inout DailyChecklist) throws -> Void
     ) throws -> DailyChecklist {
         var coordinationError: NSError?
         var result: Result<DailyChecklist, Error>?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { file in
             result = Result {
-                let structured = try loadForUpdate(file, recoverUnreadable: recoverUnreadable)
+                let structured = try loadForUpdate(file, default: DailyChecklist(), recoverUnreadable: recoverUnreadable)
+                let recoverPrivate = recoverUnreadable || recoverUnreadableText
                 let text: (contents: DailyChecklist, recovered: Bool)
                 do {
-                    text = try loadForUpdate(textURL, recoverUnreadable: recoverUnreadable || recoverUnreadableText, privateText: true)
+                    text = try loadForUpdate(textURL, default: DailyChecklist(), recoverUnreadable: recoverPrivate, privateText: true)
                 } catch where allowUnavailableText || structured.contents.items.contains(where: { $0.id == structuredItem }) {
                     text = (DailyChecklist(), false)
                 }
-                var checklist = combined(structured.contents, text.contents)
+                let notes: (contents: [UUID: [String: String]], recovered: Bool)
+                do {
+                    notes = try loadForUpdate(notesURL, default: [:], recoverUnreadable: recoverPrivate, privateText: true)
+                } catch where !requiresNotes && !recoverPrivate {
+                    notes = ([:], false)
+                }
+                var checklist = combined(structured.contents, text.contents, notes.contents)
                 try edit(&checklist)
                 let nextStructured = partition(checklist, text: false)
                 let nextText = partition(checklist, text: true)
@@ -414,7 +485,12 @@ public struct DailyChecklistStore {
                     try prepareTextDirectory()
                     try JSONEncoder().encode(nextText).write(to: textURL, options: .atomic)
                 }
-                return combined(nextStructured, nextText)
+                let nextNotes = checklist.notes ?? [:]
+                if notes.recovered || nextNotes != notes.contents {
+                    try prepareTextDirectory()
+                    try JSONEncoder().encode(nextNotes).write(to: notesURL, options: .atomic)
+                }
+                return combined(nextStructured, nextText, nextNotes)
             }
         }
         if let coordinationError { throw coordinationError }
