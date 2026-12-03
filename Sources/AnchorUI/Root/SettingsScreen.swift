@@ -236,6 +236,7 @@ public struct SettingsScreen: View {
                 title: storeKind == .persistent ? "iCloud sync" : "Anchor data",
                 detail: storageContinuitySummary
             )
+            .task { await iCloudStatus?.refreshAccount() }
 
             PreferenceDivider()
             PreferenceInfoRow(systemImage: "circle.lefthalf.filled", title: "Appearance",

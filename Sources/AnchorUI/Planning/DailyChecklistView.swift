@@ -459,7 +459,9 @@ private struct DailyChecklistView: View {
 
     private var textStorageNotice: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text("Checklist notes couldn’t be opened. Checkboxes and numbers are available.")
+            Text(textStorage == .unreadable
+                 ? "Some older checklist notes couldn’t be read."
+                 : "Some older checklist data couldn’t be opened. Available entries are shown below.")
                 .font(.footnote)
                 .foregroundStyle(theme.caution)
             Button("Retry", action: reload)

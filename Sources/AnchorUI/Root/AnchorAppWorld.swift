@@ -180,8 +180,10 @@ public struct AnchorProductRoot: View {
                 await world.platform.restoreAndSynchronize()
             }
             .task(id: scenePhase) {
+                if scenePhase == .active { await world.iCloudStatus?.refreshAccount() }
+            }
+            .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
-                await world.iCloudStatus?.refreshAccount()
                 while !Task.isCancelled {
                     if world.platform.isPlannerSharingEnabled { await world.platform.synchronize() }
                     try? await Task.sleep(for: .seconds(15))
