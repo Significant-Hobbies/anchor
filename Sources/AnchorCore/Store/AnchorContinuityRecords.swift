@@ -8,13 +8,15 @@ public final class AnchorContinuityRecord {
     public internal(set) var id: UUID = UUID()
     var domain: String = ""
     var key: String = ""
+    var generation: Int64 = 0
     var revision: Int64 = 0
     @Attribute(.allowsCloudEncryption) var payload: Data?
 
-    init(id: UUID, domain: String, key: String, revision: Int64, payload: Data?) {
+    init(id: UUID, domain: String, key: String, generation: Int64 = 0, revision: Int64, payload: Data?) {
         self.id = id
         self.domain = domain
         self.key = key
+        self.generation = generation
         self.revision = revision
         self.payload = payload
     }
@@ -27,13 +29,13 @@ struct AnchorContinuityRecords {
 
     struct Version {
         var id = UUID()
+        var generation: Int64 = 0
         let revision: Int64
         let payload: Data?
 
         func precedes(_ other: Version) -> Bool {
+            if generation != other.generation { return generation < other.generation }
             if revision != other.revision { return revision < other.revision }
-            // An offline edit based on the same version must not revive a
-            // record the owner deleted on another device.
             if (payload == nil) != (other.payload == nil) { return payload != nil }
             return id.uuidString < other.id.uuidString
         }
@@ -64,9 +66,13 @@ struct AnchorContinuityRecords {
         }
 
         mutating func put(_ payload: Data?, for key: String) {
-            guard latest[key]?.payload != payload else { return }
-            let revision = (latest[key]?.revision ?? 0) + 1
-            set(.init(revision: revision, payload: payload), for: key)
+            let previous = latest[key]
+            guard previous?.payload != payload else { return }
+            // Removal supersedes every edit made before the other device
+            // saw that removal. Restoring the slot starts in its new generation.
+            let generation = (previous?.generation ?? 0) + (payload == nil ? 1 : 0)
+            let revision = (previous?.revision ?? 0) + 1
+            set(.init(generation: generation, revision: revision, payload: payload), for: key)
         }
 
         private mutating func set(_ version: Version, for key: String) {
@@ -87,7 +93,7 @@ struct AnchorContinuityRecords {
         var latest: [String: Version] = [:]
         var migrated: [String: Set<Data>] = [:]
         for record in records {
-            let version = Version(id: record.id, revision: record.revision, payload: record.payload)
+            let version = Version(id: record.id, generation: record.generation, revision: record.revision, payload: record.payload)
             if latest[record.key]?.precedes(version) != false {
                 latest[record.key] = version
             }
@@ -101,7 +107,7 @@ struct AnchorContinuityRecords {
             for entry in versions {
                 if entry.payload != nil, transaction.latest[key]?.payload == nil { continue }
                 context.insert(AnchorContinuityRecord(
-                    id: entry.id, domain: name, key: key, revision: entry.revision, payload: entry.payload
+                    id: entry.id, domain: name, key: key, generation: entry.generation, revision: entry.revision, payload: entry.payload
                 ))
             }
         }
@@ -135,7 +141,7 @@ public enum PlannerContinuityPreferences {
 
     public static func value(_ setting: Setting, in records: [AnchorContinuityRecord]) -> Double? {
         let latest = records.lazy.filter { $0.key == setting.rawValue }.map {
-            AnchorContinuityRecords.Version(id: $0.id, revision: $0.revision, payload: $0.payload)
+            AnchorContinuityRecords.Version(id: $0.id, generation: $0.generation, revision: $0.revision, payload: $0.payload)
         }.max { $0.precedes($1) }
         return latest?.payload.flatMap { try? JSONDecoder().decode(Double.self, from: $0) }
     }

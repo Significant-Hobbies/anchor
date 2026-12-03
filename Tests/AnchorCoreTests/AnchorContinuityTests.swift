@@ -156,12 +156,18 @@ struct AnchorContinuityTests {
         updated.notes = "Edit made offline"
         try phone.save(updated, replacing: entry)
         try mac.remove(entry)
+        var stillOffline = updated
+        stillOffline.notes = "Another edit before seeing the deletion"
+        try phone.save(stillOffline, replacing: updated)
         try replicate(from: second, to: first)
         try replicate(from: first, to: second)
         #expect(try mac.load().entries.isEmpty)
         #expect(try phone.load().entries.isEmpty)
         let rows = try ModelContext(first).fetch(FetchDescriptor<AnchorContinuityRecord>())
         #expect(!rows.isEmpty && rows.allSatisfy { $0.payload == nil })
+        try phone.save(entry, replacing: nil)
+        try replicate(from: second, to: first)
+        #expect(try mac.load().entries == [entry])
     }
 
     @Test func keepsBothLegacyActualVersionsWhenTwoDevicesHaveTheSameSlot() throws {
@@ -242,7 +248,7 @@ struct AnchorContinuityTests {
         let target = ModelContext(destination)
         for copy in copies {
             target.insert(AnchorContinuityRecord(
-                id: copy.id, domain: copy.domain, key: copy.key, revision: copy.revision, payload: copy.payload
+                id: copy.id, domain: copy.domain, key: copy.key, generation: copy.generation, revision: copy.revision, payload: copy.payload
             ))
         }
         try target.save()
