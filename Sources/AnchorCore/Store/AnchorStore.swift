@@ -31,6 +31,7 @@ public enum AnchorStore {
         Distraction.self,
         MachineActivityDay.self,
         AnchorPreferences.self,
+        AnchorContinuityRecord.self,
         BehaviorProfile.self,
         ScheduleTemplate.self,
         HabitCompletion.self,

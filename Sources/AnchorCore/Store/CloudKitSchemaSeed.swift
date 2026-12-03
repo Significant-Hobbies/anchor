@@ -64,6 +64,9 @@ public enum CloudKitSchemaSeed {
             Distraction(note: "", session: session)
         }
         distraction.note = ""
+        distraction.continuityContent = try AnchorContinuityRecords.encode(
+            LocalDistractionNotes.Record(current: .init(note: "Synthetic private note", keywords: []))
+        )
         distraction.session = session
         distraction.kind = .other
         distraction.handledAt = timestamp
@@ -72,8 +75,16 @@ public enum CloudKitSchemaSeed {
             MachineActivityDay(day: timestamp)
         }
 
-        _ = try firstOrInsert(AnchorPreferences.self, into: context) {
+        let preferences = try firstOrInsert(AnchorPreferences.self, into: context) {
             AnchorPreferences()
+        }
+        preferences.timetableHourHeight = 56
+        preferences.timetableGridMinutes = 5
+        preferences.plannerReminderLeadMinutes = 1
+
+        _ = try firstOrInsert(AnchorContinuityRecord.self, into: context) {
+            AnchorContinuityRecord(id: UUID(), domain: "schema-seed", key: "fixture",
+                                   revision: 1, payload: Data("Synthetic CloudKit seed".utf8))
         }
 
         let profile = try firstOrInsert(BehaviorProfile.self, into: context) {

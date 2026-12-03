@@ -104,6 +104,22 @@ public final class AnchorAppWorld {
         #endif
     }
 
+    fileprivate func importPlannerData() {
+        guard storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
+              let url = container.configurations.first?.url else { return }
+        let defaults = UserDefaults.standard
+        // Each screen retries its own store and can report a specific read error.
+        _ = try? DailyChecklistStore(storeURL: url, container: container).loadAvailable()
+        _ = try? DayLedgerStore(storeURL: url, container: container).load()
+        _ = try? PlannerCheckInStore(storeURL: url, container: container).load()
+        try? AnchorPreferencesPolicy.importPlannerPreferences(
+            hourHeight: defaults.object(forKey: "anchor.calendar.hour-height") as? Double,
+            gridMinutes: defaults.object(forKey: TimetableStep.preferenceKey) as? Int,
+            reminderLead: defaults.object(forKey: PlannerStartReminder.leadKey) as? Int,
+            into: container
+        )
+    }
+
     #if os(macOS)
     /// The menu-bar process can outlive every planner window.
     private func refreshBackgroundPlannerReminders() {
@@ -117,7 +133,9 @@ public final class AnchorAppWorld {
             disconnectedData: defaults.data(forKey: CalendarSyncCoordinator.disconnectedAccountsKey) ?? Data(),
             removed: Set(removals.map(\.eventKey))
         )
-        let lead = defaults.object(forKey: PlannerStartReminder.leadKey) as? Int ?? PlannerStartReminder.defaultLead
+        let preferences = (try? context.fetch(FetchDescriptor<AnchorPreferences>())) ?? []
+        let lead = AnchorPreferencesPolicy.configured(\.plannerReminderLeadMinutes, in: preferences)
+            ?? defaults.object(forKey: PlannerStartReminder.leadKey) as? Int ?? PlannerStartReminder.defaultLead
         let entries = lead < 0 ? [] : PlannerStartReminder.upcoming(blocks: visible, templates: templates)
         notifier.reconcileStartReminders(PlannerReminderUpdate(entries: entries, leadMinutes: lead), canRequestPermission: false)
     }
@@ -142,7 +160,10 @@ public struct AnchorProductRoot: View {
         )
             .anchorAppearance()
             .environment(\.anchorPlatformSync, world.platform)
-            .task { await world.platform.restoreAndSynchronize() }
+            .task {
+                world.importPlannerData()
+                await world.platform.restoreAndSynchronize()
+            }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
                 while !Task.isCancelled {

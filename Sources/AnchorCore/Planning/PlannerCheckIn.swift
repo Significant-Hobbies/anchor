@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 public enum PlannerOutcome: String, CaseIterable, Codable, Sendable {
     case successful = "Successful"
@@ -14,8 +15,8 @@ public enum PlannerOutcome: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// A local check-in survives calendar removal and can still be resolved after
-/// its original block disappears. Nothing here enters a synced model.
+/// A check-in survives calendar removal and can still be resolved after
+/// its original block disappears.
 public struct PlannerCheckIn: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var title: String
@@ -35,12 +36,27 @@ public struct PlannerCheckIn: Codable, Identifiable, Equatable, Sendable {
 public struct PlannerCheckInStore {
     public enum ValidationError: Error { case missingBlockerReason }
     private let directory: URL
+    private let continuity: AnchorContinuityRecords?
 
-    public init(storeURL: URL) {
+    public init(storeURL: URL, container: ModelContainer? = nil) {
         directory = storeURL.appendingPathExtension("planner-check-ins")
+        continuity = container.map(AnchorContinuityRecords.init(container:))
     }
 
     public func load() throws -> (records: [UUID: PlannerCheckIn], hasUnreadableFiles: Bool) {
+        let legacy = try loadLegacy()
+        guard let continuity else { return legacy }
+        return try continuity.transaction(in: .checkIns) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.records))
+            let records = try transaction.payloads.values.map {
+                try JSONDecoder().decode(PlannerCheckIn.self, from: $0)
+            }
+            return (Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+                    legacy.hasUnreadableFiles)
+        }
+    }
+
+    private func loadLegacy() throws -> (records: [UUID: PlannerCheckIn], hasUnreadableFiles: Bool) {
         let files: [URL]
         do {
             files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -66,6 +82,14 @@ public struct PlannerCheckInStore {
         guard record.outcome != .blocked || !record.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ValidationError.missingBlockerReason
         }
+        if let continuity {
+            let legacy = try legacyPayloads(loadLegacy().records)
+            try continuity.transaction(in: .checkIns) { transaction in
+                transaction.importLegacy(legacy)
+                transaction.put(try AnchorContinuityRecords.encode(record), for: record.id.uuidString)
+            }
+            return
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
         var folder = directory
@@ -75,6 +99,12 @@ public struct PlannerCheckInStore {
         let file = folder.appendingPathComponent(record.id.uuidString + ".json")
         try JSONEncoder().encode(record).write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    private func legacyPayloads(_ records: [UUID: PlannerCheckIn]) throws -> [String: Data] {
+        try Dictionary(uniqueKeysWithValues: records.map {
+            ($0.key.uuidString, try AnchorContinuityRecords.encode($0.value))
+        })
     }
 }
 

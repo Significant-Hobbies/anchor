@@ -3,6 +3,7 @@
 // views in Watch/ rather than a pile of size guards in these.
 #if !os(watchOS)
 import AnchorCore
+import CoreData
 import SwiftData
 import SwiftUI
 
@@ -138,7 +139,8 @@ public struct FocusScreen: View {
                 try? await Task.sleep(for: .seconds(max(0.05, interval)))
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .actualEntriesChanged)) { _ in refreshSchedule() }
+        .onReceive(NotificationCenter.default.publisher(for: .actualEntriesChanged)) { _ in reloadRecordedEntries() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reloadRecordedEntries() }
         .sheet(isPresented: Binding(
             get: { controller.isCapturing },
             set: { controller.isCapturing = $0 }
@@ -236,8 +238,17 @@ public struct FocusScreen: View {
         do {
             _ = try DayPlanService(context: context).materialize(day: now)
             reconcileLinkedSessions()
+            reloadRecordedEntries()
+        } catch {
+            loadError = "Anchor could not refresh today’s schedule."
+        }
+    }
+
+    private func reloadRecordedEntries() {
+        do {
             if let url = context.plannerSidecarURL {
-                recorded = Set(try DayLedgerStore(storeURL: url).load().entries.compactMap(\.sourcePlanID))
+                let store = DayLedgerStore(storeURL: url, container: context.plannerModelContainer)
+                recorded = Set(try store.load().entries.compactMap(\.sourcePlanID))
             }
             loadError = nil
         } catch {
@@ -388,7 +399,11 @@ public struct RootView: View {
     // A versioned key ensures existing owners see this tour once as well.
     @AppStorage("anchor.product-tour.seen.v4") private var unifiedOnboardingSeen = false
     private var calendarVisibility = CalendarBlockVisibility()
-    @AppStorage(PlannerStartReminder.leadKey) private var reminderLead = PlannerStartReminder.defaultLead
+    @AppStorage(PlannerStartReminder.leadKey) private var localReminderLead = PlannerStartReminder.defaultLead
+    @Query private var plannerPreferences: [AnchorPreferences]
+    private var reminderLead: Int {
+        AnchorPreferencesPolicy.configured(\.plannerReminderLeadMinutes, in: plannerPreferences) ?? localReminderLead
+    }
     private let notifier: SystemSessionCompletionNotifier?
     private let controller: FocusController
     private let storeKind: AnchorStore.StoreKind

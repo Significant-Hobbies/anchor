@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 /// An owner's account of a slot. A linked copy shares the source block's ID,
 /// but its editable fields are independent of the calendar and focus timer.
@@ -68,13 +69,30 @@ public struct DayLedgerComparison {
     }
 }
 
-/// One atomic, device-private file per entry. Coordinated compare-and-swap
-/// keeps two windows from silently replacing a more recent edit.
+/// Recorded entries share the private iCloud store. The sidecar remains a
+/// migration source and supports standalone tools without a model container.
 public struct DayLedgerStore {
     private let folder: URL
-    public init(storeURL: URL) { folder = storeURL.appendingPathExtension("actual-entries") }
+    private let continuity: AnchorContinuityRecords?
+
+    public init(storeURL: URL, container: ModelContainer? = nil) {
+        folder = storeURL.appendingPathExtension("actual-entries")
+        continuity = container.map(AnchorContinuityRecords.init(container:))
+    }
 
     public func load() throws -> (entries: [DayLedgerEntry], hasUnreadableFiles: Bool) {
+        let legacy = try loadLegacy()
+        guard let continuity else { return legacy }
+        return try continuity.transaction(in: .actuals) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.entries))
+            let entries = try transaction.payloads.values.map {
+                try JSONDecoder().decode(DayLedgerEntry.self, from: $0)
+            }
+            return (entries, legacy.hasUnreadableFiles)
+        }
+    }
+
+    private func loadLegacy() throws -> (entries: [DayLedgerEntry], hasUnreadableFiles: Bool) {
         let files: [URL]
         do { files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return ([], false) }
@@ -96,6 +114,10 @@ public struct DayLedgerStore {
         guard entry.end > entry.start, !entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
+        if let continuity {
+            try syncChange(in: continuity, id: entry.id, from: previous, to: entry)
+            return
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var location = folder
         var flags = URLResourceValues()
@@ -105,7 +127,29 @@ public struct DayLedgerStore {
     }
 
     public func remove(_ previous: DayLedgerEntry) throws {
-        try change(id: previous.id, from: previous, to: nil)
+        if let continuity {
+            try syncChange(in: continuity, id: previous.id, from: previous, to: nil)
+        } else {
+            try change(id: previous.id, from: previous, to: nil)
+        }
+    }
+
+    private func syncChange(in continuity: AnchorContinuityRecords, id: UUID,
+                            from previous: DayLedgerEntry?, to entry: DayLedgerEntry?) throws {
+        let legacy = try legacyPayloads(loadLegacy().entries)
+        try continuity.transaction(in: .actuals) { transaction in
+            transaction.importLegacy(legacy)
+            let key = id.uuidString
+            let existing = try transaction.payloads[key].map { try JSONDecoder().decode(DayLedgerEntry.self, from: $0) }
+            guard existing != entry else { return }
+            guard existing == previous else { throw CocoaError(.fileWriteFileExists) }
+            transaction.put(try entry.map(AnchorContinuityRecords.encode), for: key)
+        }
+    }
+
+    private func legacyPayloads(_ entries: [DayLedgerEntry]) throws -> [String: Data] {
+        try Dictionary(entries.map { ($0.id.uuidString, try AnchorContinuityRecords.encode($0)) },
+                       uniquingKeysWith: { first, _ in first })
     }
 
     private func change(id: UUID, from previous: DayLedgerEntry?, to entry: DayLedgerEntry?) throws {

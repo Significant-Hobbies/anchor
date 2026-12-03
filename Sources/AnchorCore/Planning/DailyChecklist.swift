@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 public struct DailyChecklist: Codable, Equatable {
     public struct Item: Codable, Identifiable, Equatable {
@@ -228,16 +229,23 @@ public struct DailyChecklist: Codable, Equatable {
 public struct DailyChecklistStore {
     private let url: URL
     private let textDirectory: URL
+    private let continuity: AnchorContinuityRecords?
     private var textURL: URL { textDirectory.appendingPathComponent("entries.json") }
     private var notesURL: URL { textDirectory.appendingPathComponent("notes.json") }
 
-    public init(storeURL: URL) {
+    public init(storeURL: URL, container: ModelContainer? = nil) {
         url = storeURL.appendingPathExtension("daily-checklist.json")
         textDirectory = storeURL.appendingPathExtension("daily-checklist-text")
+        continuity = container.map(AnchorContinuityRecords.init(container:))
     }
 
     public func load() throws -> DailyChecklist {
-        try combined(
+        if continuity != nil {
+            let result = try loadAvailable()
+            guard result.textStorage == .available else { throw CocoaError(.fileReadCorruptFile) }
+            return result.checklist
+        }
+        return try combined(
             load(from: url, default: DailyChecklist()),
             load(from: textURL, default: DailyChecklist()),
             load(from: notesURL, default: [:])
@@ -249,6 +257,16 @@ public struct DailyChecklistStore {
     }
 
     public func loadAvailable() throws -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
+        let legacy = try loadLegacyAvailable()
+        guard let continuity else { return legacy }
+        let checklist = try continuity.transaction(in: .checklist) { transaction in
+            transaction.importLegacy(try Self.syncPayloads(for: legacy.checklist))
+            return try Self.checklist(from: transaction.payloads)
+        }
+        return (checklist, legacy.textStorage)
+    }
+
+    private func loadLegacyAvailable() throws -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
         let structured = try load(from: url, default: DailyChecklist())
         var status = TextStorageStatus.available
         func loadPrivate<Value: Decodable>(from file: URL, default empty: Value) -> Value {
@@ -402,11 +420,13 @@ public struct DailyChecklistStore {
     }
 
     public func recover() throws -> DailyChecklist {
-        try update(recoverUnreadable: true) { _ in }
+        let repaired = try update(recoverUnreadable: true) { _ in }
+        return continuity == nil ? repaired : try loadAvailable().checklist
     }
 
     public func recoverText() throws -> DailyChecklist {
-        try update(recoverUnreadableText: true) { _ in }
+        let repaired = try update(recoverUnreadableText: true) { _ in }
+        return continuity == nil ? repaired : try loadAvailable().checklist
     }
 
     private func load<Value: Decodable>(from file: URL, default empty: Value) throws -> Value {
@@ -464,6 +484,24 @@ public struct DailyChecklistStore {
         requiresNotes: (DailyChecklist.Item) -> Bool = { _ in false },
         _ edit: (inout DailyChecklist) throws -> Void
     ) throws -> DailyChecklist {
+        if let continuity, !recoverUnreadable && !recoverUnreadableText {
+            let legacy = try loadLegacyAvailable()
+            return try continuity.transaction(in: .checklist) { transaction in
+                transaction.importLegacy(try Self.syncPayloads(for: legacy.checklist))
+                let prior = try Self.checklist(from: transaction.payloads)
+                if legacy.textStorage != .available {
+                    let item = prior.items.first { $0.id == structuredItem }
+                    guard item.map(requiresNotes) != true,
+                          allowUnavailableText || item?.kind == .checkbox || item?.kind == .number else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
+                var next = prior
+                try edit(&next)
+                try Self.commitChanges(from: prior, to: next, in: &transaction)
+                return next
+            }
+        }
         var coordinationError: NSError?
         var result: Result<DailyChecklist, Error>?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { file in
@@ -519,5 +557,108 @@ public struct DailyChecklistStore {
         if let coordinationError { throw coordinationError }
         guard let result else { throw CocoaError(.fileWriteUnknown) }
         return try result.get()
+    }
+}
+
+
+private extension DailyChecklistStore {
+    struct SyncedItem: Codable {
+        let title: String
+        let kind: String
+        let rank: Int
+    }
+
+    static func syncPayloads(for checklist: DailyChecklist, ranks: [UUID: Int] = [:]) throws -> [String: Data] {
+        var payloads: [String: Data] = [:]
+        var nextRank = (ranks.values.max() ?? -1) + 1
+        let archivedItems = checklist.archivedItems ?? []
+        let archivedIDs = Set(archivedItems.map(\.id))
+        for item in checklist.items + archivedItems {
+            let key = item.id.uuidString
+            let rank = ranks[item.id] ?? nextRank
+            if ranks[item.id] == nil { nextRank += 1 }
+            payloads[key + "/item"] = try AnchorContinuityRecords.encode(
+                SyncedItem(title: item.title, kind: item.kind.rawValue, rank: rank)
+            )
+            if archivedIDs.contains(item.id) {
+                payloads[key + "/archived"] = Data()
+            }
+            for date in item.checkedDates { payloads[key + "/check/" + date] = Data() }
+            for (date, value) in item.numbers ?? [:] {
+                payloads[key + "/number/" + date] = try AnchorContinuityRecords.encode(value)
+            }
+            for (date, note) in item.texts ?? checklist.notes?[item.id] ?? [:] {
+                payloads[key + "/note/" + date] = try AnchorContinuityRecords.encode(note)
+            }
+        }
+        return payloads
+    }
+
+    static func checklist(from payloads: [String: Data]) throws -> DailyChecklist {
+        let groups = Dictionary(grouping: payloads.keys, by: { $0.split(separator: "/").first })
+        let decoder = JSONDecoder()
+        var entries: [(item: DailyChecklist.Item, rank: Int, archived: Bool)] = []
+        var checklist = DailyChecklist()
+        for (key, fields) in groups {
+            guard let key, let id = UUID(uuidString: String(key)),
+                  let metadata = payloads[String(key) + "/item"] else { continue }
+            let info = try decoder.decode(SyncedItem.self, from: metadata)
+            guard let kind = DailyChecklist.Item.Kind(rawValue: info.kind) else { continue }
+            var item = DailyChecklist.Item(
+                id: id, title: info.title, numbers: kind == .number ? [:] : nil, texts: kind == .text ? [:] : nil
+            )
+            for field in fields {
+                let parts = field.split(separator: "/")
+                guard parts.count == 3, let data = payloads[field] else { continue }
+                let day = String(parts[2])
+                switch parts[1] {
+                case "check":
+                    item.checkedDates.insert(day)
+                case "number":
+                    item.numbers?[day] = try decoder.decode(Double.self, from: data)
+                case "note":
+                    let text = try decoder.decode(String.self, from: data)
+                    if kind == .text {
+                        item.texts?[day] = text
+                    } else {
+                        var notes = checklist.notes ?? [:]
+                        notes[id, default: [:]][day] = text
+                        checklist.notes = notes
+                    }
+                default:
+                    continue
+                }
+            }
+            entries.append((item, info.rank, payloads[String(key) + "/archived"] != nil))
+        }
+        let ordered = entries.sorted {
+            ($0.rank, $0.item.id.uuidString) < ($1.rank, $1.item.id.uuidString)
+        }
+        checklist.items = ordered.filter { !$0.archived }.map(\.item)
+        let archive = ordered.filter {
+            $0.archived && (!$0.item.loggedDates.isEmpty || checklist.notes?[$0.item.id]?.isEmpty == false)
+        }.map(\.item)
+        checklist.archivedItems = archive.isEmpty ? nil : archive
+        return checklist
+    }
+
+    static func commitChanges(from prior: DailyChecklist, to next: DailyChecklist,
+                              in transaction: inout AnchorContinuityRecords.Transaction) throws {
+        let decoder = JSONDecoder()
+        let ranks: [UUID: Int] = try transaction.payloads.reduce(into: [:]) { ranks, entry in
+            guard entry.key.hasSuffix("/item"), let id = UUID(uuidString: String(entry.key.dropLast(5))) else { return }
+            ranks[id] = try decoder.decode(SyncedItem.self, from: entry.value).rank
+        }
+        let before = try syncPayloads(for: prior, ranks: ranks)
+        var after = try syncPayloads(for: next, ranks: ranks)
+        let retained = Set((next.items + (next.archivedItems ?? [])).map(\.id))
+        for removed in prior.items where !retained.contains(removed.id) {
+            let prefix = removed.id.uuidString
+            after[prefix + "/item"] = before[prefix + "/item"]
+            after[prefix + "/archived"] = Data()
+        }
+        for key in Set(before.keys).union(after.keys) where before[key] != after[key] {
+            transaction.put(after[key], for: key)
+        }
     }
 }

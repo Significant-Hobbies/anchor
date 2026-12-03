@@ -11,11 +11,11 @@ under Significant Hobbies (`com.significanthobbies.anchor`).
 
 ## Critical constraints
 
-- **Distraction notes never leave the device.** No cloud model, no analytics SDK,
-  no telemetry. Optional account sync may send session timing, goal, outcome,
-  and interruption count, but never the note. Tagging and summarising go through
-  `TaggingService`, which uses `FoundationModels` locally or falls back to rules.
-  Any change that sends user text off-device is a product violation, not a tradeoff.
+- **Private note content syncs through private iCloud only.** The owner approved
+  both checklist and distraction notes for this path. Use CloudKit encrypted
+  attributes for private continuity records. Keep note content and learned
+  keywords out of Hub transport, telemetry, and cloud models. Tagging and
+  summarising still run through the on-device `TaggingService`.
 - **On-device intelligence is optional, never required.** Apple Intelligence may be
   ineligible, disabled, or still downloading. Every model path must degrade to
   `HeuristicTagger` and the app must stay fully usable. Summaries are omitted

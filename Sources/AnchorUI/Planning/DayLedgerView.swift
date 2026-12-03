@@ -1,5 +1,6 @@
 #if !os(watchOS)
 import AnchorCore
+import CoreData
 import SwiftData
 import SwiftUI
 
@@ -308,7 +309,7 @@ struct CalendarActuals<Content: View>: View {
     }
 
     private var store: DayLedgerStore? {
-        context.plannerSidecarURL.map { DayLedgerStore(storeURL: $0) }
+        context.plannerSidecarURL.map { DayLedgerStore(storeURL: $0, container: context.plannerModelContainer) }
     }
 
     private var actuals: [DayLedgerEntry] {
@@ -353,6 +354,7 @@ struct CalendarActuals<Content: View>: View {
         }
         .onAppear(perform: reload)
         .onReceive(NotificationCenter.default.publisher(for: .actualEntriesChanged)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reload() }
         .sheet(item: $editingTimeLog) { block in
             LogTimeSheet(day: block.actualStartedAt ?? block.plannedStart, block: block, onSave: reload).anchorTheme()
         }

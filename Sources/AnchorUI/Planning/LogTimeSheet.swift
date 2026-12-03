@@ -231,7 +231,7 @@ struct LogTimeSheet: View {
             // journal copy. Keep its independent title and reflection notes.
             if !stillHappening, block != nil, let url = context.plannerSidecarURL {
                 do {
-                    let store = DayLedgerStore(storeURL: url)
+                    let store = DayLedgerStore(storeURL: url, container: context.plannerModelContainer)
                     if let previous = try store.load().entries.first(where: { $0.id == target.id }) {
                         var updated = previous
                         if target.isUnplannedTimeLog {

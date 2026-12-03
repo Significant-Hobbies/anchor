@@ -69,7 +69,7 @@ enum AnchorHubAffiliation {
 /// One flat Codable envelope per entity. `recordType` travels inside the JSON
 /// so the Hub validator and both transports see the identical bytes.
 /// Distraction payloads deliberately omit `note` and `keywords`: that content
-/// lives in the device-local vault and never leaves it.
+/// uses a private iCloud record outside this transport.
 
 struct GoalPayload: Codable, Equatable {
     var recordType = "goal"
@@ -204,8 +204,7 @@ struct DistractionPayload: Codable, Equatable {
     var sessionID: String?
     var tagIDStrings: [String]
 
-    /// `note` and `keywords` are intentionally absent — they never leave the
-    /// device. The Hub validator rejects distraction payloads that carry them.
+    /// `note` and `keywords` are intentionally absent from the Hub transport. The Hub validator rejects distraction payloads that carry them.
     init(_ distraction: Distraction) {
         id = distraction.id.uuidString
         capturedAt = distraction.capturedAt
@@ -1087,7 +1086,7 @@ enum AnchorMirror {
             case let .plannerTombstone(kind, name):
                 changed = try tombstone(kind: kind, name: name, index: &index, context: context, deletedDistractions: &deletedDistractions) || changed
             case let .planner(kind, name, payload):
-                // Preserve device-only fields when a shared edit lands.
+                // Preserve private iCloud fields when a shared edit lands.
                 let id = AnchorMirrorNaming.entityID(of: name, kind: kind)!.uuidString
                 let keywords = index.goals[id]?.keywords
                 let external = index.planBlocks[id].map { ($0.reminderExternalIdentifier, $0.reminderLastSyncedAt, $0.externalEventKey) }

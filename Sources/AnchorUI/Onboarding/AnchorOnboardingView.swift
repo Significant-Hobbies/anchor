@@ -349,7 +349,7 @@ public struct AnchorOnboardingView: View {
                         .focused($focusedField, equals: .goal)
                         .lineLimit(1...3)
                     Divider().overlay(theme.hairline)
-                    Label("distraction notes stay on this device.", systemImage: "lock.shield")
+                    Label("distraction notes sync privately through iCloud.", systemImage: "lock.shield")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(theme.textSecondary)
                 }

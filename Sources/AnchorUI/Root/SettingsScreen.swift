@@ -214,8 +214,8 @@ public struct SettingsScreen: View {
             PreferenceDivider()
             PreferenceInfoRow(
                 systemImage: "hand.raised",
-                title: "Distraction notes stay here",
-                detail: "Grouping uses Apple’s on-device model or built-in rules. The note never enters Hub summaries."
+                title: "Private notes in iCloud",
+                detail: "Checklist and distraction notes sync through your private iCloud. Distraction notes stay out of Hub summaries."
             )
             #if os(macOS)
             PreferenceDivider()

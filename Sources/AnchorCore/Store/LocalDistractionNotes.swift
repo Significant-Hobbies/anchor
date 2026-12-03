@@ -1,8 +1,8 @@
 import Foundation
 import SwiftData
 
-/// Local files adjacent to the local database, explicitly excluded from backup.
-/// No CloudKit configuration, relationship, network transport or account identity.
+/// Recovery copies adjacent to the database. The app mirrors the encrypted
+/// model field, rather than transferring these files.
 struct LocalDistractionNotes {
     struct Content: Codable, Equatable {
         var note: String
@@ -11,6 +11,13 @@ struct LocalDistractionNotes {
     struct Record: Codable, Equatable {
         var current: Content
         var legacyAlternates: [Content] = []
+        var isContinuityCopy: Bool?
+
+        mutating func preserve(_ content: Content) {
+            if current != content && !legacyAlternates.contains(content) {
+                legacyAlternates.append(content)
+            }
+        }
     }
     let directory: URL
 
@@ -47,9 +54,7 @@ struct LocalDistractionNotes {
 
     func preserveLegacy(_ content: Content, id: UUID) throws {
         var record = try read(id) ?? Record(current: content)
-        if record.current != content && !record.legacyAlternates.contains(content) {
-            record.legacyAlternates.append(content)
-        }
+        record.preserve(content)
         try write(record, id: id)
     }
 }
@@ -72,13 +77,19 @@ extension Distraction {
         }
     }
 
+    func syncedNoteRecord() throws -> LocalDistractionNotes.Record? {
+        try continuityContent.map { try JSONDecoder().decode(LocalDistractionNotes.Record.self, from: $0) }
+    }
+
     public var retainedLegacyNotes: [String] {
+        if let record = try? syncedNoteRecord() { return record.legacyAlternates.map(\.note) }
         guard let context = modelContext, let vault = context.localDistractionNotes,
               let record = try? vault.read(id) else { return [] }
         return record.legacyAlternates.map(\.note)
     }
 
-    /// Persist new/edited local content before the shared model can be saved.
+    /// Preserve the pre-sync recovery copy before allowing an encrypted write.
+    /// The old mirrored fields stay empty so older clients never expose the text.
     @MainActor public func persistPrivateContent(in context: ModelContext) throws {
         guard let vault = context.localDistractionNotes else {
             // In-memory preview/test stores never mirror or write to disk.
@@ -88,22 +99,34 @@ extension Distraction {
             }
             return
         }
-        do {
-            _ = try vault.read(id) // Corruption is not an absent note.
-            if let draft = privateDraft {
-                var record = try vault.read(id) ?? .init(current: draft)
-                record.current = draft
-                try vault.write(record, id: id)
-                privateDraft = nil
-            } else if !note.isEmpty || !keywords.isEmpty {
-                try vault.preserveLegacy(.init(note: note, keywords: keywords), id: id)
-            }
+
+        let existing = try syncedNoteRecord()
+        let local = try vault.read(id)
+        let legacy = LocalDistractionNotes.Content(note: note, keywords: keywords)
+        let hasLegacy = !note.isEmpty || !keywords.isEmpty
+        guard let initial = existing?.current ?? local?.current ?? privateDraft ?? (hasLegacy ? legacy : nil) else { return }
+        var record = existing ?? local ?? .init(current: initial)
+        record.isContinuityCopy = nil
+        if let local, local.isContinuityCopy != true, existing != nil {
+            record.preserve(local.current)
+            for alternate in local.legacyAlternates { record.preserve(alternate) }
         }
-        if !note.isEmpty || !keywords.isEmpty {
+        if let draft = privateDraft { record.current = draft }
+        if hasLegacy { record.preserve(legacy) }
+
+        if existing != record {
+            var recovery = record
+            recovery.isContinuityCopy = true
+            try vault.write(recovery, id: id)
+            continuityContent = try AnchorContinuityRecords.encode(record)
+        }
+        privateDraft = nil
+        if hasLegacy {
             note = ""
             keywords = []
         }
     }
+
 }
 
 extension AnchorStore {

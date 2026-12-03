@@ -1,5 +1,6 @@
 #if !os(watchOS)
 import AnchorCore
+import CoreData
 import SwiftData
 import SwiftUI
 
@@ -21,7 +22,7 @@ struct DailyChecklistScreen: View {
         ScrollView {
             Group {
                 if let url = context.plannerSidecarURL {
-                    DailyChecklistView(store: DailyChecklistStore(storeURL: url), textDrafts: $textDrafts)
+                    DailyChecklistView(store: DailyChecklistStore(storeURL: url, container: context.plannerModelContainer), textDrafts: $textDrafts)
                 } else {
                     Text("The checklist is unavailable while Anchor is using a temporary planner.")
                         .foregroundStyle(theme.textSecondary)
@@ -93,6 +94,7 @@ private struct DailyChecklistView: View {
             if phase == .active { reload() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reload() }
         .onChange(of: checklist?.items.isEmpty) { _, isEmpty in
             if isEmpty == true { isEditing = false }
         }

@@ -58,6 +58,17 @@ SwiftData, with CloudKit sync when entitlements allow it. The schema is
 CloudKit-shaped by construction — defaults everywhere, optional relationships, no
 unique constraints — because CloudKit violations fail at runtime, not compile time.
 
+Checklist readings sync by item, date and field, so editing a number on one
+device can merge with adding a note on another. Actual entries and planner
+check-ins sync by their record IDs. Existing device files are imported without
+erasing them. A stored removal prevents an older file from restoring a deleted
+entry. Private notes and recorded planner details use CloudKit encrypted
+attributes. Account credentials, system permissions and consent remain
+device-specific.
+
+This additive schema needs to be materialized with the synthetic CloudKit seed
+and promoted to the production container before releasing a build that uses it.
+
 `Project` is an optional container above a focus session. `SavedTag` is the
 user-owned reusable tag catalog; sessions and distractions store its stable IDs
 as primitive string arrays so tags can be renamed without a CloudKit many-to-many

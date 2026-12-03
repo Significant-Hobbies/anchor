@@ -19,8 +19,12 @@ extension ModelContext {
         return nil
     }
 
+    var plannerModelContainer: ModelContainer? {
+        container.configurations.first?.isStoredInMemoryOnly == false ? container : nil
+    }
+
     var plannerCheckInStore: PlannerCheckInStore? {
-        plannerSidecarURL.map { PlannerCheckInStore(storeURL: $0) }
+        plannerSidecarURL.map { PlannerCheckInStore(storeURL: $0, container: plannerModelContainer) }
     }
 
     func savePlannerCheckIn(_ record: PlannerCheckIn) throws {
