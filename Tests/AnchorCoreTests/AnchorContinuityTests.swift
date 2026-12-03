@@ -1,3 +1,4 @@
+import CoreData
 import Foundation
 import SwiftData
 import Testing
@@ -107,6 +108,24 @@ struct AnchorContinuityTests {
         #expect(try LocalDistractionNotes(storeURL: secondURL).read(id) == nil)
         #expect(received.privateNote == "Synthetic interruption")
         #expect(received.privateKeywords == ["call"])
+    }
+
+    @Test func privatePayloadsUseEncryptedCloudKitAttributes() throws {
+        let model = try #require(NSManagedObjectModel.makeManagedObjectModel(for: AnchorStore.schema))
+        let planner = try #require(model.entitiesByName["AnchorContinuityRecord"]?.attributesByName["payload"])
+        let note = try #require(model.entitiesByName["Distraction"]?.attributesByName["continuityContent"])
+        #expect(planner.allowsCloudEncryption)
+        #expect(note.allowsCloudEncryption)
+    }
+
+    @Test func legacyPreferenceImportFillsMissingFieldsWithoutOverwritingAChoice() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        try AnchorPreferencesPolicy.set(15, for: \.timetableGridMinutes, in: container)
+        try AnchorPreferencesPolicy.importPlannerPreferences(hourHeight: 84, gridMinutes: 5, reminderLead: -1, into: container)
+        let records = try ModelContext(container).fetch(FetchDescriptor<AnchorPreferences>())
+        #expect(AnchorPreferencesPolicy.configured(\.timetableGridMinutes, in: records) == 15)
+        #expect(AnchorPreferencesPolicy.configured(\.timetableHourHeight, in: records) == 84)
+        #expect(AnchorPreferencesPolicy.configured(\.plannerReminderLeadMinutes, in: records) == -1)
     }
 
     /// Mimic arriving CloudKit rows with another local container. This exercises
