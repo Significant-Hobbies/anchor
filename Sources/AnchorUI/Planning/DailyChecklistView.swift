@@ -465,7 +465,13 @@ private struct DailyChecklistView: View {
                 .font(.footnote)
                 .foregroundStyle(theme.caution)
             Button("Retry", action: reload)
-            if textStorage == .unreadable {
+            if textStorage == .unreadableEntries {
+                Button("Recover checklist") {
+                    let recovered = save { try store.recover() }
+                    if recovered { reload() }
+                }
+                .help("Keeps a local copy of the unreadable file.")
+            } else if textStorage == .unreadable {
                 Button("Reset unreadable notes") { save { try store.recoverText() } }
                     .help("Keeps a local copy of the unreadable file.")
             }

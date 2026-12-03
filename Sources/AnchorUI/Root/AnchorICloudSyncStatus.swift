@@ -1,6 +1,7 @@
 #if !os(watchOS)
 import AnchorCore
 import CloudKit
+import Combine
 import CoreData
 import Foundation
 import Observation
@@ -17,6 +18,18 @@ final class AnchorICloudSyncStatus {
     private var lastTransfer: Date?
     private var failedOperations: Set<NSPersistentCloudKitContainer.EventType> = []
     @ObservationIgnored private var accountRequest = UUID()
+
+    @ObservationIgnored private var cloudEvents: AnyCancellable?
+    @ObservationIgnored private var accountEvents: AnyCancellable?
+
+    init() {
+        cloudEvents = NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
+            .receive(on: RunLoop.main).sink { [weak self] in self?.observe($0) }
+        accountEvents = NotificationCenter.default.publisher(for: .CKAccountChanged)
+            .receive(on: RunLoop.main).sink { [weak self] _ in
+                Task { await self?.refreshAccount(resetTransfers: true) }
+            }
+    }
 
     var message: String {
         switch account {
@@ -60,7 +73,7 @@ final class AnchorICloudSyncStatus {
         accountCheckFailed = status == nil
     }
 
-    func observe(_ notification: Notification) {
+    private func observe(_ notification: Notification) {
         guard let event = notification.userInfo?[NSPersistentCloudKitContainer.eventNotificationUserInfoKey]
                 as? NSPersistentCloudKitContainer.Event else { return }
         guard let end = event.endDate else {

@@ -754,7 +754,7 @@ struct PlanScreen: View {
         }
         let seconds = Int(updated.end.timeIntervalSince(updated.start))
         if drag.source == .actual && plan == nil {
-            let copy = PlanBlock(title: original.title, details: original.notes, plannedStart: updated.start, plannedSeconds: seconds)
+            let copy = updated.scheduledCopy(startingAt: updated.start)
             context.insert(copy)
             do { try context.save(); return true }
             catch { context.delete(copy) }
@@ -938,7 +938,7 @@ struct TimetableOptionsSheet: View {
     }
 
     private func savePreference(_ value: Double, for setting: PlannerContinuityPreferences.Setting) {
-        if context.container.configurations.first?.isStoredInMemoryOnly == true {
+        if context.container.configurations.first?.isStoredInMemoryOnly == true, !DemoData.isRequested {
             switch setting {
             case .timetableHourHeight: localHourHeight = value
             case .timetableGridMinutes:

@@ -79,7 +79,7 @@ struct PlannerStartReminderSettings: View {
     }
 
     private func saveLead(_ value: Int) {
-        if context.container.configurations.first?.isStoredInMemoryOnly == true {
+        if context.container.configurations.first?.isStoredInMemoryOnly == true, !DemoData.isRequested {
             localLead = value
             return
         }

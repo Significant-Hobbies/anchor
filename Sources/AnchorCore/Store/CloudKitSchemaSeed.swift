@@ -1,11 +1,9 @@
 import Foundation
 import SwiftData
 
-/// A deliberately narrow migration aid for materializing SwiftData record types
-/// in CloudKit Development before an additive schema deployment.
-///
-/// It is unavailable in release builds, uses a dedicated app-group store rather
-/// than the owner's real database, and inserts only synthetic values.
+/// Synthetic fixtures for inspecting the CloudKit-compatible model locally.
+/// The developer schema is staged separately using Apple’s schema tools.
+/// This fixture store never mirrors to iCloud.
 public enum CloudKitSchemaSeed {
     public static var isRequested: Bool {
         #if DEBUG
@@ -25,10 +23,8 @@ public enum CloudKitSchemaSeed {
         return group.appending(path: "Anchor-CloudKitSchemaSeed.store")
     }
 
-    /// Inserts or enriches one synthetic record for every model. Optional
-    /// properties must be non-nil here because CloudKit's just-in-time schema
-    /// generation only materializes fields present in an exported record.
-    /// No user-authored content is copied into Development.
+    /// Inserts one synthetic record for every model in the isolated fixture store.
+    /// The marker is versioned so a fixture can cover newly added attributes.
     @MainActor
     public static func seedIfNeeded(into context: ModelContext) throws {
         guard let url = storeURL(),
@@ -41,7 +37,7 @@ public enum CloudKitSchemaSeed {
     @MainActor
     static func insertFixturesIfNeeded(into context: ModelContext) throws {
         let marker = FetchDescriptor<AnchorContinuityRecord>(
-            predicate: #Predicate { $0.domain == "schema-seed" && $0.key == "fixture" }
+            predicate: #Predicate { $0.domain == "schema-seed" && $0.key == "fixture-v2" }
         )
         guard try context.fetchCount(marker) == 0 else { return }
         let timestamp = Date()
@@ -91,8 +87,8 @@ public enum CloudKitSchemaSeed {
         _ = insert(into: context) { AnchorPreferences() }
 
         _ = insert(into: context) {
-            AnchorContinuityRecord(id: UUID(), domain: "schema-seed", key: "fixture",
-                                   revision: 1, payload: Data("Synthetic CloudKit seed".utf8))
+            AnchorContinuityRecord(id: UUID(), domain: "schema-seed", key: "fixture-v2",
+                                   generation: 1, revision: 1, payload: Data("Synthetic CloudKit seed".utf8))
         }
 
         let profile = insert(into: context) {

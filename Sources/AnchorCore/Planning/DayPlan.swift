@@ -350,19 +350,43 @@ public final class PlanBlock {
     public var isUnplannedTimeLog: Bool = false
     @Attribute(.allowsCloudEncryption) var loggedTimeNotes: Data?
 
+    private struct RecordedNoteContent: Codable, Equatable {
+        var current: String
+        var alternates: [String] = []
+    }
+
+    private var recordedNoteContent: RecordedNoteContent? {
+        guard let loggedTimeNotes else { return nil }
+        return (try? JSONDecoder().decode(RecordedNoteContent.self, from: loggedTimeNotes))
+            ?? RecordedNoteContent(current: String(decoding: loggedTimeNotes, as: UTF8.self))
+    }
+
     public var recordedNotes: String {
-        get {
-            guard isUnplannedTimeLog, let loggedTimeNotes else { return details }
-            return String(decoding: loggedTimeNotes, as: UTF8.self)
-        }
+        get { isUnplannedTimeLog ? recordedNoteContent?.current ?? details : details }
         set {
-            if isUnplannedTimeLog {
-                loggedTimeNotes = Data(newValue.utf8)
-                details = ""
-            } else {
+            guard isUnplannedTimeLog else {
                 details = newValue
+                return
+            }
+            var content = recordedNoteContent ?? RecordedNoteContent(current: newValue)
+            content.current = newValue
+            if !details.isEmpty, details != newValue, !content.alternates.contains(details) {
+                content.alternates.append(details)
+            }
+            if let encoded = try? AnchorContinuityRecords.encode(content) {
+                loggedTimeNotes = encoded
+                details = ""
             }
         }
+    }
+
+    public var retainedRecordedNotes: [String] {
+        recordedNoteContent?.alternates ?? []
+    }
+
+    func migrateRecordedNotes() {
+        guard isUnplannedTimeLog, !details.isEmpty else { return }
+        recordedNotes = recordedNoteContent?.current ?? details
     }
     public var actualStartedAt: Date?
     public var actualEndedAt: Date?

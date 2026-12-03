@@ -196,6 +196,11 @@ struct AnchorContinuityTests {
         #expect(macView.legacyAlternates == phoneView.legacyAlternates)
         #expect(macView.entries.count == 1 && macView.legacyAlternates.count == 1)
         #expect(Set((macView.entries + macView.legacyAlternates).map(\.notes)) == ["", "Logged on the phone"])
+        let current = try #require(macView.entries.first)
+        var edited = current
+        edited.notes = "Edited after migration"
+        try mac.save(edited, replacing: current)
+        #expect(try mac.load().legacyAlternates.count == 2)
     }
 
     @Test func privateLogNotesMigrateAndStayOutOfHubPayloads() throws {
@@ -212,9 +217,22 @@ struct AnchorContinuityTests {
         try AnchorStore.migratePrivateNotes(in: context)
         #expect(log.details.isEmpty && log.recordedNotes == "Private actual note")
         #expect(PlanBlockPayload(log).details.isEmpty)
+        let actual = DayLedgerEntry(title: log.title, start: log.plannedStart, end: log.plannedEnd, notes: log.recordedNotes)
+        #expect(PlanBlockPayload(actual.scheduledCopy(startingAt: actual.start)).details.isEmpty)
+        log.details = "Late edit from an older app"
+        try context.save()
+        try AnchorStore.migratePrivateNotes(in: context)
+        #expect(log.recordedNotes == "Private actual note")
+        #expect(log.retainedRecordedNotes == ["Late edit from an older app"])
+        #expect(log.details.isEmpty)
         log.recordedNotes = ""
         try context.save()
         #expect(log.recordedNotes.isEmpty)
+        log.details = "Another old app edit after clearing"
+        try context.save()
+        try AnchorStore.migratePrivateNotes(in: context)
+        #expect(log.recordedNotes.isEmpty)
+        #expect(log.retainedRecordedNotes == ["Late edit from an older app", "Another old app edit after clearing"])
         let plan = PlanBlock(title: "Planned", details: "Shared plan context", plannedStart: Date(), plannedSeconds: 900)
         #expect(PlanBlockPayload(plan).details == "Shared plan context")
     }

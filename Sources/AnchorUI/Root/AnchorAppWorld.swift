@@ -1,7 +1,5 @@
 #if !os(watchOS)
 import AnchorCore
-import CloudKit
-import CoreData
 import Foundation
 import Observation
 import SwiftData
@@ -49,7 +47,7 @@ public final class AnchorAppWorld {
         navigation = AnchorNavigationModel(
             selectedTab: DemoData.initialTab.flatMap(AnchorTab.demoValue) ?? .today
         )
-        if CloudKitSchemaSeed.isRequested, result.kind == .persistent,
+        if CloudKitSchemaSeed.isRequested, result.kind == .localOnly,
            let seedURL = CloudKitSchemaSeed.storeURL(),
            seedURL == result.container.configurations.first?.url {
             do {
@@ -167,14 +165,6 @@ public struct AnchorProductRoot: View {
             .anchorAppearance()
             .environment(\.anchorPlatformSync, world.platform)
             .environment(world.iCloudStatus)
-            .onReceive(NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
-                .receive(on: RunLoop.main)) { notification in
-                world.iCloudStatus?.observe(notification)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)
-                .receive(on: RunLoop.main)) { _ in
-                Task { await world.iCloudStatus?.refreshAccount(resetTransfers: true) }
-            }
             .task {
                 world.importPlannerData()
                 await world.platform.restoreAndSynchronize()

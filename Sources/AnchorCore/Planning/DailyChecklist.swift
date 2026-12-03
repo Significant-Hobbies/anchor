@@ -253,7 +253,7 @@ public struct DailyChecklistStore {
     }
 
     public enum TextStorageStatus: Equatable {
-        case available, unreadable, unavailable
+        case available, unreadable, unreadableEntries, unavailable
     }
 
     public func loadAvailable() throws -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
@@ -282,7 +282,7 @@ public struct DailyChecklistStore {
             do {
                 return try load(from: file, default: empty)
             } catch is DecodingError {
-                status = .unreadable
+                if status != .unreadableEntries { status = .unreadable }
             } catch {
                 if status == .available { status = .unavailable }
             }
@@ -290,7 +290,10 @@ public struct DailyChecklistStore {
         }
         let structured: DailyChecklist
         do { structured = try structuredItems() }
-        catch {
+        catch is DecodingError {
+            status = .unreadableEntries
+            structured = DailyChecklist()
+        } catch {
             status = .unavailable
             structured = DailyChecklist()
         }

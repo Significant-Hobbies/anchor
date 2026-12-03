@@ -50,7 +50,7 @@ struct AnchorContinuityRecords {
 
         var legacyAlternates: [Data] {
             migrated.flatMap { key, versions -> [Data] in
-                guard let winner = latest[key], winner.revision == 0 else { return [] }
+                guard let winner = latest[key], winner.generation == 0, versions.count > 1 else { return [] }
                 return versions.filter { $0 != winner.payload }
             }
         }
@@ -58,7 +58,7 @@ struct AnchorContinuityRecords {
         mutating func importLegacy(_ payloads: [String: Data], retainConflicts: Bool = false) {
             for (key, payload) in payloads {
                 guard latest[key] == nil ||
-                    (retainConflicts && latest[key]?.revision == 0 && migrated[key]?.contains(payload) != true)
+                    (retainConflicts && latest[key]?.generation == 0 && migrated[key]?.contains(payload) != true)
                 else { continue }
                 migrated[key, default: []].insert(payload)
                 set(.init(revision: 0, payload: payload), for: key)

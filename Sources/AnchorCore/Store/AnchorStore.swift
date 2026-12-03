@@ -129,7 +129,7 @@ public enum AnchorStore {
                 fatalError("Anchor schema seeding requires the signed app-group entitlement.")
             }
             do {
-                return (try makeContainer(kind: .persistent, url: url), .persistent)
+                return (try makeContainer(kind: .localOnly, url: url), .localOnly)
             } catch {
                 fatalError("Anchor could not open its CloudKit schema-seed store: \(error)")
             }

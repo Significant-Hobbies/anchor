@@ -48,6 +48,7 @@ extension PlannerCheckIn {
 struct PlannerCheckInSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.anchorTheme) private var theme
+    @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
     let entry: PlannerCheckIn
     let alternates: [PlannerCheckIn]
     @State private var previous: PlannerCheckIn?
@@ -109,7 +110,7 @@ struct PlannerCheckInSheet: View {
                         }
                         .font(.footnote)
                     }
-                    Text("Check-ins are synced through your private iCloud.").font(.footnote).foregroundStyle(theme.textSecondary)
+                    Text(iCloudStatus == nil ? "Check-ins are saved on this device." : "Check-ins sync through your private iCloud.").font(.footnote).foregroundStyle(theme.textSecondary)
                     if let saveError {
                         Text(saveError).foregroundStyle(theme.negative)
                     }

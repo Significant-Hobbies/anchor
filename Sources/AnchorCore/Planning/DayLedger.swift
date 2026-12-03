@@ -20,6 +20,12 @@ public struct DayLedgerEntry: Identifiable, Codable, Equatable, Sendable {
         self.notes = notes
     }
 
+    /// A planned copy carries the activity and duration. Reflection stays with
+    /// the actual because scheduled details can be shared with Hub.
+    public func scheduledCopy(startingAt date: Date) -> PlanBlock {
+        PlanBlock(title: title, plannedStart: date, plannedSeconds: Int(end.timeIntervalSince(start)))
+    }
+
     public func matches(_ other: Self) -> Bool {
         title == other.title && start == other.start && end == other.end && notes == other.notes
     }

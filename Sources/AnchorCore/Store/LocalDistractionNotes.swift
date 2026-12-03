@@ -13,6 +13,7 @@ struct LocalDistractionNotes {
         var legacyAlternates: [Content] = []
         var editionID: UUID?
         var priorEditionIDs: Set<UUID>?
+        var isContinuityCopy: Bool?
 
         func includes(_ other: Record) -> Bool {
             guard let otherID = other.editionID else { return self == other }
@@ -26,6 +27,7 @@ struct LocalDistractionNotes {
                 lineage.formUnion(parent.priorEditionIDs ?? [])
             }
             editionID = UUID()
+            isContinuityCopy = nil
             priorEditionIDs = lineage
         }
 
@@ -33,6 +35,7 @@ struct LocalDistractionNotes {
             guard var synced else { return local }
             guard let local, !synced.includes(local) else { return synced }
             if local.includes(synced) { return local }
+            if local.editionID == nil, local.isContinuityCopy == true { return synced }
             synced.preserve(local.current)
             for alternate in local.legacyAlternates { synced.preserve(alternate) }
             return synced
@@ -169,8 +172,7 @@ extension AnchorStore {
             predicate: #Predicate { $0.isUnplannedTimeLog && $0.details != "" }
         )
         for block in try context.fetch(logs) {
-            if block.loggedTimeNotes == nil { block.loggedTimeNotes = Data(block.details.utf8) }
-            block.details = ""
+            block.migrateRecordedNotes()
         }
         // An empty save still commits a transaction, which CloudKit mirroring
         // reports back as a remote change — that would re-enter the migration

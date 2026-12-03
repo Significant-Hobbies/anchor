@@ -91,6 +91,15 @@ struct LogTimeSheet: View {
                                     .foregroundStyle(theme.textSecondary)
                                     .lineLimit(2...4)
 
+                                if let block, !block.retainedRecordedNotes.isEmpty {
+                                    DisclosureGroup("Other saved notes") {
+                                        ForEach(block.retainedRecordedNotes, id: \.self) { note in
+                                            Text(note).textSelection(.enabled)
+                                        }
+                                    }
+                                    .font(.footnote)
+                                }
+
                                 ProjectPicker(selectedID: $selectedProjectID)
 
                                 FlowRow(spacing: Space.xs) {
