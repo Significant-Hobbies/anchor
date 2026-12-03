@@ -81,6 +81,15 @@ struct AnchorContinuityTests {
             #expect(updated.number(on: day) == 1.5 && updated.number(on: yesterday) == 0)
             #expect(result.note(on: day, for: updated) == "Travel day")
         }
+
+        _ = try mac.setNumber(2, itemID: item.id, on: day, now: { now })
+        _ = try phone.setNumber(3, itemID: item.id, on: day, now: { now })
+        try replicate(from: second, to: first)
+        try replicate(from: first, to: second)
+        let macValue = try mac.load().items.first?.number(on: day)
+        let phoneValue = try phone.load().items.first?.number(on: day)
+        #expect(macValue == phoneValue)
+        #expect(macValue == 2 || macValue == 3)
     }
 
     @Test func migratedDistractionCanBeReadFromAnEncryptedModelFieldWithoutLegacyFiles() throws {
