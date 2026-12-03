@@ -119,22 +119,120 @@ struct AnchorContinuityTests {
         #expect(received.privateKeywords == ["call"])
     }
 
+    @Test func checkInRejectsAStaleDraft() throws {
+        let folder = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let container = try AnchorStore.makeContainer(kind: .localOnly, url: url)
+        let store = PlannerCheckInStore(storeURL: url, container: container)
+        let initial = PlannerCheckIn(id: UUID(), title: "Review", plannedStart: Date(), outcome: .successful, reason: "")
+        try store.save(initial, replacing: nil)
+        var remote = initial
+        remote.outcome = .blocked
+        remote.reason = "Waiting for review"
+        try store.save(remote, replacing: initial)
+        var stale = initial
+        stale.outcome = .unsuccessful
+        #expect(throws: PlannerCheckInStore.ValidationError.changedElsewhere) {
+            try store.save(stale, replacing: initial)
+        }
+        #expect(try store.load().records[initial.id] == remote)
+    }
+
+    @Test func deletedActualDoesNotReturnAfterAnOfflineEdit() throws {
+        let folder = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let firstURL = folder.appendingPathComponent("mac.store")
+        let secondURL = folder.appendingPathComponent("phone.store")
+        let first = try AnchorStore.makeContainer(kind: .localOnly, url: firstURL)
+        let second = try AnchorStore.makeContainer(kind: .localOnly, url: secondURL)
+        let mac = DayLedgerStore(storeURL: firstURL, container: first)
+        let phone = DayLedgerStore(storeURL: secondURL, container: second)
+        let start = Date()
+        let entry = DayLedgerEntry(title: "Walk", start: start, end: start.addingTimeInterval(900))
+        try mac.save(entry, replacing: nil)
+        try replicate(from: first, to: second)
+        var updated = entry
+        updated.notes = "Edit made offline"
+        try phone.save(updated, replacing: entry)
+        try mac.remove(entry)
+        try replicate(from: second, to: first)
+        try replicate(from: first, to: second)
+        #expect(try mac.load().entries.isEmpty)
+        #expect(try phone.load().entries.isEmpty)
+        let rows = try ModelContext(first).fetch(FetchDescriptor<AnchorContinuityRecord>())
+        #expect(!rows.isEmpty && rows.allSatisfy { $0.payload == nil })
+    }
+
+    @Test func keepsBothLegacyActualVersionsWhenTwoDevicesHaveTheSameSlot() throws {
+        let folder = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let firstURL = folder.appendingPathComponent("mac.store")
+        let secondURL = folder.appendingPathComponent("phone.store")
+        let first = try AnchorStore.makeContainer(kind: .localOnly, url: firstURL)
+        let second = try AnchorStore.makeContainer(kind: .localOnly, url: secondURL)
+        let start = Date()
+        let macEntry = DayLedgerEntry(title: "Walk", start: start, end: start.addingTimeInterval(900))
+        var phoneEntry = macEntry
+        phoneEntry.notes = "Logged on the phone"
+        try DayLedgerStore(storeURL: firstURL).save(macEntry, replacing: nil)
+        try DayLedgerStore(storeURL: secondURL).save(phoneEntry, replacing: nil)
+
+        let mac = DayLedgerStore(storeURL: firstURL, container: first)
+        let phone = DayLedgerStore(storeURL: secondURL, container: second)
+        _ = try mac.load()
+        try replicate(from: first, to: second)
+        _ = try phone.load()
+        try replicate(from: second, to: first)
+        let macView = try mac.load()
+        let phoneView = try phone.load()
+        #expect(macView.entries == phoneView.entries)
+        #expect(macView.legacyAlternates == phoneView.legacyAlternates)
+        #expect(macView.entries.count == 1 && macView.legacyAlternates.count == 1)
+        #expect(Set((macView.entries + macView.legacyAlternates).map(\.notes)) == ["", "Logged on the phone"])
+    }
+
+    @Test func privateLogNotesMigrateAndStayOutOfHubPayloads() throws {
+        let folder = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("anchor.store")
+        let context = ModelContext(try AnchorStore.makeContainer(kind: .localOnly, url: url))
+        let log = PlanBlock(title: "Recorded", details: "Private actual note", plannedStart: Date(), plannedSeconds: 900)
+        log.isUnplannedTimeLog = true
+        context.insert(log)
+        try context.save()
+
+        #expect(PlanBlockPayload(log).details.isEmpty)
+        try AnchorStore.migratePrivateNotes(in: context)
+        #expect(log.details.isEmpty && log.recordedNotes == "Private actual note")
+        #expect(PlanBlockPayload(log).details.isEmpty)
+        log.recordedNotes = ""
+        try context.save()
+        #expect(log.recordedNotes.isEmpty)
+        let plan = PlanBlock(title: "Planned", details: "Shared plan context", plannedStart: Date(), plannedSeconds: 900)
+        #expect(PlanBlockPayload(plan).details == "Shared plan context")
+    }
+
     @Test func privatePayloadsUseEncryptedCloudKitAttributes() throws {
         let model = try #require(NSManagedObjectModel.makeManagedObjectModel(for: AnchorStore.schema))
         let planner = try #require(model.entitiesByName["AnchorContinuityRecord"]?.attributesByName["payload"])
         let note = try #require(model.entitiesByName["Distraction"]?.attributesByName["continuityContent"])
         #expect(planner.allowsCloudEncryption)
+        let log = try #require(model.entitiesByName["PlanBlock"]?.attributesByName["loggedTimeNotes"])
         #expect(note.allowsCloudEncryption)
+        #expect(log.allowsCloudEncryption)
     }
 
     @Test func legacyPreferenceImportFillsMissingFieldsWithoutOverwritingAChoice() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
-        try AnchorPreferencesPolicy.set(15, for: \.timetableGridMinutes, in: container)
-        try AnchorPreferencesPolicy.importPlannerPreferences(hourHeight: 84, gridMinutes: 5, reminderLead: -1, into: container)
-        let records = try ModelContext(container).fetch(FetchDescriptor<AnchorPreferences>())
-        #expect(AnchorPreferencesPolicy.configured(\.timetableGridMinutes, in: records) == 15)
-        #expect(AnchorPreferencesPolicy.configured(\.timetableHourHeight, in: records) == 84)
-        #expect(AnchorPreferencesPolicy.configured(\.plannerReminderLeadMinutes, in: records) == -1)
+        try PlannerContinuityPreferences.set(15, for: .timetableGridMinutes, in: container)
+        try PlannerContinuityPreferences.importLegacy(
+            [.timetableHourHeight: 84, .timetableGridMinutes: 5, .plannerReminderLeadMinutes: -1], into: container
+        )
+        let records = try ModelContext(container).fetch(PlannerContinuityPreferences.descriptor)
+        #expect(PlannerContinuityPreferences.value(.timetableGridMinutes, in: records) == 15)
+        #expect(PlannerContinuityPreferences.value(.timetableHourHeight, in: records) == 84)
+        #expect(PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: records) == -1)
     }
 
     /// Mimic arriving CloudKit rows with another local container. This exercises

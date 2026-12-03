@@ -7,11 +7,11 @@ import UserNotifications
 struct PlannerStartReminderSettings: View {
     @AppStorage(PlannerStartReminder.leadKey) private var localLead = PlannerStartReminder.defaultLead
     @Environment(\.modelContext) private var context
-    @Query private var preferences: [AnchorPreferences]
+    @Query(PlannerContinuityPreferences.descriptor) private var preferences: [AnchorContinuityRecord]
     @State private var saveError = false
 
     private var lead: Int {
-        AnchorPreferencesPolicy.configured(\.plannerReminderLeadMinutes, in: preferences) ?? localLead
+        PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: preferences).flatMap { Int(exactly: $0) } ?? localLead
     }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -79,8 +79,12 @@ struct PlannerStartReminderSettings: View {
     }
 
     private func saveLead(_ value: Int) {
+        if context.container.configurations.first?.isStoredInMemoryOnly == true {
+            localLead = value
+            return
+        }
         do {
-            try AnchorPreferencesPolicy.set(value, for: \.plannerReminderLeadMinutes, in: context.container)
+            try PlannerContinuityPreferences.set(Double(value), for: .plannerReminderLeadMinutes, in: context.container)
             saveError = false
         } catch {
             saveError = true

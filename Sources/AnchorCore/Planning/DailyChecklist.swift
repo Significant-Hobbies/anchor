@@ -257,8 +257,8 @@ public struct DailyChecklistStore {
     }
 
     public func loadAvailable() throws -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
-        let legacy = try loadLegacyAvailable()
-        guard let continuity else { return legacy }
+        guard let continuity else { return try loadLegacyAvailable() }
+        let legacy = availableLegacyForSync()
         let checklist = try continuity.transaction(in: .checklist) { transaction in
             transaction.importLegacy(try Self.syncPayloads(for: legacy.checklist))
             return try Self.checklist(from: transaction.payloads)
@@ -266,8 +266,17 @@ public struct DailyChecklistStore {
         return (checklist, legacy.textStorage)
     }
 
+    private func availableLegacyForSync() -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
+        loadLegacyText(for: { try load(from: url, default: DailyChecklist()) })
+    }
+
     private func loadLegacyAvailable() throws -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
         let structured = try load(from: url, default: DailyChecklist())
+        return loadLegacyText(for: { structured })
+    }
+
+    private func loadLegacyText(for structuredItems: () throws -> DailyChecklist)
+        -> (checklist: DailyChecklist, textStorage: TextStorageStatus) {
         var status = TextStorageStatus.available
         func loadPrivate<Value: Decodable>(from file: URL, default empty: Value) -> Value {
             do {
@@ -278,6 +287,12 @@ public struct DailyChecklistStore {
                 if status == .available { status = .unavailable }
             }
             return empty
+        }
+        let structured: DailyChecklist
+        do { structured = try structuredItems() }
+        catch {
+            status = .unavailable
+            structured = DailyChecklist()
         }
         let text = loadPrivate(from: textURL, default: DailyChecklist())
         let notes = loadPrivate(from: notesURL, default: [UUID: [String: String]]())
@@ -485,7 +500,7 @@ public struct DailyChecklistStore {
         _ edit: (inout DailyChecklist) throws -> Void
     ) throws -> DailyChecklist {
         if let continuity, !recoverUnreadable && !recoverUnreadableText {
-            let legacy = try loadLegacyAvailable()
+            let legacy = availableLegacyForSync()
             return try continuity.transaction(in: .checklist) { transaction in
                 transaction.importLegacy(try Self.syncPayloads(for: legacy.checklist))
                 let prior = try Self.checklist(from: transaction.payloads)

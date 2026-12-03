@@ -26,6 +26,7 @@ public struct FocusScreen: View {
     @State private var checkInBlock: PlanBlock?
     @State private var checkInReadFailed = false
     @State private var previousCheckIn: PlannerCheckIn?
+    @State private var previousCheckInAlternates: [PlannerCheckIn] = []
     private let controller: FocusController
     @State private var now = Date()
     @FocusState private var editingActivity: Bool
@@ -113,7 +114,9 @@ public struct FocusScreen: View {
                             Button("Check in on " + last.title, systemImage: "checkmark.circle") {
                                 do {
                                     guard let store = context.plannerCheckInStore else { throw CocoaError(.fileReadUnknown) }
-                                    previousCheckIn = try store.load().records[last.id]
+                                    let result = try store.load()
+                                    previousCheckIn = result.records[last.id]
+                                    previousCheckInAlternates = result.legacyAlternates.filter { $0.id == last.id }
                                     checkInBlock = last
                                 } catch { checkInReadFailed = true }
                             }
@@ -158,7 +161,7 @@ public struct FocusScreen: View {
         }
         .sheet(item: $checkInBlock) { block in
             PlannerCheckInSheet(entry: PlannerCheckIn(block: block), previous: previousCheckIn,
-                                onSave: context.savePlannerCheckIn).anchorTheme()
+                                alternates: previousCheckInAlternates, onSave: context.savePlannerCheckIn).anchorTheme()
         }
         .onChange(of: controller.session?.id) { refreshSchedule() }
     }
@@ -325,7 +328,7 @@ enum PlanBlockFocusStarter {
             intent: resolvedIntent,
             minutes: minutes ?? max(1, Int(ceil(Double(block.plannedSeconds) / 60))),
             project: project,
-            notes: block.details,
+            notes: block.recordedNotes,
             planBlock: block
         ) != nil else { throw StartFailure.persistence }
     }
@@ -400,9 +403,9 @@ public struct RootView: View {
     @AppStorage("anchor.product-tour.seen.v4") private var unifiedOnboardingSeen = false
     private var calendarVisibility = CalendarBlockVisibility()
     @AppStorage(PlannerStartReminder.leadKey) private var localReminderLead = PlannerStartReminder.defaultLead
-    @Query private var plannerPreferences: [AnchorPreferences]
+    @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
     private var reminderLead: Int {
-        AnchorPreferencesPolicy.configured(\.plannerReminderLeadMinutes, in: plannerPreferences) ?? localReminderLead
+        PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: plannerPreferences).flatMap { Int(exactly: $0) } ?? localReminderLead
     }
     private let notifier: SystemSessionCompletionNotifier?
     private let controller: FocusController

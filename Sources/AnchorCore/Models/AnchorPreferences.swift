@@ -30,9 +30,6 @@ public final class AnchorPreferences {
     public var timetableShowsLivedTrace: Bool = true
     public var timetableDimsFinished: Bool = true
     public var updatedAt: Date = Date()
-    public var timetableHourHeight: Double?
-    public var timetableGridMinutes: Int?
-    public var plannerReminderLeadMinutes: Int?
 
     public init(
         id: UUID = UUID(),
@@ -68,45 +65,6 @@ public enum AnchorPreferencesPolicy {
                 lhs.updatedAt < rhs.updatedAt
             }
         }
-    }
-
-    public static func configured<Value>(
-        _ keyPath: KeyPath<AnchorPreferences, Value?>, in records: [AnchorPreferences]
-    ) -> Value? {
-        latest(in: records.filter { $0[keyPath: keyPath] != nil })?[keyPath: keyPath]
-    }
-
-    @MainActor
-    public static func set<Value>(
-        _ value: Value, for keyPath: ReferenceWritableKeyPath<AnchorPreferences, Value?>,
-        in container: ModelContainer
-    ) throws {
-        let context = ModelContext(container)
-        let records = try context.fetch(FetchDescriptor<AnchorPreferences>())
-        let record = latest(in: records) ?? AnchorPreferences()
-        if record.modelContext == nil { context.insert(record) }
-        record[keyPath: keyPath] = value
-        record.updatedAt = Date()
-        try context.save()
-    }
-
-    /// Older versions used device preferences. Populate the shared store only
-    /// for settings with no prior owner selection in SwiftData.
-    @MainActor
-    public static func importPlannerPreferences(
-        hourHeight: Double?, gridMinutes: Int?, reminderLead: Int?, into container: ModelContainer
-    ) throws {
-        let context = ModelContext(container)
-        let records = try context.fetch(FetchDescriptor<AnchorPreferences>())
-        let record = latest(in: records) ?? AnchorPreferences(updatedAt: .distantPast)
-        if let hourHeight, configured(\.timetableHourHeight, in: records) == nil { record.timetableHourHeight = hourHeight }
-        if let gridMinutes, configured(\.timetableGridMinutes, in: records) == nil { record.timetableGridMinutes = gridMinutes }
-        if let reminderLead, configured(\.plannerReminderLeadMinutes, in: records) == nil { record.plannerReminderLeadMinutes = reminderLead }
-        if record.modelContext == nil,
-           record.timetableHourHeight != nil || record.timetableGridMinutes != nil || record.plannerReminderLeadMinutes != nil {
-            context.insert(record)
-        }
-        if context.hasChanges { try context.save() }
     }
 
     public static func appearance(in records: [AnchorPreferences]) -> AnchorAppearance {

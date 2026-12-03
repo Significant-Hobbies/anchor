@@ -31,25 +31,38 @@ public enum CloudKitSchemaSeed {
     /// No user-authored content is copied into Development.
     @MainActor
     public static func seedIfNeeded(into context: ModelContext) throws {
+        guard let url = storeURL(),
+              url == context.container.configurations.first?.url else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try insertFixturesIfNeeded(into: context)
+    }
+
+    @MainActor
+    static func insertFixturesIfNeeded(into context: ModelContext) throws {
+        let marker = FetchDescriptor<AnchorContinuityRecord>(
+            predicate: #Predicate { $0.domain == "schema-seed" && $0.key == "fixture" }
+        )
+        guard try context.fetchCount(marker) == 0 else { return }
         let timestamp = Date()
 
-        let project = try firstOrInsert(Project.self, into: context) {
+        let project = insert(into: context) {
             Project(name: "Schema seed")
         }
         project.archivedAt = timestamp
 
-        let tag = try firstOrInsert(SavedTag.self, into: context) {
+        let tag = insert(into: context) {
             SavedTag(name: "schema-seed")
         }
         tag.archivedAt = timestamp
 
-        let goal = try firstOrInsert(Goal.self, into: context) {
+        let goal = insert(into: context) {
             Goal(title: "Schema seed")
         }
         goal.archivedAt = timestamp
         goal.theme = .other
 
-        let session = try firstOrInsert(FocusSession.self, into: context) {
+        let session = insert(into: context) {
             FocusSession(goal: goal, intent: "", project: project, plannedSeconds: 60)
         }
         session.goal = goal
@@ -60,7 +73,7 @@ public enum CloudKitSchemaSeed {
         session.endedAt = timestamp
         session.endReason = .completed
 
-        let distraction = try firstOrInsert(Distraction.self, into: context) {
+        let distraction = insert(into: context) {
             Distraction(note: "", session: session)
         }
         distraction.note = ""
@@ -71,29 +84,24 @@ public enum CloudKitSchemaSeed {
         distraction.kind = .other
         distraction.handledAt = timestamp
 
-        _ = try firstOrInsert(MachineActivityDay.self, into: context) {
+        _ = insert(into: context) {
             MachineActivityDay(day: timestamp)
         }
 
-        let preferences = try firstOrInsert(AnchorPreferences.self, into: context) {
-            AnchorPreferences()
-        }
-        preferences.timetableHourHeight = 56
-        preferences.timetableGridMinutes = 5
-        preferences.plannerReminderLeadMinutes = 1
+        _ = insert(into: context) { AnchorPreferences() }
 
-        _ = try firstOrInsert(AnchorContinuityRecord.self, into: context) {
+        _ = insert(into: context) {
             AnchorContinuityRecord(id: UUID(), domain: "schema-seed", key: "fixture",
                                    revision: 1, payload: Data("Synthetic CloudKit seed".utf8))
         }
 
-        let profile = try firstOrInsert(BehaviorProfile.self, into: context) {
+        let profile = insert(into: context) {
             BehaviorProfile()
         }
         profile.selectedPatterns = [.socialFeeds]
         profile.desiredDirections = [.focus]
 
-        let schedule = try firstOrInsert(ScheduleTemplate.self, into: context) {
+        let schedule = insert(into: context) {
             ScheduleTemplate(
                 title: "Schema seed",
                 startMinutesFromMidnight: 0,
@@ -109,18 +117,18 @@ public enum CloudKitSchemaSeed {
         schedule.habitLevelStartedAt = timestamp
         schedule.lastProgressPromptedAt = timestamp
 
-        let completion = try firstOrInsert(HabitCompletion.self, into: context) {
+        let completion = insert(into: context) {
             HabitCompletion(habitID: schedule.id, day: timestamp)
         }
         completion.completedAt = timestamp
 
-        let confirmation = try firstOrInsert(DayPlanConfirmation.self, into: context) {
+        let confirmation = insert(into: context) {
             DayPlanConfirmation(day: timestamp, decision: .adjusted)
         }
         confirmation.confirmedAt = timestamp
         confirmation.deferredAt = timestamp
 
-        let block = try firstOrInsert(PlanBlock.self, into: context) {
+        let block = insert(into: context) {
             PlanBlock(
                 templateID: schedule.id,
                 templateOccurrenceDay: timestamp,
@@ -143,16 +151,18 @@ public enum CloudKitSchemaSeed {
         block.behaviorPattern = .socialFeeds
         block.lifeDirection = .focus
         block.state = .completed
+        block.isUnplannedTimeLog = true
+        block.recordedNotes = "Synthetic logged time note"
         block.reminderExternalIdentifier = "schema-seed-reminder"
         block.reminderLastSyncedAt = timestamp
         block.externalEventKey = "schema-seed\u{1F}calendar\u{1F}event"
 
-        let removal = try firstOrInsert(RemovedCalendarOccurrence.self, into: context) {
+        let removal = insert(into: context) {
             RemovedCalendarOccurrence(eventKey: "schema-seed\u{1F}calendar\u{1F}removed-event")
         }
         removal.removedBlockIDs = [block.id.uuidString]
 
-        let divergence = try firstOrInsert(DivergenceEvent.self, into: context) {
+        let divergence = insert(into: context) {
             DivergenceEvent(
                 blockID: block.id,
                 sessionID: session.id,
@@ -167,16 +177,9 @@ public enum CloudKitSchemaSeed {
     }
 
     @MainActor
-    private static func firstOrInsert<Model: PersistentModel>(
-        _ type: Model.Type,
-        into context: ModelContext,
-        make: () -> Model
-    ) throws -> Model {
-        var descriptor = FetchDescriptor<Model>()
-        descriptor.fetchLimit = 1
-        if let existing = try context.fetch(descriptor).first {
-            return existing
-        }
+    private static func insert<Model: PersistentModel>(
+        into context: ModelContext, make: () -> Model
+    ) -> Model {
         let model = make()
         context.insert(model)
         return model

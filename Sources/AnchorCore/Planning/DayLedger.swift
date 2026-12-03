@@ -80,16 +80,26 @@ public struct DayLedgerStore {
         continuity = container.map(AnchorContinuityRecords.init(container:))
     }
 
-    public func load() throws -> (entries: [DayLedgerEntry], hasUnreadableFiles: Bool) {
-        let legacy = try loadLegacy()
-        guard let continuity else { return legacy }
+    public func load() throws -> (entries: [DayLedgerEntry], hasUnreadableFiles: Bool, legacyAlternates: [DayLedgerEntry]) {
+        guard let continuity else {
+            let legacy = try loadLegacy()
+            return (legacy.entries, legacy.hasUnreadableFiles, [])
+        }
+        let legacy = availableLegacy()
         return try continuity.transaction(in: .actuals) { transaction in
-            transaction.importLegacy(try legacyPayloads(legacy.entries))
+            transaction.importLegacy(try legacyPayloads(legacy.entries), retainConflicts: true)
             let entries = try transaction.payloads.values.map {
                 try JSONDecoder().decode(DayLedgerEntry.self, from: $0)
             }
-            return (entries, legacy.hasUnreadableFiles)
+            let alternates = try transaction.legacyAlternates.map {
+                try JSONDecoder().decode(DayLedgerEntry.self, from: $0)
+            }
+            return (entries, legacy.hasUnreadableFiles, alternates.sorted { $0.start < $1.start })
         }
+    }
+
+    private func availableLegacy() -> (entries: [DayLedgerEntry], hasUnreadableFiles: Bool) {
+        (try? loadLegacy()) ?? ([], true)
     }
 
     private func loadLegacy() throws -> (entries: [DayLedgerEntry], hasUnreadableFiles: Bool) {
@@ -136,9 +146,9 @@ public struct DayLedgerStore {
 
     private func syncChange(in continuity: AnchorContinuityRecords, id: UUID,
                             from previous: DayLedgerEntry?, to entry: DayLedgerEntry?) throws {
-        let legacy = try legacyPayloads(loadLegacy().entries)
+        let legacy = try legacyPayloads(availableLegacy().entries)
         try continuity.transaction(in: .actuals) { transaction in
-            transaction.importLegacy(legacy)
+            transaction.importLegacy(legacy, retainConflicts: true)
             let key = id.uuidString
             let existing = try transaction.payloads[key].map { try JSONDecoder().decode(DayLedgerEntry.self, from: $0) }
             guard existing != entry else { return }

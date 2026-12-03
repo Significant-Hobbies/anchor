@@ -4,8 +4,8 @@ import SwiftData
 /// Individual edits are immutable. Two devices can submit edits based on the
 /// same revision, and both will resolve the resulting records in the same order.
 @Model
-final class AnchorContinuityRecord {
-    var id: UUID = UUID()
+public final class AnchorContinuityRecord {
+    public internal(set) var id: UUID = UUID()
     var domain: String = ""
     var key: String = ""
     var revision: Int64 = 0
@@ -22,7 +22,7 @@ final class AnchorContinuityRecord {
 
 struct AnchorContinuityRecords {
     enum Domain: String {
-        case checklist, actuals, checkIns
+        case checklist, actuals, checkIns, preferences
     }
 
     struct Version {
@@ -31,18 +31,34 @@ struct AnchorContinuityRecords {
         let payload: Data?
 
         func precedes(_ other: Version) -> Bool {
-            (revision, id.uuidString) < (other.revision, other.id.uuidString)
+            if revision != other.revision { return revision < other.revision }
+            // An offline edit based on the same version must not revive a
+            // record the owner deleted on another device.
+            if (payload == nil) != (other.payload == nil) { return payload != nil }
+            return id.uuidString < other.id.uuidString
         }
     }
 
     struct Transaction {
         fileprivate var latest: [String: Version]
-        fileprivate var pending: [String: Version] = [:]
+        fileprivate var migrated: [String: Set<Data>]
+        fileprivate var pending: [String: [Version]] = [:]
 
         var payloads: [String: Data] { latest.compactMapValues(\.payload) }
 
-        mutating func importLegacy(_ payloads: [String: Data]) {
-            for (key, payload) in payloads where latest[key] == nil {
+        var legacyAlternates: [Data] {
+            migrated.flatMap { key, versions -> [Data] in
+                guard let winner = latest[key], winner.revision == 0 else { return [] }
+                return versions.filter { $0 != winner.payload }
+            }
+        }
+
+        mutating func importLegacy(_ payloads: [String: Data], retainConflicts: Bool = false) {
+            for (key, payload) in payloads {
+                guard latest[key] == nil ||
+                    (retainConflicts && latest[key]?.revision == 0 && migrated[key]?.contains(payload) != true)
+                else { continue }
+                migrated[key, default: []].insert(payload)
                 set(.init(revision: 0, payload: payload), for: key)
             }
         }
@@ -54,8 +70,8 @@ struct AnchorContinuityRecords {
         }
 
         private mutating func set(_ version: Version, for key: String) {
-            latest[key] = version
-            pending[key] = version
+            if latest[key]?.precedes(version) != false { latest[key] = version }
+            pending[key, default: []].append(version)
         }
     }
 
@@ -67,19 +83,32 @@ struct AnchorContinuityRecords {
         let descriptor = FetchDescriptor<AnchorContinuityRecord>(
             predicate: #Predicate { $0.domain == name }
         )
+        let records = try context.fetch(descriptor)
         var latest: [String: Version] = [:]
-        for record in try context.fetch(descriptor) {
+        var migrated: [String: Set<Data>] = [:]
+        for record in records {
             let version = Version(id: record.id, revision: record.revision, payload: record.payload)
             if latest[record.key]?.precedes(version) != false {
                 latest[record.key] = version
             }
+            if record.revision == 0, let payload = record.payload {
+                migrated[record.key, default: []].insert(payload)
+            }
         }
-        var transaction = Transaction(latest: latest)
+        var transaction = Transaction(latest: latest, migrated: migrated)
         let result = try edit(&transaction)
-        for (key, entry) in transaction.pending {
-            context.insert(AnchorContinuityRecord(
-                id: entry.id, domain: name, key: key, revision: entry.revision, payload: entry.payload
-            ))
+        for (key, versions) in transaction.pending {
+            for entry in versions {
+                if entry.payload != nil, transaction.latest[key]?.payload == nil { continue }
+                context.insert(AnchorContinuityRecord(
+                    id: entry.id, domain: name, key: key, revision: entry.revision, payload: entry.payload
+                ))
+            }
+        }
+        // Retain the removal marker, and remove any older encrypted content.
+        // This also catches old copies delivered after the removal was applied.
+        for record in records where record.payload != nil && transaction.latest[record.key]?.payload == nil {
+            context.delete(record)
         }
         if context.hasChanges { try context.save() }
         return result
@@ -89,5 +118,40 @@ struct AnchorContinuityRecords {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(value)
+    }
+}
+
+/// Private planner settings are versioned independently so edits to one
+/// control cannot overwrite edits to another control on a different device.
+public enum PlannerContinuityPreferences {
+    public enum Setting: String, CaseIterable {
+        case timetableHourHeight, timetableGridMinutes, plannerReminderLeadMinutes
+    }
+
+    public static var descriptor: FetchDescriptor<AnchorContinuityRecord> {
+        let domain = AnchorContinuityRecords.Domain.preferences.rawValue
+        return FetchDescriptor(predicate: #Predicate { $0.domain == domain })
+    }
+
+    public static func value(_ setting: Setting, in records: [AnchorContinuityRecord]) -> Double? {
+        let latest = records.lazy.filter { $0.key == setting.rawValue }.map {
+            AnchorContinuityRecords.Version(id: $0.id, revision: $0.revision, payload: $0.payload)
+        }.max { $0.precedes($1) }
+        return latest?.payload.flatMap { try? JSONDecoder().decode(Double.self, from: $0) }
+    }
+
+    public static func set(_ value: Double, for setting: Setting, in container: ModelContainer) throws {
+        try AnchorContinuityRecords(container: container).transaction(in: .preferences) {
+            $0.put(try AnchorContinuityRecords.encode(value), for: setting.rawValue)
+        }
+    }
+
+    public static func importLegacy(_ values: [Setting: Double], into container: ModelContainer) throws {
+        let payloads = try Dictionary(uniqueKeysWithValues: values.map {
+            ($0.key.rawValue, try AnchorContinuityRecords.encode($0.value))
+        })
+        try AnchorContinuityRecords(container: container).transaction(in: .preferences) {
+            $0.importLegacy(payloads)
+        }
     }
 }

@@ -348,6 +348,22 @@ public final class PlanBlock {
     public var plannedSeconds: Int = 1_500
     /// A standalone time log is evidence of activity without a corresponding plan.
     public var isUnplannedTimeLog: Bool = false
+    @Attribute(.allowsCloudEncryption) var loggedTimeNotes: Data?
+
+    public var recordedNotes: String {
+        get {
+            guard isUnplannedTimeLog, let loggedTimeNotes else { return details }
+            return String(decoding: loggedTimeNotes, as: UTF8.self)
+        }
+        set {
+            if isUnplannedTimeLog {
+                loggedTimeNotes = Data(newValue.utf8)
+                details = ""
+            } else {
+                details = newValue
+            }
+        }
+    }
     public var actualStartedAt: Date?
     public var actualEndedAt: Date?
     public var stateRaw: String = PlanBlockState.planned.rawValue

@@ -21,6 +21,7 @@ struct PlanScreen: View {
     private let controller: FocusController
     private let onOpenFocus: () -> Void
     @State private var checkIns: [UUID: PlannerCheckIn] = [:]
+    @State private var legacyCheckInAlternates: [PlannerCheckIn] = []
     @State private var checkingEntry: PlannerCheckIn?
     @State private var checkInLoadFailed = false
     @State private var periodSyncError: String?
@@ -31,13 +32,13 @@ struct PlanScreen: View {
     @State private var showsDatePicker = false
     @AppStorage("anchor.calendar.hour-height") private var localHourHeight = 56.0
     @AppStorage(TimetableStep.preferenceKey) private var localGridStep = TimetableStep.five
-    @Query private var plannerPreferences: [AnchorPreferences]
+    @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
     private var hourHeight: Double {
-        AnchorPreferencesPolicy.configured(\.timetableHourHeight, in: plannerPreferences) ?? localHourHeight
+        PlannerContinuityPreferences.value(.timetableHourHeight, in: plannerPreferences) ?? localHourHeight
     }
     private var gridStep: TimetableStep {
-        AnchorPreferencesPolicy.configured(\.timetableGridMinutes, in: plannerPreferences)
-            .flatMap(TimetableStep.init(rawValue:)) ?? localGridStep
+        PlannerContinuityPreferences.value(.timetableGridMinutes, in: plannerPreferences)
+            .flatMap { Int(exactly: $0).flatMap(TimetableStep.init(rawValue:)) } ?? localGridStep
     }
     @State private var showsCopyDay = false
     @State private var editorSeed: EditorSeed?
@@ -322,8 +323,9 @@ struct PlanScreen: View {
             }
         }
         .sheet(item: $checkingEntry) { entry in
-            PlannerCheckInSheet(entry: entry, previous: checkIns[entry.id]) { record in
-                try context.savePlannerCheckIn(record)
+            PlannerCheckInSheet(entry: entry, previous: checkIns[entry.id],
+                                alternates: legacyCheckInAlternates.filter { $0.id == entry.id }) { record, previous in
+                try context.savePlannerCheckIn(record, replacing: previous)
                 checkIns[record.id] = record
             }
             .anchorTheme()
@@ -425,6 +427,7 @@ struct PlanScreen: View {
         do {
             let result = try context.plannerCheckInStore?.load()
             checkIns = result?.records ?? [:]
+            legacyCheckInAlternates = result?.legacyAlternates ?? []
             checkInLoadFailed = result?.hasUnreadableFiles ?? false
         } catch { checkInLoadFailed = true }
     }
@@ -908,7 +911,7 @@ struct EditorSeed: Identifiable {
     var column = TimetableColumn.scheduled
 }
 
-/// Day bounds use AnchorPreferences. Grid increments and alerts are device preferences.
+/// The timetable’s layout and reminder preferences sync through private iCloud.
 struct TimetableOptionsSheet: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
@@ -916,13 +919,13 @@ struct TimetableOptionsSheet: View {
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse) private var preferences: [AnchorPreferences]
     @AppStorage("anchor.calendar.hour-height") private var localHourHeight = 56.0
     @AppStorage(TimetableStep.preferenceKey) private var localGridStep = TimetableStep.five
-    @Query private var plannerPreferences: [AnchorPreferences]
+    @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
     private var hourHeight: Double {
-        AnchorPreferencesPolicy.configured(\.timetableHourHeight, in: plannerPreferences) ?? localHourHeight
+        PlannerContinuityPreferences.value(.timetableHourHeight, in: plannerPreferences) ?? localHourHeight
     }
     private var gridStep: TimetableStep {
-        AnchorPreferencesPolicy.configured(\.timetableGridMinutes, in: plannerPreferences)
-            .flatMap(TimetableStep.init(rawValue:)) ?? localGridStep
+        PlannerContinuityPreferences.value(.timetableGridMinutes, in: plannerPreferences)
+            .flatMap { Int(exactly: $0).flatMap(TimetableStep.init(rawValue:)) } ?? localGridStep
     }
     @State private var showsRoutines = false
     @State private var saveError: String?
@@ -934,9 +937,20 @@ struct TimetableOptionsSheet: View {
         AnchorPreferencesPolicy.latest(in: preferences)
     }
 
-    private func savePreference<Value>(_ value: Value, for keyPath: ReferenceWritableKeyPath<AnchorPreferences, Value?>) {
+    private func savePreference(_ value: Double, for setting: PlannerContinuityPreferences.Setting) {
+        if context.container.configurations.first?.isStoredInMemoryOnly == true {
+            switch setting {
+            case .timetableHourHeight: localHourHeight = value
+            case .timetableGridMinutes:
+                if let minutes = Int(exactly: value), let step = TimetableStep(rawValue: minutes) {
+                    localGridStep = step
+                }
+            case .plannerReminderLeadMinutes: break
+            }
+            return
+        }
         do {
-            try AnchorPreferencesPolicy.set(value, for: keyPath, in: context.container)
+            try PlannerContinuityPreferences.set(value, for: setting, in: context.container)
             saveError = nil
         } catch {
             saveError = "Couldn’t save the calendar setting."
@@ -956,12 +970,12 @@ struct TimetableOptionsSheet: View {
 
                     Card(padding: Space.lg) {
                         VStack(alignment: .leading, spacing: Space.md) {
-                            Picker("Hour spacing", selection: Binding(get: { hourHeight }, set: { savePreference($0, for: \.timetableHourHeight) })) {
+                            Picker("Hour spacing", selection: Binding(get: { hourHeight }, set: { savePreference($0, for: .timetableHourHeight) })) {
                                 Text("Compact").tag(44.0)
                                 Text("Standard").tag(56.0)
                                 Text("Spacious").tag(84.0)
                             }
-                            Picker("Grid step", selection: Binding(get: { gridStep }, set: { savePreference($0.rawValue, for: \.timetableGridMinutes) })) {
+                            Picker("Grid step", selection: Binding(get: { gridStep }, set: { savePreference(Double($0.rawValue), for: .timetableGridMinutes) })) {
                                 ForEach(TimetableStep.allCases, id: \.self) { step in
                                     Text("\(step.rawValue) minutes").tag(step)
                                 }

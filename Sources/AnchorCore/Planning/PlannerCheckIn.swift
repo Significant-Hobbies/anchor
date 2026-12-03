@@ -34,7 +34,7 @@ public struct PlannerCheckIn: Codable, Identifiable, Equatable, Sendable {
 }
 
 public struct PlannerCheckInStore {
-    public enum ValidationError: Error { case missingBlockerReason }
+    public enum ValidationError: Error { case missingBlockerReason, changedElsewhere }
     private let directory: URL
     private let continuity: AnchorContinuityRecords?
 
@@ -43,17 +43,27 @@ public struct PlannerCheckInStore {
         continuity = container.map(AnchorContinuityRecords.init(container:))
     }
 
-    public func load() throws -> (records: [UUID: PlannerCheckIn], hasUnreadableFiles: Bool) {
-        let legacy = try loadLegacy()
-        guard let continuity else { return legacy }
+    public func load() throws -> (records: [UUID: PlannerCheckIn], hasUnreadableFiles: Bool, legacyAlternates: [PlannerCheckIn]) {
+        guard let continuity else {
+            let legacy = try loadLegacy()
+            return (legacy.records, legacy.hasUnreadableFiles, [])
+        }
+        let legacy = availableLegacy()
         return try continuity.transaction(in: .checkIns) { transaction in
-            transaction.importLegacy(try legacyPayloads(legacy.records))
+            transaction.importLegacy(try legacyPayloads(legacy.records), retainConflicts: true)
             let records = try transaction.payloads.values.map {
                 try JSONDecoder().decode(PlannerCheckIn.self, from: $0)
             }
+            let alternates = try transaction.legacyAlternates.map {
+                try JSONDecoder().decode(PlannerCheckIn.self, from: $0)
+            }
             return (Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
-                    legacy.hasUnreadableFiles)
+                    legacy.hasUnreadableFiles, alternates.sorted { $0.plannedStart < $1.plannedStart })
         }
+    }
+
+    private func availableLegacy() -> (records: [UUID: PlannerCheckIn], hasUnreadableFiles: Bool) {
+        (try? loadLegacy()) ?? ([:], true)
     }
 
     private func loadLegacy() throws -> (records: [UUID: PlannerCheckIn], hasUnreadableFiles: Bool) {
@@ -79,17 +89,31 @@ public struct PlannerCheckInStore {
     }
 
     public func save(_ record: PlannerCheckIn) throws {
+        try save(record, checking: { _ in true })
+    }
+
+    public func save(_ record: PlannerCheckIn, replacing previous: PlannerCheckIn?) throws {
+        try save(record, checking: { $0 == previous || $0 == record })
+    }
+
+    private func save(
+        _ record: PlannerCheckIn, checking matches: (PlannerCheckIn?) -> Bool
+    ) throws {
         guard record.outcome != .blocked || !record.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ValidationError.missingBlockerReason
         }
         if let continuity {
-            let legacy = try legacyPayloads(loadLegacy().records)
+            let legacy = try legacyPayloads(availableLegacy().records)
             try continuity.transaction(in: .checkIns) { transaction in
-                transaction.importLegacy(legacy)
-                transaction.put(try AnchorContinuityRecords.encode(record), for: record.id.uuidString)
+                transaction.importLegacy(legacy, retainConflicts: true)
+                let key = record.id.uuidString
+                let current = try transaction.payloads[key].map { try JSONDecoder().decode(PlannerCheckIn.self, from: $0) }
+                guard matches(current) else { throw ValidationError.changedElsewhere }
+                transaction.put(try AnchorContinuityRecords.encode(record), for: key)
             }
             return
         }
+        guard matches(try loadLegacy().records[record.id]) else { throw ValidationError.changedElsewhere }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
         var folder = directory

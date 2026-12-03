@@ -388,7 +388,7 @@ struct PlanBlockPayload: Codable, Equatable {
         sessionID = block.sessionID?.uuidString
         projectID = block.projectID?.uuidString
         title = block.title
-        details = block.details
+        details = block.isUnplannedTimeLog ? "" : block.details
         plannedStart = block.plannedStart
         plannedSeconds = block.plannedSeconds
         actualStartedAt = block.actualStartedAt
@@ -859,7 +859,8 @@ enum AnchorMirror {
             index.dayPlanConfirmations[confirmation.id.uuidString] = confirmation
             return true
         case .planBlock:
-            let value = try decode(PlanBlockPayload.self, from: payload)
+            var value = try decode(PlanBlockPayload.self, from: payload)
+            if value.isUnplannedTimeLog == true { value.details = "" }
             if let existing = index.planBlocks[value.id] {
                 guard PlanBlockPayload(existing) != value else { return false }
                 assign(value, to: existing)
@@ -1354,7 +1355,7 @@ enum AnchorMirror {
         block.sessionID = value.sessionID.flatMap(UUID.init(uuidString:))
         block.projectID = value.projectID.flatMap(UUID.init(uuidString:))
         block.title = value.title
-        block.details = value.details
+        if !block.isUnplannedTimeLog { block.details = value.details }
         block.plannedStart = value.plannedStart
         block.plannedSeconds = value.plannedSeconds
         block.actualStartedAt = value.actualStartedAt

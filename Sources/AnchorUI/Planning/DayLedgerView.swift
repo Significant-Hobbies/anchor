@@ -284,7 +284,7 @@ struct CalendarActualData {
         guard available else { return }
         if let existing = entries.first(where: { $0.id == block.id }) { edit(existing); return }
         _ = record(DayLedgerEntry(id: block.id, title: block.title, start: block.plannedStart,
-                              end: block.plannedEnd, notes: block.details, sourcePlanID: block.id))
+                              end: block.plannedEnd, notes: block.recordedNotes, sourcePlanID: block.id))
     }
 }
 
@@ -297,6 +297,7 @@ struct CalendarActuals<Content: View>: View {
     @Environment(\.modelContext) private var context
     @Environment(\.anchorTheme) private var theme
     @State private var saved: [DayLedgerEntry] = []
+    @State private var legacyAlternates: [DayLedgerEntry] = []
     @State private var error: String?
     @State private var unavailable = false
     @State private var editingTimeLog: PlanBlock?
@@ -327,7 +328,7 @@ struct CalendarActuals<Content: View>: View {
         }
         for block in blocks where entries[block.id] == nil {
             if let start = block.actualStartedAt, let end = block.actualEndedAt, end > start {
-                entries[block.id] = DayLedgerEntry(id: block.id, title: block.title, start: start, end: end, notes: block.details, sourcePlanID: block.isUnplannedTimeLog ? nil : block.id)
+                entries[block.id] = DayLedgerEntry(id: block.id, title: block.title, start: start, end: end, notes: block.recordedNotes, sourcePlanID: block.isUnplannedTimeLog ? nil : block.id)
             }
         }
         return Array(entries.values)
@@ -339,7 +340,7 @@ struct CalendarActuals<Content: View>: View {
             guard block.isUnplannedTimeLog, block.state == .inProgress,
                   let start = block.actualStartedAt, block.actualEndedAt == nil else { return nil }
             return DayLedgerEntry(id: block.id, title: block.title, start: start,
-                                  end: max(start.addingTimeInterval(1), now), notes: block.details)
+                                  end: max(start.addingTimeInterval(1), now), notes: block.recordedNotes)
         }
     }
 
@@ -348,6 +349,20 @@ struct CalendarActuals<Content: View>: View {
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout)
                 Button("Reload entries", action: reload)
+            }
+            if !legacyAlternates.isEmpty {
+                DisclosureGroup("Other saved versions of actual entries") {
+                    ForEach(Array(legacyAlternates.enumerated()), id: \.offset) { _, entry in
+                        VStack(alignment: .leading) {
+                            Text(entry.title).font(.subheadline)
+                            Text(entry.start.formatted())
+                            if !entry.notes.isEmpty { Text(entry.notes).textSelection(.enabled) }
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(theme.textSecondary)
+                        .padding(.vertical, Space.xs)
+                    }
+                }
             }
             content(CalendarActualData(entries: actuals, edit: edit, record: { persist($0, replacing: nil) }, available: !unavailable, ongoing: ongoing,
                                        storedLogIDs: Set(blocks.filter(\.isUnplannedTimeLog).map(\.id)), move: move))
@@ -419,6 +434,7 @@ struct CalendarActuals<Content: View>: View {
             guard let store else { throw CocoaError(.fileReadUnknown) }
             let result = try store.load()
             saved = result.entries
+            legacyAlternates = result.legacyAlternates
             error = result.hasUnreadableFiles ? "Some actual entries couldn’t be read. The comparison includes the available entries." : nil
             unavailable = false
         } catch {

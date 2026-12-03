@@ -11,7 +11,32 @@ struct LocalDistractionNotes {
     struct Record: Codable, Equatable {
         var current: Content
         var legacyAlternates: [Content] = []
-        var isContinuityCopy: Bool?
+        var editionID: UUID?
+        var priorEditionIDs: Set<UUID>?
+
+        func includes(_ other: Record) -> Bool {
+            guard let otherID = other.editionID else { return self == other }
+            return editionID == otherID || priorEditionIDs?.contains(otherID) == true
+        }
+
+        mutating func advance(from parents: [Record]) {
+            var lineage: Set<UUID> = []
+            for parent in parents {
+                if let id = parent.editionID { lineage.insert(id) }
+                lineage.formUnion(parent.priorEditionIDs ?? [])
+            }
+            editionID = UUID()
+            priorEditionIDs = lineage
+        }
+
+        static func reconcile(synced: Record?, local: Record?) -> Record? {
+            guard var synced else { return local }
+            guard let local, !synced.includes(local) else { return synced }
+            if local.includes(synced) { return local }
+            synced.preserve(local.current)
+            for alternate in local.legacyAlternates { synced.preserve(alternate) }
+            return synced
+        }
 
         mutating func preserve(_ content: Content) {
             if current != content && !legacyAlternates.contains(content) {
@@ -52,11 +77,6 @@ struct LocalDistractionNotes {
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
-    func preserveLegacy(_ content: Content, id: UUID) throws {
-        var record = try read(id) ?? Record(current: content)
-        record.preserve(content)
-        try write(record, id: id)
-    }
 }
 
 extension ModelContext {
@@ -82,10 +102,12 @@ extension Distraction {
     }
 
     public var retainedLegacyNotes: [String] {
-        if let record = try? syncedNoteRecord() { return record.legacyAlternates.map(\.note) }
-        guard let context = modelContext, let vault = context.localDistractionNotes,
-              let record = try? vault.read(id) else { return [] }
-        return record.legacyAlternates.map(\.note)
+        resolvedNoteRecord()?.legacyAlternates.map(\.note) ?? []
+    }
+
+    func resolvedNoteRecord() -> LocalDistractionNotes.Record? {
+        let local = try? modelContext?.localDistractionNotes?.read(id)
+        return .reconcile(synced: try? syncedNoteRecord(), local: local)
     }
 
     /// Preserve the pre-sync recovery copy before allowing an encrypted write.
@@ -104,20 +126,17 @@ extension Distraction {
         let local = try vault.read(id)
         let legacy = LocalDistractionNotes.Content(note: note, keywords: keywords)
         let hasLegacy = !note.isEmpty || !keywords.isEmpty
-        guard let initial = existing?.current ?? local?.current ?? privateDraft ?? (hasLegacy ? legacy : nil) else { return }
-        var record = existing ?? local ?? .init(current: initial)
-        record.isContinuityCopy = nil
-        if let local, local.isContinuityCopy != true, existing != nil {
-            record.preserve(local.current)
-            for alternate in local.legacyAlternates { record.preserve(alternate) }
-        }
+        let starting = LocalDistractionNotes.Record.reconcile(synced: existing, local: local)
+        guard let initial = starting?.current ?? privateDraft ?? (hasLegacy ? legacy : nil) else { return }
+        var record = starting ?? .init(current: initial)
         if let draft = privateDraft { record.current = draft }
         if hasLegacy { record.preserve(legacy) }
 
-        if existing != record {
-            var recovery = record
-            recovery.isContinuityCopy = true
-            try vault.write(recovery, id: id)
+        if record != existing {
+            if record != local || record.editionID == nil {
+                record.advance(from: [existing, local].compactMap { $0 })
+            }
+            try vault.write(record, id: id)
             continuityContent = try AnchorContinuityRecords.encode(record)
         }
         privateDraft = nil
@@ -145,6 +164,13 @@ extension AnchorStore {
     @MainActor static func migratePrivateNotes(in context: ModelContext) throws {
         for distraction in try context.fetch(FetchDescriptor<Distraction>()) {
             try distraction.persistPrivateContent(in: context)
+        }
+        let logs = FetchDescriptor<PlanBlock>(
+            predicate: #Predicate { $0.isUnplannedTimeLog && $0.details != "" }
+        )
+        for block in try context.fetch(logs) {
+            if block.loggedTimeNotes == nil { block.loggedTimeNotes = Data(block.details.utf8) }
+            block.details = ""
         }
         // An empty save still commits a transaction, which CloudKit mirroring
         // reports back as a remote change — that would re-enter the migration

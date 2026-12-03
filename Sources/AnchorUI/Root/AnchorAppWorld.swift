@@ -1,5 +1,7 @@
 #if !os(watchOS)
 import AnchorCore
+import CloudKit
+import CoreData
 import Foundation
 import Observation
 import SwiftData
@@ -25,6 +27,7 @@ public final class AnchorAppWorld {
     public let controller: FocusController
     public let storeKind: AnchorStore.StoreKind
     public let platform: AnchorPlatformSync
+    fileprivate let iCloudStatus: AnchorICloudSyncStatus?
     public let navigation: AnchorNavigationModel
 
     #if os(macOS)
@@ -42,10 +45,13 @@ public final class AnchorAppWorld {
 
         container = result.container
         storeKind = result.kind
+        iCloudStatus = result.kind == .persistent && !CloudKitSchemaSeed.isRequested ? AnchorICloudSyncStatus() : nil
         navigation = AnchorNavigationModel(
             selectedTab: DemoData.initialTab.flatMap(AnchorTab.demoValue) ?? .today
         )
-        if CloudKitSchemaSeed.isRequested {
+        if CloudKitSchemaSeed.isRequested, result.kind == .persistent,
+           let seedURL = CloudKitSchemaSeed.storeURL(),
+           seedURL == result.container.configurations.first?.url {
             do {
                 try CloudKitSchemaSeed.seedIfNeeded(into: result.container.mainContext)
             } catch {
@@ -112,12 +118,12 @@ public final class AnchorAppWorld {
         _ = try? DailyChecklistStore(storeURL: url, container: container).loadAvailable()
         _ = try? DayLedgerStore(storeURL: url, container: container).load()
         _ = try? PlannerCheckInStore(storeURL: url, container: container).load()
-        try? AnchorPreferencesPolicy.importPlannerPreferences(
-            hourHeight: defaults.object(forKey: "anchor.calendar.hour-height") as? Double,
-            gridMinutes: defaults.object(forKey: TimetableStep.preferenceKey) as? Int,
-            reminderLead: defaults.object(forKey: PlannerStartReminder.leadKey) as? Int,
-            into: container
-        )
+        let legacy: [PlannerContinuityPreferences.Setting: Double?] = [
+            .timetableHourHeight: defaults.object(forKey: "anchor.calendar.hour-height") as? Double,
+            .timetableGridMinutes: (defaults.object(forKey: TimetableStep.preferenceKey) as? Int).map(Double.init),
+            .plannerReminderLeadMinutes: (defaults.object(forKey: PlannerStartReminder.leadKey) as? Int).map(Double.init)
+        ]
+        try? PlannerContinuityPreferences.importLegacy(legacy.compactMapValues { $0 }, into: container)
     }
 
     #if os(macOS)
@@ -133,8 +139,8 @@ public final class AnchorAppWorld {
             disconnectedData: defaults.data(forKey: CalendarSyncCoordinator.disconnectedAccountsKey) ?? Data(),
             removed: Set(removals.map(\.eventKey))
         )
-        let preferences = (try? context.fetch(FetchDescriptor<AnchorPreferences>())) ?? []
-        let lead = AnchorPreferencesPolicy.configured(\.plannerReminderLeadMinutes, in: preferences)
+        let preferences = (try? context.fetch(PlannerContinuityPreferences.descriptor)) ?? []
+        let lead = PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: preferences).flatMap { Int(exactly: $0) }
             ?? defaults.object(forKey: PlannerStartReminder.leadKey) as? Int ?? PlannerStartReminder.defaultLead
         let entries = lead < 0 ? [] : PlannerStartReminder.upcoming(blocks: visible, templates: templates)
         notifier.reconcileStartReminders(PlannerReminderUpdate(entries: entries, leadMinutes: lead), canRequestPermission: false)
@@ -160,12 +166,22 @@ public struct AnchorProductRoot: View {
         )
             .anchorAppearance()
             .environment(\.anchorPlatformSync, world.platform)
+            .environment(world.iCloudStatus)
+            .onReceive(NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
+                .receive(on: RunLoop.main)) { notification in
+                world.iCloudStatus?.observe(notification)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)
+                .receive(on: RunLoop.main)) { _ in
+                Task { await world.iCloudStatus?.refreshAccount(resetTransfers: true) }
+            }
             .task {
                 world.importPlannerData()
                 await world.platform.restoreAndSynchronize()
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
+                await world.iCloudStatus?.refreshAccount()
                 while !Task.isCancelled {
                     if world.platform.isPlannerSharingEnabled { await world.platform.synchronize() }
                     try? await Task.sleep(for: .seconds(15))

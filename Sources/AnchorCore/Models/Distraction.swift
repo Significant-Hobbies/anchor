@@ -28,9 +28,7 @@ public final class Distraction {
 
     private var privateContent: LocalDistractionNotes.Content {
         if let privateDraft { return privateDraft }
-        if let record = try? syncedNoteRecord() { return record.current }
-        if let context = modelContext, let vault = context.localDistractionNotes,
-           let record = try? vault.read(id) { return record.current }
+        if let record = resolvedNoteRecord() { return record.current }
         return .init(note: note, keywords: keywords)
     }
 

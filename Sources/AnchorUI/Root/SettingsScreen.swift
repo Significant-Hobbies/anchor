@@ -13,6 +13,7 @@ public struct SettingsScreen: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(\.anchorPlatformSync) private var platform
+    @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
     @Query private var goals: [Goal]
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse)
     private var preferences: [AnchorPreferences]
@@ -232,7 +233,7 @@ public struct SettingsScreen: View {
         PreferenceGroup("Data & continuity", subtitle: storeKind.storageDescription) {
             PreferenceInfoRow(
                 systemImage: appearanceContinuitySymbol,
-                title: "Anchor data",
+                title: storeKind == .persistent ? "iCloud sync" : "Anchor data",
                 detail: storageContinuitySummary
             )
 
@@ -265,9 +266,9 @@ public struct SettingsScreen: View {
     private var storageContinuitySummary: String {
         switch storeKind {
         case .persistent:
-            "Private iCloud continuity across your Apple devices."
+            iCloudStatus?.message ?? "Private iCloud sync is starting."
         case .localOnly:
-            "This unsigned build stores data on this device only."
+            "Changes are saved on this device. iCloud sync is unavailable in this session."
         case .inMemory:
             "Temporary data for this session."
         }
