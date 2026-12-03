@@ -230,10 +230,10 @@ public struct SettingsScreen: View {
     }
 
     private var dataPreferences: some View {
-        PreferenceGroup("Data & continuity", subtitle: storeKind.storageDescription) {
+        PreferenceGroup {
             PreferenceInfoRow(
                 systemImage: appearanceContinuitySymbol,
-                title: storeKind == .persistent ? "iCloud sync" : "Anchor data",
+                title: "iCloud sync",
                 detail: storageContinuitySummary
             )
             .task { await iCloudStatus?.refreshAccount() }
