@@ -34,7 +34,7 @@ final class AnchorICloudSyncStatus {
     var message: String {
         switch account {
         case .noAccount:
-            return "iCloud sync is paused. Sign in to iCloud to resume."
+            return "Sign in to iCloud in System Settings to sync. Changes are saved on this device."
         case .restricted:
             return "This device restricts access to iCloud. Changes are saved on this device."
         case .temporarilyUnavailable:

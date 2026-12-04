@@ -5,7 +5,6 @@
 import AnchorCore
 import SwiftData
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Small on purpose: what the app is doing with your data and the few choices
 /// that change how Anchor feels. No preferences that change the product's mind
@@ -20,11 +19,6 @@ public struct SettingsScreen: View {
     private var preferences: [AnchorPreferences]
     @State private var detail: Detail?
     @State private var appearanceSaveError: String?
-    @State private var recoveryCopies: [AnchorRecoveryCheckpoint.Copy] = []
-    @State private var choosingRecoveryCopy = false
-    @State private var exportingRecoveryCopy = false
-    @State private var recoveryDocument: ExportDocument?
-    @State private var recoveryExportFailed = false
     private let storeKind: AnchorStore.StoreKind
     private let onShowOnboarding: (() -> Void)?
     #if os(macOS) || os(iOS)
@@ -244,16 +238,6 @@ public struct SettingsScreen: View {
             )
             .task { await iCloudStatus?.refreshAccount() }
 
-            if !recoveryCopies.isEmpty {
-                PreferenceDivider()
-                PreferenceActionRow(systemImage: "externaldrive.badge.timemachine", title: "Save recovery copy",
-                                    detail: "A local backup of your planner, including private notes.") {
-                    loadRecoveryCopies()
-                    choosingRecoveryCopy = true
-                }
-                .accessibilityIdentifier("anchor.settings.recovery")
-            }
-
             PreferenceDivider()
             PreferenceInfoRow(systemImage: "circle.lefthalf.filled", title: "Appearance",
                               detail: appearanceExplanation + " " + appearanceContinuityLabel)
@@ -264,43 +248,6 @@ public struct SettingsScreen: View {
                 title: "Local library",
                 detail: "\(goals.count) goal\(goals.count == 1 ? "" : "s") in this store."
             )
-        }
-        .task { loadRecoveryCopies() }
-        .confirmationDialog("Choose a recovery copy", isPresented: $choosingRecoveryCopy, titleVisibility: .visible) {
-            ForEach(recoveryCopies, id: \.url) { copy in
-                Button(recoveryLabel(for: copy)) { prepareRecoveryExport(copy.url) }
-            }
-        }
-        .fileExporter(isPresented: $exportingRecoveryCopy, document: recoveryDocument,
-                      contentType: .database, defaultFilename: "Anchor recovery.sqlite") { result in
-            if case .failure = result { recoveryExportFailed = true }
-        }
-        .alert("Couldn’t save the recovery copy", isPresented: $recoveryExportFailed) {
-            Button("OK", role: .cancel) {}
-        }
-    }
-
-    private func loadRecoveryCopies() {
-        guard let store = context.container.configurations.first, !store.isStoredInMemoryOnly else { return }
-        recoveryCopies = AnchorRecoveryCheckpoint.availableCopies(for: store.url)
-    }
-
-    private func recoveryLabel(for copy: AnchorRecoveryCheckpoint.Copy) -> String {
-        let title: String
-        if copy.beforeAccountChange {
-            title = "Before iCloud changed"
-        } else {
-            title = copy.url.lastPathComponent == "Current.store" ? "Latest checkpoint" : "Previous checkpoint"
-        }
-        return title + " · " + copy.savedAt.formatted(date: .abbreviated, time: .standard)
-    }
-
-    private func prepareRecoveryExport(_ copy: URL) {
-        do {
-            recoveryDocument = ExportDocument(data: try Data(contentsOf: copy), contentType: .database)
-            exportingRecoveryCopy = true
-        } catch {
-            recoveryExportFailed = true
         }
     }
 

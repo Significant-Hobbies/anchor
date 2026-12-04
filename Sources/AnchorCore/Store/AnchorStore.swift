@@ -113,7 +113,6 @@ public enum AnchorStore {
                 let local = try ModelContainer(for: schema, configurations: configuration(kind: .localOnly, url: resolvedURL))
                 try preparePrivateNotes(ModelContext(local))
             }
-            try AnchorRecoveryCheckpoint.bootstrap(storeURL: resolvedURL)
             return try ModelContainer(for: schema, configurations: configuration(kind: kind, url: resolvedURL))
         }
         let local = try ModelContainer(for: schema, configurations: configuration(kind: .localOnly, url: resolvedURL))

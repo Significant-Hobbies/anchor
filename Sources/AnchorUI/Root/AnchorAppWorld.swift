@@ -26,7 +26,6 @@ public final class AnchorAppWorld {
     public let storeKind: AnchorStore.StoreKind
     public let platform: AnchorPlatformSync
     fileprivate let iCloudStatus: AnchorICloudSyncStatus?
-    let recoveryCheckpoint: AnchorRecoveryCheckpoint?
     public let navigation: AnchorNavigationModel
 
     #if os(macOS)
@@ -44,8 +43,7 @@ public final class AnchorAppWorld {
 
         container = result.container
         storeKind = result.kind
-        iCloudStatus = result.kind == .persistent ? AnchorICloudSyncStatus() : nil
-        recoveryCheckpoint = result.kind == .persistent ? AnchorRecoveryCheckpoint(container: result.container) : nil
+        iCloudStatus = result.kind == .persistent && !CloudKitSchemaSeed.isRequested ? AnchorICloudSyncStatus() : nil
         navigation = AnchorNavigationModel(
             selectedTab: DemoData.initialTab.flatMap(AnchorTab.demoValue) ?? .today
         )
