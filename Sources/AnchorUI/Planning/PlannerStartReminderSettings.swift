@@ -1,10 +1,18 @@
 #if !os(watchOS)
 import AnchorCore
+import SwiftData
 import SwiftUI
 import UserNotifications
 
 struct PlannerStartReminderSettings: View {
-    @AppStorage(PlannerStartReminder.leadKey) private var lead = PlannerStartReminder.defaultLead
+    @AppStorage(PlannerStartReminder.leadKey) private var localLead = PlannerStartReminder.defaultLead
+    @Environment(\.modelContext) private var context
+    @Query(PlannerContinuityPreferences.descriptor) private var preferences: [AnchorContinuityRecord]
+    @State private var saveError = false
+
+    private var lead: Int {
+        PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: preferences).flatMap { Int(exactly: $0) } ?? localLead
+    }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @State private var authorization: UNAuthorizationStatus?
@@ -27,6 +35,9 @@ struct PlannerStartReminderSettings: View {
             #else
             leadPicker
             #endif
+            if saveError {
+                Text("Couldn’t save reminders.").font(.caption).foregroundStyle(.secondary)
+            }
             if lead >= 0 {
                 if !compact {
                     Text(authorization == .authorized && !alertsDisabled
@@ -57,7 +68,7 @@ struct PlannerStartReminderSettings: View {
     }
 
     private var leadPicker: some View {
-        Picker("Entry reminders", selection: $lead) {
+        Picker("Entry reminders", selection: Binding(get: { lead }, set: { saveLead($0) })) {
             Text("Off").tag(-1)
             Text("At start time").tag(0)
             ForEach([1, 5, 10, 15, 30], id: \.self) { minutes in
@@ -65,6 +76,19 @@ struct PlannerStartReminderSettings: View {
             }
         }
         .accessibilityIdentifier("anchor.planner.reminder-lead")
+    }
+
+    private func saveLead(_ value: Int) {
+        if context.container.configurations.first?.isStoredInMemoryOnly == true, !DemoData.isRequested {
+            localLead = value
+            return
+        }
+        do {
+            try PlannerContinuityPreferences.set(Double(value), for: .plannerReminderLeadMinutes, in: context.container)
+            saveError = false
+        } catch {
+            saveError = true
+        }
     }
 
     private func refresh() async {

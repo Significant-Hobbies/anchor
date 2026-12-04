@@ -56,7 +56,7 @@ struct FormatTests {
     @Test("An in-memory container is usable and isolated")
     func inMemoryContainer() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
-        #expect(container.schema.entities.count == 14)
+        #expect(container.schema.entities.count == 15)
     }
 
     @Test("The schema carries the complete CloudKit-safe model set")
@@ -65,7 +65,7 @@ struct FormatTests {
         #expect(names == [
             "Project", "SavedTag", "Goal", "FocusSession", "Distraction", "MachineActivityDay",
             "AnchorPreferences", "BehaviorProfile", "ScheduleTemplate", "HabitCompletion", "DayPlanConfirmation",
-            "PlanBlock", "RemovedCalendarOccurrence", "DivergenceEvent",
+            "PlanBlock", "RemovedCalendarOccurrence", "DivergenceEvent", "AnchorContinuityRecord",
         ])
     }
 
@@ -271,7 +271,7 @@ struct CloudKitSchemaSeedTests {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         let context = ModelContextFactory.make(container)
 
-        try CloudKitSchemaSeed.seedIfNeeded(into: context)
+        try CloudKitSchemaSeed.insertFixturesIfNeeded(into: context)
 
         #expect(try context.fetchCount(FetchDescriptor<Project>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<SavedTag>()) == 1)
@@ -280,6 +280,7 @@ struct CloudKitSchemaSeedTests {
         #expect(try context.fetchCount(FetchDescriptor<Distraction>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<MachineActivityDay>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<AnchorPreferences>()) == 1)
+        #expect(try context.fetchCount(FetchDescriptor<AnchorContinuityRecord>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<BehaviorProfile>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<ScheduleTemplate>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<HabitCompletion>()) == 1)
@@ -320,6 +321,7 @@ struct CloudKitSchemaSeedTests {
         #expect(block.sessionID != nil)
         #expect(block.actualStartedAt != nil)
         #expect(block.actualEndedAt != nil)
+        #expect(block.loggedTimeNotes != nil)
         #expect(block.behaviorPattern != nil)
         #expect(block.lifeDirection != nil)
 
@@ -327,8 +329,23 @@ struct CloudKitSchemaSeedTests {
         #expect(divergence.sessionID != nil)
         #expect(divergence.distractionID != nil)
 
-        try CloudKitSchemaSeed.seedIfNeeded(into: context)
+        try CloudKitSchemaSeed.insertFixturesIfNeeded(into: context)
         #expect(try context.fetchCount(FetchDescriptor<ScheduleTemplate>()) == 1)
+    }
+
+    @MainActor
+    @Test("The public seed rejects an ordinary planner store")
+    func rejectsOrdinaryStore() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = ModelContextFactory.make(container)
+        let ownerGoal = Goal(title: "Owner goal")
+        context.insert(ownerGoal)
+        try context.save()
+        #expect(throws: CocoaError.self) {
+            try CloudKitSchemaSeed.seedIfNeeded(into: context)
+        }
+        #expect(ownerGoal.archivedAt == nil)
+        #expect(try context.fetchCount(FetchDescriptor<Goal>()) == 1)
     }
 }
 

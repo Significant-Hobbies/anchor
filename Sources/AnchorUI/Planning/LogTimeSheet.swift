@@ -14,6 +14,8 @@ struct LogTimeSheet: View {
 
     @State private var title = ""
     @State private var details = ""
+    @State private var originalTitle: String
+    @State private var originalDetails: String
     @State private var selectedProjectID: UUID?
     @State private var kind: PlanBlockKind = .focus
     @State private var start: Date
@@ -39,8 +41,12 @@ struct LogTimeSheet: View {
             : calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
         let resolvedStart = block?.actualStartedAt ?? block?.plannedStart ?? suggestedStart ?? fallbackStart
         let isOngoing = block?.state == .inProgress && block?.actualStartedAt != nil
-        _title = State(initialValue: block?.title ?? suggestedTitle)
-        _details = State(initialValue: block?.details ?? "")
+        let initialTitle = block?.title ?? suggestedTitle
+        let initialDetails = block?.recordedNotes ?? ""
+        _title = State(initialValue: initialTitle)
+        _details = State(initialValue: initialDetails)
+        _originalTitle = State(initialValue: initialTitle)
+        _originalDetails = State(initialValue: initialDetails)
         _selectedProjectID = State(initialValue: block?.projectID)
         _kind = State(initialValue: block?.kind ?? .focus)
         _start = State(initialValue: resolvedStart)
@@ -84,6 +90,15 @@ struct LogTimeSheet: View {
                                     .font(.subheadline)
                                     .foregroundStyle(theme.textSecondary)
                                     .lineLimit(2...4)
+
+                                if let block, !block.retainedRecordedNotes.isEmpty {
+                                    DisclosureGroup("Other saved notes") {
+                                        ForEach(block.retainedRecordedNotes, id: \.self) { note in
+                                            Text(note).textSelection(.enabled)
+                                        }
+                                    }
+                                    .font(.footnote)
+                                }
 
                                 ProjectPicker(selectedID: $selectedProjectID)
 
@@ -198,7 +213,6 @@ struct LogTimeSheet: View {
             target = PlanBlock(
                 projectID: selectedProjectID,
                 title: trimmed,
-                details: details,
                 plannedStart: start,
                 plannedSeconds: stillHappening
                     ? max(60, Int(now.timeIntervalSince(start)))
@@ -208,12 +222,12 @@ struct LogTimeSheet: View {
             target.isUnplannedTimeLog = true
             context.insert(target)
         }
-        let titleChanged = target.title != trimmed
-        let notesChanged = target.details != details
+        let titleChanged = originalTitle != trimmed
+        let notesChanged = originalDetails != details
         if target.isUnplannedTimeLog {
             target.projectID = selectedProjectID
-            target.title = trimmed
-            target.details = details
+            if block == nil || titleChanged { target.title = trimmed }
+            if block == nil || notesChanged { target.recordedNotes = details }
             target.kind = kind
         }
         target.actualStartedAt = start
@@ -231,7 +245,7 @@ struct LogTimeSheet: View {
             // journal copy. Keep its independent title and reflection notes.
             if !stillHappening, block != nil, let url = context.plannerSidecarURL {
                 do {
-                    let store = DayLedgerStore(storeURL: url)
+                    let store = DayLedgerStore(storeURL: url, container: context.plannerModelContainer)
                     if let previous = try store.load().entries.first(where: { $0.id == target.id }) {
                         var updated = previous
                         if target.isUnplannedTimeLog {

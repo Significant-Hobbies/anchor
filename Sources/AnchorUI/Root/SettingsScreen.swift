@@ -13,6 +13,7 @@ public struct SettingsScreen: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(\.anchorPlatformSync) private var platform
+    @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
     @Query private var goals: [Goal]
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse)
     private var preferences: [AnchorPreferences]
@@ -214,8 +215,8 @@ public struct SettingsScreen: View {
             PreferenceDivider()
             PreferenceInfoRow(
                 systemImage: "hand.raised",
-                title: "Distraction notes stay here",
-                detail: "Grouping uses Apple’s on-device model or built-in rules. The note never enters Hub summaries."
+                title: "Private notes in iCloud",
+                detail: "Checklist and distraction notes sync through your private iCloud. Distraction notes stay out of Hub summaries."
             )
             #if os(macOS)
             PreferenceDivider()
@@ -229,12 +230,13 @@ public struct SettingsScreen: View {
     }
 
     private var dataPreferences: some View {
-        PreferenceGroup("Data & continuity", subtitle: storeKind.storageDescription) {
+        PreferenceGroup {
             PreferenceInfoRow(
                 systemImage: appearanceContinuitySymbol,
-                title: "Anchor data",
+                title: "iCloud sync",
                 detail: storageContinuitySummary
             )
+            .task { await iCloudStatus?.refreshAccount() }
 
             PreferenceDivider()
             PreferenceInfoRow(systemImage: "circle.lefthalf.filled", title: "Appearance",
@@ -265,9 +267,9 @@ public struct SettingsScreen: View {
     private var storageContinuitySummary: String {
         switch storeKind {
         case .persistent:
-            "Private iCloud continuity across your Apple devices."
+            iCloudStatus?.message ?? "Private iCloud sync is starting."
         case .localOnly:
-            "This unsigned build stores data on this device only."
+            "Changes are saved on this device. iCloud sync is unavailable in this session."
         case .inMemory:
             "Temporary data for this session."
         }

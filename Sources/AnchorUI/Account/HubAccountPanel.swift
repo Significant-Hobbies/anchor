@@ -113,7 +113,7 @@ public struct HubAccountPanel: View {
                 symbol: "checkmark.circle"
             )
             boundaryRow(
-                "Distraction notes and learned keywords stay on this device. Calendar and reminder credentials and external integration IDs are never shared with the Hub or connected assistants.",
+                "Distraction notes and learned keywords sync privately through iCloud. Calendar and reminder credentials and external integration IDs are never shared with the Hub or connected assistants.",
                 symbol: "lock.shield"
             )
         }

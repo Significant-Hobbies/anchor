@@ -5,7 +5,7 @@ Plan the day, protect the present, and learn what moved it.
 Plan your day in Today, check off what happened, and edit the actual time when it differs. Analysis shows recurring activities from your recorded days.
 
 Runs on macOS, iOS and Apple Watch from one shared codebase. The app is local-first;
-distraction text always stays on your device.
+distraction text stays within your devices and private iCloud account.
 
 ![Anchor running a focus session](docs/images/session.png)
 
@@ -155,12 +155,13 @@ Tests/            shared tests, no Xcode required
 
 ## Privacy
 
-Distraction notes are the most personal thing in the app, so they never leave the
-device. Tagging and summarising run against Apple's on-device model. SwiftData
-and private CloudKit remain local-first storage. If you explicitly connect
-Significant Hobbies, Anchor also sends only the goal, start and end times,
-focused duration, outcome, and interruption count to your private Significant
-Hobbies Hub. There is no analytics SDK.
+Anchor keeps a local copy and uses your private iCloud database for continuity.
+Checklist notes, actual-entry notes, blocker reasons, and distraction notes use
+encrypted CloudKit attributes. Tagging and summarising run on-device.
+If you explicitly connect Significant Hobbies, session summaries can include
+goal, timing, outcome and interruption count. Private notes and learned
+keywords never enter Hub summaries or the planner sharing transport.
+Google credentials and operating-system permissions are managed on each device.
 
 <!-- portfolio-retained-work:2026-09-07 -->
 ## Retained work from the portfolio review

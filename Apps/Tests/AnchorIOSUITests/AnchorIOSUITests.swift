@@ -639,6 +639,9 @@ final class AnchorIOSUITests: XCTestCase {
         app.buttons.ci("Done").tap()
         app.buttons.ci("Data & continuity").tap()
         XCTAssertTrue(app.staticTexts.ci("Local library").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
+                                                          "iCloud sync is unavailable", "iCloud sync is unavailable")).firstMatch.exists)
+        keepScreenshot(app, named: "anchor-local-continuity-status")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "charcoal focus canvas", "charcoal focus canvas")).firstMatch.exists)
         XCTAssertFalse(app.staticTexts.ci("Talk to your data").exists)
         XCTAssertFalse(app.staticTexts.ci("Database").exists)
