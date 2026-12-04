@@ -99,7 +99,7 @@ struct AnchorSignInScreen: View {
                 } onCompletion: { result in
                     Task { await access.completeSignIn(result) }
                 }
-                .signInWithAppleButtonStyle(theme.isDark ? .white : .black)
+                .signInWithAppleButtonStyle(.white)
                 .frame(maxWidth: 300)
                 .frame(height: 46)
                 .accessibilityIdentifier("anchor.account.apple-sign-in")
