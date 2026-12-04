@@ -85,14 +85,17 @@ public final class AnchorAccountAccess {
         let current = UUID()
         request = current
         let result = await check()
-        guard current == request else { return }
+        guard current == request, !Task.isCancelled else { return }
         state = result
     }
 
     #if DEBUG
     // Only unsigned DebugLocal app shells can opt into test fixtures.
     public static func localDevelopment(mode: Mode, showSignIn: Bool) -> AnchorAccountAccess {
-        AnchorAccountAccess(mode: mode) { showSignIn ? .locked() : .unlocked }
+        let state: State = showSignIn ? .locked() : .unlocked
+        let access = AnchorAccountAccess(mode: mode) { state }
+        access.state = state
+        return access
     }
     #endif
 

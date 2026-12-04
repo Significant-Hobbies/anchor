@@ -114,7 +114,7 @@ private struct VisualCatalogRenderer {
             }
         }
 
-        return [
+        let pages = [
             page("focus-phone", width: 402, height: 874) {
                 FocusScreen(controller: controller)
             },
@@ -197,6 +197,16 @@ private struct VisualCatalogRenderer {
                 AnchorVisualCatalogSheet(.logTime)
             },
         ]
+        #if DEBUG
+        let access = AnchorAccountAccess.localDevelopment(mode: .iCloud, showSignIn: true)
+        return pages + [
+            page("apple-account-mac", width: 1_000, height: 720) {
+                AnchorAccountGate(access: access) { EmptyView() }
+            }
+        ]
+        #else
+        return pages
+        #endif
     }
 
     private func render(_ spec: RenderSpec, to url: URL) throws {
