@@ -8,6 +8,14 @@ import UserNotifications
 struct PlannerStartReminderTests {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    @Test("Planner notifications stay out of demo and isolated test runs")
+    func systemSchedulingUsesTheRealStore() {
+        #expect(PlannerStartReminder.allowsSystemScheduling(environment: [:]))
+        #expect(!PlannerStartReminder.allowsSystemScheduling(environment: ["ANCHOR_DEMO_DATA": "1"]))
+        #expect(!PlannerStartReminder.allowsSystemScheduling(environment: ["ANCHOR_ONBOARDING_DEMO": "1"]))
+        #expect(!PlannerStartReminder.allowsSystemScheduling(environment: ["ANCHOR_STORE_PATH": "/tmp/anchor-test.store"]))
+    }
+
     @MainActor
     @Test func recurringEntryIsScheduledBeforeOpeningItsDay() throws {
         let calendar = Calendar.current

@@ -488,7 +488,7 @@ public struct RootView: View {
 
     private func reconcileStartReminders(_ update: PlannerReminderUpdate) {
         guard storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
-              AnchorExternalSyncPolicy.allowsSessionSynchronization() else { return }
+              PlannerStartReminder.allowsSystemScheduling() else { return }
         notifier?.reconcileStartReminders(update, canRequestPermission: scenePhase == .active)
     }
 

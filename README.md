@@ -26,8 +26,8 @@ distraction text stays within your devices and private iCloud account.
   (`⌘0`). Start, pause, resume, capture and end without opening the main window.
 - **Apple Watch** as a remote: start, pause, and catch the interruption at the
   moment it happens without picking anything up.
-- **Sync** through your own private iCloud database, plus optional Significant
-  Hobbies Hub session summaries after you connect and approve local history.
+- **Sync** through your own private iCloud database. An Apple Account is
+  required to use Anchor.
 - **On-device tagging** — Apple Intelligence sorts goals into themes and
   distractions into categories, so analytics work without you tagging anything.
 - **Analytics** — where your hours go, what interrupts you,
@@ -158,9 +158,6 @@ Tests/            shared tests, no Xcode required
 Anchor keeps a local copy and uses your private iCloud database for continuity.
 Checklist notes, actual-entry notes, blocker reasons, and distraction notes use
 encrypted CloudKit attributes. Tagging and summarising run on-device.
-If you explicitly connect Significant Hobbies, session summaries can include
-goal, timing, outcome and interruption count. Private notes and learned
-keywords never enter Hub summaries or the planner sharing transport.
 Google credentials and operating-system permissions are managed on each device.
 
 <!-- portfolio-retained-work:2026-09-07 -->
@@ -198,7 +195,9 @@ Qualify the signed, app-mediated MCP bridge with explicit access boundaries and 
 
 Original requirements and discussion: [#41](https://github.com/Significant-Hobbies/anchor/issues/41).
 
-### Verify signed Hub authentication and clean account provenance
+### Historical Hub authentication and account provenance
+
+Anchor has since retired the Hub account connection. This section records the earlier build.
 
 Account-scoped queues, fingerprints, versions, cursors and receipts now have
 [headless transport proof](docs/hub-account-qualification-2026-09-07.md), including

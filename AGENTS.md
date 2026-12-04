@@ -13,7 +13,7 @@ under Significant Hobbies (`com.significanthobbies.anchor`).
 - **Private note content syncs through private iCloud only.** The owner approved
   both checklist and distraction notes for this path. Use CloudKit encrypted
   attributes for private continuity records. Keep note content and learned
-  keywords out of Hub transport, telemetry, and cloud models. Tagging and
+  keywords out of telemetry and cloud models. Tagging and
   summarising still run through the on-device `TaggingService`.
 - **On-device intelligence is optional, never required.** Apple Intelligence may be
   ineligible, disabled, or still downloading. Every model path must degrade to

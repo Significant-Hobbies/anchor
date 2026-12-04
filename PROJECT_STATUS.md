@@ -10,24 +10,20 @@ deliberate changes, internal pulls, external interruptions, human needs,
 estimation errors, and honestly unknown gaps without an adherence score.
 
 macOS, iOS and Apple Watch from one shared Swift package, shipping under
-Significant Hobbies. Local-first: distraction notes never leave the device,
-grouping and tagging run against Apple's on-device model, and sync goes through
-the user's own private CloudKit database. Optional Significant Hobbies Hub sync
-sends only finished-session goal, start and end times, focused duration, outcome,
-and interruption count — never distraction text.
+Significant Hobbies. Anchor requires an Apple Account, stores data locally,
+and syncs through the user's private iCloud database. Grouping and tagging use
+Apple’s on-device model.
 
 ## Dependencies
 
-No third-party runtime packages. The app uses Apple platform frameworks plus
-the first-party PersonalSyncKit package:
+The app uses Apple platform frameworks and the shared SwiftUI component library:
 
 - **SwiftData + CloudKit** — storage and private sync
 - **FoundationModels** — on-device tagging, grouping and summaries (optional; falls
   back to built-in rules)
 - **SwiftUI + Swift Charts** — both apps and all analytics
 - **XcodeGen** — generates `Apps/Anchor.xcodeproj` from `Apps/project.yml`
-- **PersonalSyncKit** — optional Better Auth connection plus a durable
-  Cloudflare session-summary outbox; distraction notes are excluded by contract
+- **SaaSMakerUI** — shared SwiftUI components and design tokens on macOS and iOS
 
 Requires macOS 26 / iOS 26 / watchOS 26. Release archives use stable Xcode
 26.6 (`17F113`) and team `8F7LXHTJZR`.

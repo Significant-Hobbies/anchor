@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import Testing
 
 @testable import AnchorCore
@@ -59,6 +60,36 @@ struct FormatTests {
         #expect(container.schema.entities.count == 15)
     }
 
+    @Test("Existing Hub fields survive opening and saving history through the local store")
+    func legacyHubFieldsSurviveNormalSaves() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "anchor-history-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "history.store")
+        let id = UUID()
+
+        try autoreleasepool {
+            let context = ModelContext(try AnchorStore.makeContainer(kind: .localOnly, url: url))
+            let session = FocusSession(id: id, goal: nil, plannedSeconds: 60)
+            session.hubAccountID = "previous-account"
+            session.hubProjectClearIsExplicit = true
+            context.insert(session)
+            try context.save()
+        }
+        try autoreleasepool {
+            let context = ModelContext(try AnchorStore.makeContainer(kind: .localOnly, url: url))
+            let session = try #require(try context.fetch(FetchDescriptor<FocusSession>()).first)
+            session.notes = "Saved in Anchor"
+            try context.save()
+        }
+        let context = ModelContext(try AnchorStore.makeContainer(kind: .localOnly, url: url))
+        let record = try #require(try context.fetch(FetchDescriptor<FocusSession>()).first)
+        #expect(record.id == id)
+        #expect(record.notes == "Saved in Anchor")
+        #expect(record.hubAccountID == "previous-account")
+        #expect(record.hubProjectClearIsExplicit == true)
+    }
+
     @Test("The schema carries the complete CloudKit-safe model set")
     func schemaShape() {
         let names = Set(AnchorStore.schema.entities.map(\.name))
@@ -77,12 +108,8 @@ struct FormatTests {
         #expect(AnchorStore.cloudKitIdentifier == "iCloud.com.significanthobbies.anchor")
     }
 
-    @Test("Persistent storage retains its private CloudKit database until the approved migration")
+    @Test("Persistent storage uses the private CloudKit database")
     func persistentConfiguration() {
-        // Until the shared mirror transport is the approved CloudKit path, the
-        // persistent store must keep syncing through the app's native private
-        // database on every platform. Only explicitly local or in-memory
-        // stores opt out.
         #expect(
             AnchorStore.configuration(kind: .persistent).cloudKitContainerIdentifier
                 == AnchorStore.cloudKitIdentifier

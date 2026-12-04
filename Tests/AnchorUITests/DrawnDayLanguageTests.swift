@@ -167,18 +167,6 @@ struct DrawnDayLanguageTests {
         #expect(onboarding.contains("if !isDemo { savedStep = step.rawValue }"))
     }
 
-    @Test("Google account connection uses the canonical identity origin")
-    func googleConnectionAvoidsTheMarketingRedirect() throws {
-        let repository = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let sync = try source("Sources/AnchorCore/Store/AnchorPlatformSync.swift", in: repository)
-
-        #expect(sync.contains("https://live.significanthobbies.com"))
-        #expect(sync.contains("baseURL: Self.identityURL"))
-    }
-
     private func source(_ path: String, in repository: URL) throws -> String {
         try String(contentsOf: repository.appending(path: path), encoding: .utf8)
     }
