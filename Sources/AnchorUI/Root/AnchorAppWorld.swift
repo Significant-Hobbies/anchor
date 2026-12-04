@@ -79,8 +79,8 @@ public final class AnchorAppWorld {
             context: result.container.mainContext,
             controller: focusController
         )
-        if storeKind != .inMemory, !CloudKitSchemaSeed.isRequested, !DemoData.isRequested,
-           ProcessInfo.processInfo.environment["ANCHOR_STORE_PATH"]?.isEmpty != false {
+        if storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
+           PlannerStartReminder.allowsSystemScheduling() {
             Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))

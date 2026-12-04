@@ -17,18 +17,11 @@ let package = Package(
         .executable(name: "anchor-mcp", targets: ["anchor-mcp"]),
     ],
     dependencies: [
-        .package(
-            url: "https://github.com/Significant-Hobbies/significanthobbies.git",
-            revision: "bca98b34f38db4142583f7ff804b3bb86e764414"
-        ),
         .package(url: "https://github.com/sass-maker/ui-library", exact: "0.1.36"),
     ],
     targets: [
         .target(
             name: "AnchorCore",
-            dependencies: [
-                .product(name: "PersonalSyncKit", package: "significanthobbies"),
-            ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .target(
@@ -47,11 +40,8 @@ let package = Package(
         ),
         .testTarget(
             name: "AnchorCoreTests",
-            dependencies: [
-                "AnchorCore",
-                .product(name: "PersonalSyncKit", package: "significanthobbies"),
-            ],
-            resources: [.copy("Fixtures/LegacyNotes.store"), .copy("Fixtures/AssistantBackendRecords.json"), .copy("Fixtures/WorkerAgentCommand.json"), .copy("Fixtures/WorkerHistoryEdit.json")],
+            dependencies: ["AnchorCore"],
+            resources: [.copy("Fixtures/LegacyNotes.store")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(

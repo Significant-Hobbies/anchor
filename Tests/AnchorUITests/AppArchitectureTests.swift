@@ -59,7 +59,6 @@ struct AppArchitectureTests {
             let source = try String(contentsOf: path, encoding: .utf8)
             #expect(source.contains("AnchorProductRoot(world: world)"))
             #expect(!source.contains("RootView("))
-            #expect(!source.contains("AnchorPlatformSync("))
             #expect(!source.contains("preferredColorScheme"))
         }
     }

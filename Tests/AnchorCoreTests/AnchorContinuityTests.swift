@@ -203,7 +203,7 @@ struct AnchorContinuityTests {
         #expect(try mac.load().legacyAlternates.count == 2)
     }
 
-    @Test func privateLogNotesMigrateAndStayOutOfHubPayloads() throws {
+    @Test func privateLogNotesMigrateWithoutChangingPlanDetails() throws {
         let folder = try fixture()
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("anchor.store")
@@ -211,14 +211,14 @@ struct AnchorContinuityTests {
         let log = PlanBlock(title: "Recorded", details: "Private actual note", plannedStart: Date(), plannedSeconds: 900)
         log.isUnplannedTimeLog = true
         context.insert(log)
+        let plan = PlanBlock(title: "Planned", details: "Planned context", plannedStart: Date(), plannedSeconds: 900)
+        context.insert(plan)
         try context.save()
 
-        #expect(PlanBlockPayload(log).details.isEmpty)
         try AnchorStore.migratePrivateNotes(in: context)
         #expect(log.details.isEmpty && log.recordedNotes == "Private actual note")
-        #expect(PlanBlockPayload(log).details.isEmpty)
         let actual = DayLedgerEntry(title: log.title, start: log.plannedStart, end: log.plannedEnd, notes: log.recordedNotes)
-        #expect(PlanBlockPayload(actual.scheduledCopy(startingAt: actual.start)).details.isEmpty)
+        #expect(actual.scheduledCopy(startingAt: actual.start).details.isEmpty)
         log.details = "Late edit from an older app"
         try context.save()
         try AnchorStore.migratePrivateNotes(in: context)
@@ -233,8 +233,7 @@ struct AnchorContinuityTests {
         try AnchorStore.migratePrivateNotes(in: context)
         #expect(log.recordedNotes.isEmpty)
         #expect(log.retainedRecordedNotes == ["Late edit from an older app", "Another old app edit after clearing"])
-        let plan = PlanBlock(title: "Planned", details: "Shared plan context", plannedStart: Date(), plannedSeconds: 900)
-        #expect(PlanBlockPayload(plan).details == "Shared plan context")
+        #expect(plan.details == "Planned context")
     }
 
     @Test func privatePayloadsUseEncryptedCloudKitAttributes() throws {

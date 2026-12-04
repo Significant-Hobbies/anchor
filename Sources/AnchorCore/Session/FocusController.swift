@@ -30,7 +30,6 @@ public final class FocusController {
 
     public private(set) var lastError: String?
 
-    private let hubOwner: @MainActor () -> String?
     private let context: ModelContext
     private let persistContext: @MainActor (ModelContext) throws -> Void
     private let tagger: TaggingService
@@ -47,12 +46,10 @@ public final class FocusController {
         tagger: TaggingService = TaggingService(),
         completionNotifier: any SessionCompletionNotifying = NoopSessionCompletionNotifier(),
         liveActivityCoordinator: any LiveActivityCoordinating = NoopLiveActivityCoordinator(),
-        hubOwner: @escaping @MainActor () -> String? = { nil },
         persistContext: @escaping @MainActor (ModelContext) throws -> Void = { try AnchorStore.save($0) }
     ) {
         self.context = context
         self.persistContext = persistContext
-        self.hubOwner = hubOwner
         self.tagger = tagger
         self.completionNotifier = completionNotifier
         self.liveActivityCoordinator = liveActivityCoordinator
@@ -193,7 +190,6 @@ public final class FocusController {
             plannedSeconds: max(0, minutes * 60),
             startedAt: Date()
         )
-        new.hubAccountID = hubOwner()
         context.insert(new)
         let previousBlock = planBlock.map { ($0.sessionID, $0.actualStartedAt, $0.stateRaw, $0.updatedAt) }
         var replan: DivergenceEvent?
