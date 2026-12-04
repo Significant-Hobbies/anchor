@@ -62,17 +62,7 @@ private struct VisualCatalogRenderer {
         DemoData.seedIfNeeded(into: context)
         seedCurrentDay(into: context)
         let controller = FocusController(context: context)
-        let platform = AnchorPlatformSync(
-            context: context,
-            enabled: false,
-            sessionSynchronizationEnabled: false
-        )
-
-        let specs = renderSpecs(
-            container: container,
-            controller: controller,
-            platform: platform
-        )
+        let specs = renderSpecs(container: container, controller: controller)
         var pages: [Manifest.Page] = []
 
         for spec in specs {
@@ -102,8 +92,7 @@ private struct VisualCatalogRenderer {
 
     private func renderSpecs(
         container: ModelContainer,
-        controller: FocusController,
-        platform: AnchorPlatformSync
+        controller: FocusController
     ) -> [RenderSpec] {
         func page(
             _ name: String,
@@ -119,14 +108,13 @@ private struct VisualCatalogRenderer {
                         .anchorTheme()
                         .environment(\.horizontalSizeClass, horizontalSizeClass)
                         .environment(\.anchorWorkspaceMaxWidth, min(width, 960))
-                        .environment(\.anchorPlatformSync, platform)
                         .preferredColorScheme(.dark)
                         .frame(width: width, height: height)
                 )
             }
         }
 
-        return [
+        let pages = [
             page("focus-phone", width: 402, height: 874) {
                 FocusScreen(controller: controller)
             },
@@ -209,6 +197,16 @@ private struct VisualCatalogRenderer {
                 AnchorVisualCatalogSheet(.logTime)
             },
         ]
+        #if ANCHOR_LOCAL_ONLY
+        let access = AnchorAccountAccess.localDevelopment(mode: .iCloud, showSignIn: true)
+        return [
+            page("apple-account-mac", width: 1_000, height: 720) {
+                AnchorAccountGate(access: access) { EmptyView() }
+            }
+        ] + pages
+        #else
+        return pages
+        #endif
     }
 
     private func render(_ spec: RenderSpec, to url: URL) throws {

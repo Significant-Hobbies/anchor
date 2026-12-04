@@ -58,7 +58,6 @@ let package = Package(
             name: "AnchorUITests",
             dependencies: [
                 "AnchorUI",
-                .product(name: "PersonalSyncKit", package: "significanthobbies"),
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
