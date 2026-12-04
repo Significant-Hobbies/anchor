@@ -24,7 +24,6 @@ public final class AnchorAppWorld {
     let notifier: SystemSessionCompletionNotifier
     public let controller: FocusController
     public let storeKind: AnchorStore.StoreKind
-    public let platform: AnchorPlatformSync
     fileprivate let iCloudStatus: AnchorICloudSyncStatus?
     public let navigation: AnchorNavigationModel
 
@@ -59,44 +58,29 @@ public final class AnchorAppWorld {
             DemoData.seedIfNeeded(into: result.container.mainContext)
         }
 
-        let hubOwner: @MainActor () -> String? = {
-            guard AnchorExternalSyncPolicy.allowsSessionSynchronization() else { return nil }
-            return try? HubHistoryOwnershipStore(directory: AnchorStore.storeURL().deletingLastPathComponent()).owner()
-        }
         let notifier = SystemSessionCompletionNotifier()
         self.notifier = notifier
         #if os(iOS)
         let focusController = FocusController(
             context: result.container.mainContext,
             completionNotifier: notifier,
-            liveActivityCoordinator: ActivityKitLiveActivityCoordinator(),
-            hubOwner: hubOwner
+            liveActivityCoordinator: ActivityKitLiveActivityCoordinator()
         )
         #else
         let focusController = FocusController(
             context: result.container.mainContext,
-            completionNotifier: notifier,
-            hubOwner: hubOwner
+            completionNotifier: notifier
         )
         #endif
         controller = focusController
-
-        // The actual store kind gates external sync: a local-only or failed
-        // preflight fallback must never start the Hub account runtime.
-        platform = AnchorPlatformSync(
-            context: result.container.mainContext,
-            storeKind: result.kind
-        )
-
-        platform.attachFocusController(focusController)
 
         #if os(macOS)
         machineActivityMonitor = MachineActivityMonitor(
             context: result.container.mainContext,
             controller: focusController
         )
-        if storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
-           AnchorExternalSyncPolicy.allowsSessionSynchronization() {
+        if storeKind != .inMemory, !CloudKitSchemaSeed.isRequested, !DemoData.isRequested,
+           ProcessInfo.processInfo.environment["ANCHOR_STORE_PATH"]?.isEmpty != false {
             Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))
@@ -163,22 +147,14 @@ public struct AnchorProductRoot: View {
             notifier: world.notifier
         )
             .anchorAppearance()
-            .environment(\.anchorPlatformSync, world.platform)
             .environment(world.iCloudStatus)
             .task {
                 world.importPlannerData()
-                await world.platform.restoreAndSynchronize()
             }
             .task(id: scenePhase) {
                 if scenePhase == .active { await world.iCloudStatus?.refreshAccount() }
             }
-            .task(id: scenePhase) {
-                guard scenePhase == .active else { return }
-                while !Task.isCancelled {
-                    if world.platform.isPlannerSharingEnabled { await world.platform.synchronize() }
-                    try? await Task.sleep(for: .seconds(15))
-                }
-            }
+
     }
 }
 
@@ -227,6 +203,8 @@ private final class MachineActivityMonitor {
             }
         }
     }
+
+    deinit { task?.cancel() }
 
     private func sample(at timestamp: Date = Date()) {
         guard let controller else { return }

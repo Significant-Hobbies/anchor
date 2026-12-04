@@ -111,6 +111,23 @@ final class AnchorIOSUITests: XCTestCase {
         keepScreenshot(app, named: "anchor-focus-history-after-relaunch")
     }
 
+    #if ANCHOR_LOCAL_ONLY
+    func testAppleSignInPrecedesPlannerAndOnboarding() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-locked-ui-\(UUID().uuidString).store"
+        app.launchEnvironment["ANCHOR_TEST_APPLE_GATE"] = "1"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["anchor.account.required"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["anchor.account.apple-sign-in"].exists)
+        XCTAssertFalse(app.tabBars.buttons.ci("Today").exists)
+        XCTAssertFalse(app.buttons.ci("Continue locally").exists)
+        XCTAssertFalse(app.buttons.ci("Continue with Google").exists)
+        keepScreenshot(app, named: "anchor-apple-account-required")
+    }
+    #endif
+
     func testInterruptionFirstOnboardingStartsARealSession() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-onboarding-ui-\(UUID().uuidString).store"
@@ -125,17 +142,6 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.ci("What do you want that time to make room for?").waitForExistence(timeout: 4))
         app.buttons.matching(NSPredicate(format: "label ==[c] %@", "More creativity")).firstMatch.tap()
         app.buttons.ci("Continue").tap()
-
-        XCTAssertTrue(app.staticTexts.ci("One account for your Significant Hobbies.").waitForExistence(timeout: 5))
-        #if ANCHOR_LOCAL_ONLY
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        XCTAssertTrue(app.descendants(matching: .any)["anchor.hub.unavailable"].exists)
-        #else
-        XCTAssertTrue(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertTrue(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        #endif
-        app.buttons.ci("anchor.onboarding.hub-continue-locally").tap()
 
         XCTAssertTrue(app.staticTexts.ci("Protect one thing.").waitForExistence(timeout: 5))
         let goal = app.textFields.ci("Your focus goal")

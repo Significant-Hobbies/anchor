@@ -64,37 +64,6 @@ struct DrawnDayLanguageTests {
         #expect(settings.contains("anchor.settings.calendars"))
     }
 
-    @Test("Onboarding and Settings share one optional private Hub account experience")
-    func accountJourneyUsesOneSharedPanel() throws {
-        let repository = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-
-        let account = try source(
-            "Sources/AnchorUI/Account/HubAccountPanel.swift",
-            in: repository
-        )
-        let onboarding = try source(
-            "Sources/AnchorUI/Onboarding/AnchorOnboardingView.swift",
-            in: repository
-        )
-        let settings = try source("Sources/AnchorUI/Root/SettingsScreen.swift", in: repository)
-        #expect(account.contains("public struct HubAccountPanel"))
-        #expect(account.contains("anchor.hub.delete-account"))
-        #expect(account.contains("delete account permanently"))
-        #expect(account.contains("goal, timing, outcome, and interruption count"))
-        #expect(account.contains("Image(\"GoogleSignInMark\")"))
-        #expect(account.contains("nativeAppleSignInAvailable"))
-        #expect(account.contains("SecTaskCopyValueForEntitlement"))
-        #expect(account.contains("Connect your Hub account"))
-        #expect(onboarding.contains("presentation: .onboarding"))
-        #expect(onboarding.contains("continue locally"))
-        #expect(settings.contains("presentation: .settings"))
-        #expect(!onboarding.contains("SignInWithAppleButton"))
-        #expect(!settings.contains("SignInWithAppleButton"))
-    }
-
     @Test("Onboarding centers responsively and Mac keeps native window chrome")
     func onboardingUsesViewportCenterAndNativeMacChrome() throws {
         let repository = URL(fileURLWithPath: #filePath)

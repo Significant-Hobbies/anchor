@@ -8,7 +8,6 @@ public struct AnchorOnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var context
-    @Environment(\.anchorPlatformSync) private var platform
     @Query private var profiles: [BehaviorProfile]
     @AppStorage("anchor.onboarding.unified-step.v2") private var savedUnifiedStep = 0
     @AppStorage("anchor.onboarding.goal.v2") private var savedGoal = ""
@@ -38,7 +37,6 @@ public struct AnchorOnboardingView: View {
         // Keep rehearsal at 5 so an owner who paused the previous onboarding
         // build does not resume on a different screen after this new stage ships.
         case rehearsal = 5
-        case account = 6
     }
 
     public init(
@@ -61,7 +59,6 @@ public struct AnchorOnboardingView: View {
                         case .welcome: mergedWelcomeStep
                         case .patterns: patternsStep
                         case .directions: directionsStep
-                        case .account: accountStep
                         case .rehearsal:
                             switch rehearsal.step {
                             case .goal: goalStep
@@ -71,7 +68,7 @@ public struct AnchorOnboardingView: View {
                             }
                         }
                     }
-                    .frame(maxWidth: unifiedStep == .account ? 900 : 620)
+                    .frame(maxWidth: 620)
                     .frame(
                         maxWidth: .infinity,
                         minHeight: max(0, proxy.size.height - Space.xxl),
@@ -99,8 +96,8 @@ public struct AnchorOnboardingView: View {
                 rehearsal = OnboardingRehearsal()
             } else {
                 restoreProfile()
-                // Owners paused in the retired habit setup continue with the next step.
-                unifiedStep = (3...4).contains(savedUnifiedStep) ? .account : UnifiedStep(rawValue: savedUnifiedStep) ?? .welcome
+                // Resume retired setup steps at interruption practice.
+                unifiedStep = (3...6).contains(savedUnifiedStep) ? .rehearsal : UnifiedStep(rawValue: savedUnifiedStep) ?? .welcome
                 restore()
             }
         }
@@ -146,7 +143,7 @@ public struct AnchorOnboardingView: View {
 
     private var patternsStep: some View {
         VStack(spacing: Space.lg) {
-            onboardingProgress("1 OF 4 · OPTIONAL")
+            onboardingProgress("1 OF 3 · OPTIONAL")
             VStack(spacing: Space.xs) {
                 Text("what tends to take more time than you want?")
                     .font(.largeTitle.weight(.semibold))
@@ -189,7 +186,7 @@ public struct AnchorOnboardingView: View {
 
     private var directionsStep: some View {
         VStack(spacing: Space.lg) {
-            onboardingProgress("2 OF 4 · OPTIONAL")
+            onboardingProgress("2 OF 3 · OPTIONAL")
             VStack(spacing: Space.xs) {
                 Text("what do you want that time to make room for?")
                     .font(.largeTitle.weight(.semibold))
@@ -222,7 +219,7 @@ public struct AnchorOnboardingView: View {
                 profileSaveFailure
                 Button(desiredDirections.isEmpty ? "continue without choosing" : "continue") {
                     if persistProfile() {
-                        moveUnified(to: .account)
+                        moveUnified(to: .rehearsal)
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
@@ -240,88 +237,9 @@ public struct AnchorOnboardingView: View {
         [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 260 : 150, maximum: 280), spacing: Space.sm)]
     }
 
-    private var accountStep: some View {
-        VStack(spacing: Space.lg) {
-            onboardingProgress("3 OF 4 · OPTIONAL ACCOUNT")
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: Space.xxl) {
-                    accountHero
-                        .frame(maxWidth: 350)
-                    accountDecision
-                        .frame(maxWidth: 440)
-                }
-                .frame(minWidth: 760)
-
-                VStack(spacing: Space.lg) {
-                    accountHero
-                    accountDecision
-                }
-            }
-        }
-    }
-
-    private var accountHero: some View {
-        VStack(spacing: Space.lg) {
-            Image("TodayDoodle")
-                .resizable()
-                .scaledToFit()
-                .frame(maxHeight: 142)
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel("A hand-drawn day moves through a connected sequence of plans.")
-
-            VStack(spacing: Space.xs) {
-                Text("one account for your significant hobbies.")
-                    .font(.largeTitle.weight(.semibold))
-                    .foregroundStyle(theme.textPrimary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Hub is the private home for your Significant Hobbies. Connect so finished work from Anchor appears there — or keep everything local and decide later.")
-                    .font(.body)
-                    .foregroundStyle(theme.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var accountDecision: some View {
-        VStack(spacing: Space.sm) {
-            Card(padding: Space.lg) {
-                HubAccountPanel(platform: platform, presentation: .onboarding)
-            }
-
-            if platform?.account?.isSignedIn == true {
-                Button("continue to interruption practice") {
-                    moveUnified(to: .rehearsal)
-                }
-                .buttonStyle(PrimaryButtonStyle(expands: false))
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("anchor.onboarding.hub-continue-connected")
-            } else {
-                Button("continue locally") {
-                    moveUnified(to: .rehearsal)
-                }
-                .buttonStyle(QuietButtonStyle(expands: false))
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("anchor.onboarding.hub-continue-locally")
-
-                Text("No account is required. You can connect from Settings whenever you want.")
-                    .font(.footnote)
-                    .foregroundStyle(theme.textTertiary)
-                    .multilineTextAlignment(.center)
-            }
-
-            Button("back") {
-                moveUnified(to: .directions)
-            }
-                .buttonStyle(QuietButtonStyle(expands: false))
-                .frame(maxWidth: .infinity)
-        }
-    }
-
     private var goalStep: some View {
         VStack(spacing: Space.lg) {
-            onboardingProgress("4 OF 4 · QUICK REHEARSAL")
+            onboardingProgress("3 OF 3 · QUICK REHEARSAL")
             Image("AnchorOnboarding")
                 .resizable()
                 .scaledToFit()
@@ -450,7 +368,7 @@ public struct AnchorOnboardingView: View {
                     Text(rehearsal.goal).font(.title3.weight(.semibold))
                         .foregroundStyle(theme.textPrimary)
                         .multilineTextAlignment(.center)
-                    Text("The practice interruption was discarded. Your real captures stay local and appear in Analysis.")
+                    Text("The practice interruption was discarded. Real captures appear in Analysis.")
                         .font(.footnote)
                         .foregroundStyle(theme.textSecondary)
                         .multilineTextAlignment(.center)
@@ -461,7 +379,6 @@ public struct AnchorOnboardingView: View {
             VStack(alignment: .leading, spacing: Space.sm) {
                 Label("apple intelligence groups locally when available; built-in rules work without it.", systemImage: "apple.intelligence")
                 Label("icloud keeps your anchor data available on your mac, iphone, and apple watch.", systemImage: "icloud")
-                Label("significant hobbies hub is optional and receives only finished session summaries — never distraction notes.", systemImage: "person.crop.circle.badge.checkmark")
                 Label("apple watch is a remote for start, pause, and capture — no second setup flow.", systemImage: "applewatch")
             }
             .font(.footnote)
@@ -537,9 +454,7 @@ public struct AnchorOnboardingView: View {
         switch ProcessInfo.processInfo.environment["ANCHOR_ONBOARDING_INITIAL_STEP"] {
         case "patterns": .patterns
         case "directions": .directions
-        case "replacements", "schedule": .account
-        case "account": .account
-        case "rehearsal": .rehearsal
+        case "replacements", "schedule", "account", "rehearsal": .rehearsal
         default: .welcome
         }
     }

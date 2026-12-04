@@ -434,17 +434,6 @@ final class AnchorMacUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label ==[c] %@", "More creativity")).firstMatch.click()
         app.buttons.ci("Continue").click()
 
-        XCTAssertTrue(app.staticTexts.ci("One account for your Significant Hobbies.").waitForExistence(timeout: 4))
-        #if ANCHOR_LOCAL_ONLY
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        XCTAssertTrue(app.descendants(matching: .any)["anchor.hub.unavailable"].exists)
-        #else
-        XCTAssertTrue(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertTrue(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        #endif
-        app.buttons.ci("anchor.onboarding.hub-continue-locally").click()
-
         XCTAssertTrue(app.staticTexts.ci("Protect one thing.").waitForExistence(timeout: 4))
 
         let goal = app.textFields.firstMatch

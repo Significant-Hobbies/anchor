@@ -12,7 +12,6 @@ import SwiftUI
 public struct SettingsScreen: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
-    @Environment(\.anchorPlatformSync) private var platform
     @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
     @Query private var goals: [Goal]
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse)
@@ -133,7 +132,6 @@ public struct SettingsScreen: View {
                             case .calendar:
                                 CalendarSettings(coordinator: calendarCoordinator, inSheet: true)
                             case .privacy:
-                                hubPreferences
                                 privacyPreferences
                             case .data:
                                 dataPreferences
@@ -216,7 +214,7 @@ public struct SettingsScreen: View {
             PreferenceInfoRow(
                 systemImage: "hand.raised",
                 title: "Private notes in iCloud",
-                detail: "Checklist and distraction notes sync through your private iCloud. Distraction notes stay out of Hub summaries."
+                detail: "Checklist and distraction notes sync through your private iCloud."
             )
             #if os(macOS)
             PreferenceDivider()
@@ -248,19 +246,6 @@ public struct SettingsScreen: View {
                 title: "Local library",
                 detail: "\(goals.count) goal\(goals.count == 1 ? "" : "s") in this store."
             )
-        }
-    }
-
-    @ViewBuilder
-    private var hubPreferences: some View {
-        if let platform {
-            PreferenceGroup(
-                "Significant Hobbies Hub",
-                subtitle: "One optional account across the family"
-            ) {
-                HubAccountPanel(platform: platform, presentation: .settings)
-                    .padding(Space.md)
-            }
         }
     }
 

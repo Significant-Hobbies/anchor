@@ -8,11 +8,11 @@ import SwiftUI
 /// point is that the timer stays reachable while you work in something else.
 @main
 struct AnchorMacApp: App {
-    @State private var world: AnchorAppWorld
+    @State private var access = makeAnchorAccountAccess(mode: AnchorAccountAccess.macMode)
+    @State private var world: AnchorAppWorld?
     @Environment(\.openWindow) private var openWindow
 
     init() {
-        _world = State(initialValue: makeAnchorAppWorld())
         AnchorSystemDiagnostics.start()
     }
 
@@ -23,45 +23,58 @@ struct AnchorMacApp: App {
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
+    private var unlockedWorld: AnchorAppWorld? { access.isUnlocked ? world : nil }
+
     var body: some Scene {
         // Identified so the menu-bar panel can raise it with `openWindow(id:)`.
         Window("Anchor", id: "main") {
-            AnchorProductRoot(world: world)
-                .task {
-                    // Register after launch so SwiftData's CloudKit mirror can
-                    // receive silent pushes while the Mac app stays open.
-                    NSApplication.shared.registerForRemoteNotifications()
+            AnchorAccountGate(access: access) {
+                if let world = unlockedWorld {
+                    AnchorProductRoot(world: world)
+                        .modelContainer(world.container)
+                        .task {
+                            NSApplication.shared.registerForRemoteNotifications()
+                        }
                 }
-                .frame(minWidth: 720, minHeight: 560)
+            }
+            .onChange(of: access.isUnlocked, initial: true) { _, unlocked in
+                if unlocked {
+                    if world == nil { world = makeAnchorAppWorld() }
+                } else {
+                    world = nil
+                }
+            }
+            .frame(minWidth: 720, minHeight: 560)
         }
         .defaultSize(width: 1_000, height: 720)
-        .modelContainer(world.container)
         .commands {
             AnchorNavigationCommands(
-                navigation: world.navigation,
+                navigation: unlockedWorld?.navigation,
                 openMainWindow: openMainWindow
             )
 
             CommandMenu("Focus") {
                 Button("Lock a Distraction") {
-                    world.controller.beginManualCapture()
+                    unlockedWorld?.controller.beginManualCapture()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-                .disabled(!world.controller.hasSession)
+                .disabled(unlockedWorld?.controller.hasSession != true)
 
                 Divider()
 
-                Button(world.controller.isPaused ? "Resume Session" : "Pause Session") {
-                    world.controller.isPaused ? world.controller.resume() : world.controller.pause()
+                Button(unlockedWorld?.controller.isPaused == true ? "Resume Session" : "Pause Session") {
+                    if let controller = unlockedWorld?.controller {
+                        controller.isPaused ? controller.resume() : controller.pause()
+                    }
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(!world.controller.hasSession)
+                .disabled(unlockedWorld?.controller.hasSession != true)
 
                 Button("End Session") {
-                    world.controller.end(reason: .endedEarly)
+                    unlockedWorld?.controller.end(reason: .endedEarly)
                 }
                 .keyboardShortcut(".", modifiers: .command)
-                .disabled(!world.controller.hasSession)
+                .disabled(unlockedWorld?.controller.hasSession != true)
             }
         }
 
@@ -69,56 +82,68 @@ struct AnchorMacApp: App {
         // whose menu bar is already full — and it keeps the mini UI reachable
         // when the menu-bar item is hidden behind the overflow chevron.
         Window("Mini Timer", id: "compact") {
-            CompactPanel(
-                controller: world.controller,
-                onOpenWindow: { openMainWindow() }
-            )
-            .anchorAppearance()
-            .modelContainer(world.container)
+            compactPanel()
         }
         .windowResizability(.contentSize)
         .defaultPosition(.topTrailing)
         .keyboardShortcut("0", modifiers: .command)
 
         MenuBarExtra {
-            CompactPanel(
-                controller: world.controller,
-                onOpenWindow: { openMainWindow() },
-                onQuit: { NSApplication.shared.terminate(nil) }
-            )
-            .anchorAppearance()
-            .modelContainer(world.container)
+            compactPanel(onQuit: { NSApplication.shared.terminate(nil) })
         } label: {
-            MenuBarLabel(controller: world.controller)
+            MenuBarLabel(controller: unlockedWorld?.controller)
         }
         .menuBarExtraStyle(.window)
+    }
+
+    @ViewBuilder
+    private func compactPanel(onQuit: (() -> Void)? = nil) -> some View {
+        if let world = unlockedWorld {
+            CompactPanel(controller: world.controller, onOpenWindow: openMainWindow, onQuit: onQuit)
+                .anchorAppearance()
+                .modelContainer(world.container)
+        } else {
+            VStack(spacing: Space.sm) {
+                Button("Sign in to Anchor", action: openMainWindow)
+                if let onQuit {
+                    Button("Quit Anchor", action: onQuit)
+                }
+            }
+            .padding(Space.md)
+        }
     }
 }
 
 private struct AnchorNavigationCommands: Commands {
-    let navigation: AnchorNavigationModel
+    let navigation: AnchorNavigationModel?
     let openMainWindow: () -> Void
 
     var body: some Commands {
         CommandMenu("Navigate") {
             Button("Focus timer") { route(to: .focus) }
                 .keyboardShortcut("1", modifiers: .command)
+                .disabled(navigation == nil)
             Button("Today") { route(to: .today) }
                 .keyboardShortcut("2", modifiers: .command)
+                .disabled(navigation == nil)
             Button("Analysis") { route(to: .history) }
                 .keyboardShortcut("4", modifiers: .command)
+                .disabled(navigation == nil)
         }
 
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") {
+                guard let navigation else { return }
                 navigation.showSettings()
                 openMainWindow()
             }
                 .keyboardShortcut(",", modifiers: .command)
+            .disabled(navigation == nil)
         }
     }
 
     private func route(to tab: AnchorTab) {
+        guard let navigation else { return }
         navigation.select(tab)
         openMainWindow()
     }
@@ -127,10 +152,10 @@ private struct AnchorNavigationCommands: Commands {
 /// What sits in the menu bar. Shows the countdown while running so you never
 /// have to switch windows to know where you are.
 struct MenuBarLabel: View {
-    let controller: FocusController
+    let controller: FocusController?
 
     var body: some View {
-        if controller.hasSession {
+        if let controller, controller.hasSession {
             let seconds = controller.session?.account.isOpenEnded == true
                 ? controller.elapsed
                 : controller.remaining
