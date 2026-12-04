@@ -163,6 +163,13 @@ goal, timing, outcome and interruption count. Private notes and learned
 keywords never enter Hub summaries or the planner sharing transport.
 Google credentials and operating-system permissions are managed on each device.
 
+Signed Anchor builds keep recent recovery checkpoints on the device. Settings →
+Data & continuity → Save recovery copy exports a selected SQLite snapshot,
+including private notes. To inspect it on a Mac, launch Anchor with
+`ANCHOR_STORE_PATH` set to a duplicate of the exported file. An explicit store
+path opens locally without iCloud or Hub. Recovery files are never replayed into
+an active iCloud library.
+
 <!-- portfolio-retained-work:2026-09-07 -->
 ## Retained work from the portfolio review
 

@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 /// platforms — one save path instead of an `NSSavePanel` on the Mac and a share
 /// sheet on the phone.
 public struct ExportDocument: FileDocument {
-    public static var readableContentTypes: [UTType] { [.spreadsheet, .commaSeparatedText, .json] }
-    public static var writableContentTypes: [UTType] { [.spreadsheet, .commaSeparatedText, .json] }
+    public static var readableContentTypes: [UTType] { [.spreadsheet, .commaSeparatedText, .json, .database] }
+    public static var writableContentTypes: [UTType] { [.spreadsheet, .commaSeparatedText, .json, .database] }
 
     public var data: Data
     public var contentType: UTType

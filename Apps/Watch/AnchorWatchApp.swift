@@ -31,14 +31,20 @@ struct AnchorWatchApp: App {
 final class AnchorWatchWorld {
     let container: ModelContainer
     let controller: FocusController
+    private let recoveryCheckpoint: AnchorRecoveryCheckpoint?
 
     init() {
         #if ANCHOR_LOCAL_ONLY
-        let (container, _) = AnchorStore.makeLocalResilientContainer()
+        let (container, kind) = AnchorStore.makeLocalResilientContainer()
         #else
-        let (container, _) = AnchorStore.makeResilientContainer()
+        let (container, kind) = AnchorStore.makeResilientContainer()
         #endif
         self.container = container
+        if kind == .persistent, let url = container.configurations.first?.url {
+            recoveryCheckpoint = AnchorRecoveryCheckpoint(container: container, storeURL: url)
+        } else {
+            recoveryCheckpoint = nil
+        }
         if DemoData.isRequested {
             DemoData.seedIfNeeded(into: container.mainContext)
         }
