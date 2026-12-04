@@ -12,7 +12,7 @@ struct AnchorRecoveryCheckpointTests {
 
         let container = try AnchorStore.makeContainer(kind: .localOnly, url: store)
         try AnchorRecoveryCheckpoint.bootstrap(storeURL: store)
-        let checkpoint = AnchorRecoveryCheckpoint(container: container, storeURL: store)
+        let checkpoint = try #require(AnchorRecoveryCheckpoint(container: container))
         defer { withExtendedLifetime(checkpoint) {} }
 
         let context = container.mainContext
@@ -43,6 +43,22 @@ struct AnchorRecoveryCheckpointTests {
         #expect(try restoredPlanner.load().note(on: date, for: item) == "Private note written offline")
         #expect(try context.fetch(FetchDescriptor<PlanBlock>()).isEmpty)
         #expect(try checklist.load().note(on: date, for: item) == nil)
+    }
+
+    @Test func reopeningCapturesWritesMadeBeforeTheSaveObserverWasAttached() throws {
+        let store = try fixture()
+        defer { try? FileManager.default.removeItem(at: store.deletingLastPathComponent()) }
+        let container = try AnchorStore.makeContainer(kind: .localOnly, url: store)
+        let context = container.mainContext
+        try AnchorRecoveryCheckpoint.bootstrap(storeURL: store)
+
+        context.insert(Goal(title: "Saved before the app closed"))
+        try context.save()
+        try AnchorRecoveryCheckpoint.bootstrap(storeURL: store)
+
+        let latest = try #require(AnchorRecoveryCheckpoint.availableCopies(for: store).first).url
+        let recovery = try AnchorRecoveryCheckpoint.openCopy(at: latest)
+        #expect(try recovery.mainContext.fetch(FetchDescriptor<Goal>()).map(\.title) == ["Saved before the app closed"])
     }
 
     @Test func failedCopyLeavesTheLastGoodCheckpointAvailable() throws {

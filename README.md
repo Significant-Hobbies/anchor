@@ -167,8 +167,7 @@ Signed Anchor builds keep recent recovery checkpoints on the device. Settings â†
 Data & continuity â†’ Save recovery copy exports a selected SQLite snapshot,
 including private notes. To inspect it on a Mac, launch Anchor with
 `ANCHOR_STORE_PATH` set to a duplicate of the exported file. An explicit store
-path opens locally without iCloud or Hub. Recovery files are never replayed into
-an active iCloud library.
+path opens locally without iCloud or Hub. The recovery file opens as a separate local library.
 
 <!-- portfolio-retained-work:2026-09-07 -->
 ## Retained work from the portfolio review

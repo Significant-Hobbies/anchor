@@ -40,11 +40,7 @@ final class AnchorWatchWorld {
         let (container, kind) = AnchorStore.makeResilientContainer()
         #endif
         self.container = container
-        if kind == .persistent, let url = container.configurations.first?.url {
-            recoveryCheckpoint = AnchorRecoveryCheckpoint(container: container, storeURL: url)
-        } else {
-            recoveryCheckpoint = nil
-        }
+        recoveryCheckpoint = kind == .persistent ? AnchorRecoveryCheckpoint(container: container) : nil
         if DemoData.isRequested {
             DemoData.seedIfNeeded(into: container.mainContext)
         }

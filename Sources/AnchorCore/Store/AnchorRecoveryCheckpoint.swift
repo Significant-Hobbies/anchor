@@ -14,20 +14,19 @@ public final class AnchorRecoveryCheckpoint: Sendable {
 
     /// Observe SwiftData's local saves, including autosave and fresh model
     /// contexts used by checklist and ledger writes.
-    public init(container: ModelContainer, storeURL: URL) {
+    public init?(container: ModelContainer) {
+        guard let configuration = container.configurations.first, !configuration.isStoredInMemoryOnly else { return nil }
         let id = ObjectIdentifier(container)
-        let location = storeURL
+        let location = configuration.url
         let center = NotificationCenter.default
-        // The callbacks share a single lock, and capture no model objects.
-        let lock = NSLock()
         observers = [
             center.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { note in
                 guard let context = note.object as? ModelContext, ObjectIdentifier(context.container) == id else { return }
-                do { try lock.withLock { try Self.capture(storeURL: location) } }
+                do { try Self.capture(storeURL: location) }
                 catch { Self.logger.error("Could not refresh the local recovery copy.") }
             },
             center.addObserver(forName: .CKAccountChanged, object: nil, queue: nil) { _ in
-                do { try lock.withLock { try Self.preserveBeforeAccountChange(storeURL: location) } }
+                do { try Self.preserveBeforeAccountChange(storeURL: location) }
                 catch { Self.logger.error("Could not preserve the recovery copy on iCloud account change.") }
             },
         ]
@@ -37,13 +36,18 @@ public final class AnchorRecoveryCheckpoint: Sendable {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
-    /// The app uses a fresh file for its initial checkpoint. Keep an earlier
-    /// checkpoint across launch, since CloudKit may already have reset the
-    /// main store on the previous run.
+    /// Capture a store changed since the last checkpoint while it is still
+    /// open locally, before attaching iCloud. The prior complete snapshot
+    /// remains available if the store had already been cleared.
     static func bootstrap(storeURL: URL) throws {
-        let working = directory(for: storeURL).appending(path: "Current.store")
-        if !FileManager.default.fileExists(atPath: working.path) {
-            try capture(storeURL: storeURL)
+        try withRecoveryDirectory(for: storeURL) { folder in
+            let working = folder.appending(path: "Current.store")
+            let captured = modificationDate(of: working) ?? .distantPast
+            let lastWrite = max(modificationDate(of: storeURL) ?? .distantPast,
+                                modificationDate(of: URL(fileURLWithPath: storeURL.path + "-wal")) ?? .distantPast)
+            if captured < lastWrite {
+                try capture(storeURL: storeURL, in: folder)
+            }
         }
     }
 
@@ -57,8 +61,7 @@ public final class AnchorRecoveryCheckpoint: Sendable {
 
     public static func availableCopies(for storeURL: URL) -> [Copy] {
         copies(in: directory(for: storeURL)).compactMap { url in
-            guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            else { return nil }
+            guard let date = modificationDate(of: url) else { return nil }
             return Copy(url: url, savedAt: date, beforeAccountChange: url.lastPathComponent.hasPrefix("iCloud-"))
         }
     }
@@ -88,7 +91,11 @@ public final class AnchorRecoveryCheckpoint: Sendable {
         return sealed + rolling
     }
 
-    static func capture(storeURL: URL) throws {
+    private static func modificationDate(of url: URL) -> Date? {
+        try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
+
+    private static func withRecoveryDirectory<Value>(for storeURL: URL, _ body: (URL) throws -> Value) throws -> Value {
         let folder = directory(for: storeURL)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
@@ -97,6 +104,22 @@ public final class AnchorRecoveryCheckpoint: Sendable {
         resources.isExcludedFromBackup = true
         try protectedFolder.setResourceValues(resources)
 
+        // A second Anchor process must not rotate the same recovery files
+        // while the first process is capturing or freezing them.
+        let lockFile = folder.appending(path: ".lock")
+        let descriptor = open(lockFile.path, O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_RDWR, mode_t(0o600))
+        guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { flock(descriptor, LOCK_UN) }
+        return try body(folder)
+    }
+
+    static func capture(storeURL: URL) throws {
+        try withRecoveryDirectory(for: storeURL) { try capture(storeURL: storeURL, in: $0) }
+    }
+
+    private static func capture(storeURL: URL, in folder: URL) throws {
         let working = folder.appending(path: "Current.store")
         let previous = folder.appending(path: "Previous.store")
         let candidate = folder.appending(path: UUID().uuidString)
@@ -109,13 +132,15 @@ public final class AnchorRecoveryCheckpoint: Sendable {
     }
 
     static func preserveBeforeAccountChange(storeURL: URL) throws {
-        let folder = directory(for: storeURL)
+        try withRecoveryDirectory(for: storeURL, preserveCheckpoints(in:))
+    }
+
+    private static func preserveCheckpoints(in folder: URL) throws {
         // Keep two pre-transition snapshots. The previous snapshot also
         // protects a save that races the account-change notification.
         for name in ["Current.store", "Previous.store"] {
             let snapshot = folder.appending(path: name)
-            guard let changed = try? snapshot.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            else { continue }
+            guard let changed = modificationDate(of: snapshot) else { continue }
             let stamp = String(format: "%020.6f", changed.timeIntervalSince1970)
             let sealed = folder.appending(path: "iCloud-\(stamp).store")
             if !FileManager.default.fileExists(atPath: sealed.path) {

@@ -45,11 +45,7 @@ public final class AnchorAppWorld {
         container = result.container
         storeKind = result.kind
         iCloudStatus = result.kind == .persistent ? AnchorICloudSyncStatus() : nil
-        if result.kind == .persistent, let url = result.container.configurations.first?.url {
-            recoveryCheckpoint = AnchorRecoveryCheckpoint(container: result.container, storeURL: url)
-        } else {
-            recoveryCheckpoint = nil
-        }
+        recoveryCheckpoint = result.kind == .persistent ? AnchorRecoveryCheckpoint(container: result.container) : nil
         navigation = AnchorNavigationModel(
             selectedTab: DemoData.initialTab.flatMap(AnchorTab.demoValue) ?? .today
         )
