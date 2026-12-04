@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 func makeAnchorAccountAccess(mode: AnchorAccountAccess.Mode) -> AnchorAccountAccess {
-    #if ANCHOR_LOCAL_ONLY && DEBUG
+    #if ANCHOR_LOCAL_ONLY
     let showSignIn = ProcessInfo.processInfo.environment["ANCHOR_TEST_APPLE_GATE"] == "1"
     return .localDevelopment(mode: mode, showSignIn: showSignIn)
     #else

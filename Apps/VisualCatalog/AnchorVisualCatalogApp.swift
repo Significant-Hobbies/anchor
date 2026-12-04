@@ -197,13 +197,13 @@ private struct VisualCatalogRenderer {
                 AnchorVisualCatalogSheet(.logTime)
             },
         ]
-        #if DEBUG
+        #if ANCHOR_LOCAL_ONLY
         let access = AnchorAccountAccess.localDevelopment(mode: .iCloud, showSignIn: true)
-        return pages + [
+        return [
             page("apple-account-mac", width: 1_000, height: 720) {
                 AnchorAccountGate(access: access) { EmptyView() }
             }
-        ]
+        ] + pages
         #else
         return pages
         #endif
