@@ -30,11 +30,19 @@ struct PlannerStartReminderSettings: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            #if os(iOS)
-            LabeledContent("Entry reminders") { leadPicker.labelsHidden() }
-            #else
-            leadPicker
-            #endif
+            if compact {
+                HStack {
+                    Text("Entry reminders")
+                    Spacer(minLength: Space.sm)
+                    leadPicker.labelsHidden()
+                }
+            } else {
+                #if os(iOS)
+                LabeledContent("Entry reminders") { leadPicker.labelsHidden() }
+                #else
+                leadPicker
+                #endif
+            }
             if saveError {
                 Text("Couldn’t save reminders.").font(.caption).foregroundStyle(.secondary)
             }

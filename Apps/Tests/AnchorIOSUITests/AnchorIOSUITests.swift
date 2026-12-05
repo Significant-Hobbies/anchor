@@ -617,11 +617,14 @@ final class AnchorIOSUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
 
-        for tab in ["Today", "Analysis"] {
-            app.tabBars.buttons.ci(tab).tap()
-            let toolbarButton = app.buttons.ci("anchor.toolbar.settings")
-            XCTAssertTrue(toolbarButton.waitForExistence(timeout: 3), "Settings toolbar action is missing on \(tab)")
-            XCTAssertTrue(toolbarButton.isHittable, "Settings toolbar action is not reachable on \(tab)")
+        // iPad can put tab navigation in the title bar instead of a tab bar.
+        if app.tabBars.buttons.ci("Today").exists {
+            for tab in ["Today", "Analysis"] {
+                app.tabBars.buttons.ci(tab).tap()
+                let toolbarButton = app.buttons.ci("anchor.toolbar.settings")
+                XCTAssertTrue(toolbarButton.waitForExistence(timeout: 3), "Settings toolbar action is missing on \(tab)")
+                XCTAssertTrue(toolbarButton.isHittable, "Settings toolbar action is not reachable on \(tab)")
+            }
         }
 
         let settingsButton = app.buttons.ci("anchor.toolbar.settings")
@@ -632,23 +635,14 @@ final class AnchorIOSUITests: XCTestCase {
         let appearance = app.segmentedControls["anchor.settings.appearance"]
         XCTAssertTrue(appearance.exists)
         appearance.buttons.ci("Dark").tap()
-        app.buttons.ci("Account and privacy").tap()
-        XCTAssertTrue(app.staticTexts.ci("Significant Hobbies Hub").waitForExistence(timeout: 4))
-        #if ANCHOR_LOCAL_ONLY
-        XCTAssertTrue(app.descendants(matching: .any)["anchor.hub.unavailable"].exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        #else
-        XCTAssertTrue(app.staticTexts.ci("Bring Anchor into your Hub").exists)
-        XCTAssertTrue(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        #endif
-        app.buttons.ci("Done").tap()
-        app.buttons.ci("Data & continuity").tap()
-        XCTAssertTrue(app.staticTexts.ci("Local library").waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
-                                                          "iCloud sync is unavailable", "iCloud sync is unavailable")).firstMatch.exists)
-        keepScreenshot(app, named: "anchor-local-continuity-status")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "charcoal focus canvas", "charcoal focus canvas")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.ci("iCloud sync").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Sync is off. Changes are saved on this device.").exists)
+        keepScreenshot(app, named: "anchor-settings-icloud-status")
+        let privacy = app.buttons.ci("Privacy")
+        if !privacy.isHittable { app.swipeUp() }
+        privacy.tap()
+        XCTAssertTrue(app.staticTexts.ci("On-device intelligence").waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts.ci("Significant Hobbies Hub").exists)
         XCTAssertFalse(app.staticTexts.ci("Talk to your data").exists)
         XCTAssertFalse(app.staticTexts.ci("Database").exists)
     }

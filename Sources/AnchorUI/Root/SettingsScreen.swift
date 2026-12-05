@@ -6,14 +6,11 @@ import AnchorCore
 import SwiftData
 import SwiftUI
 
-/// Small on purpose: what the app is doing with your data and the few choices
-/// that change how Anchor feels. No preferences that change the product's mind
-/// for you.
+/// Day-to-day preferences and sync status, with a separate page for each integration.
 public struct SettingsScreen: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
-    @Query private var goals: [Goal]
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse)
     private var preferences: [AnchorPreferences]
     @State private var detail: Detail?
@@ -41,12 +38,13 @@ public struct SettingsScreen: View {
 
     private enum Detail: String, Identifiable {
         case calendar = "Google Calendar"
+        case reminders = "Apple Reminders"
         case projects = "Projects & tags"
-        case patterns = "Patterns and replacements"
-        case privacy = "Account and privacy"
-        case data = "Data & continuity"
+        case patterns = "Patterns & replacements"
         #if os(macOS)
-        case diagnostics = "Diagnostics"
+        case privacy = "Privacy & diagnostics"
+        #else
+        case privacy = "Privacy"
         #endif
 
         var id: Self { self }
@@ -58,60 +56,11 @@ public struct SettingsScreen: View {
                 #if os(macOS)
                 Text("Settings").font(AnchorTypography.pageTitle)
                 #endif
-                Card(padding: Space.md) {
-                    VStack(alignment: .leading, spacing: Space.sm) {
-                        ViewThatFits(in: .horizontal) {
-                            HStack {
-                                Text("Appearance")
-                                Spacer(minLength: Space.md)
-                                appearancePicker.fixedSize()
-                            }
-                            VStack(alignment: .leading) {
-                                Text("Appearance")
-                                appearancePicker
-                            }
-                        }
-                        if let appearanceSaveError {
-                            Text(appearanceSaveError).font(AnchorTypography.detail).foregroundStyle(theme.negative)
-                        }
-                        Divider()
-                        PlannerStartReminderSettings(compact: true)
-                        Divider()
-                        RemindersSettings(coordinator: remindersCoordinator)
-                        Divider()
-                        HStack {
-                            Text("Google Calendar")
-                            Spacer()
-                            Button(calendarActionTitle, action: openCalendars)
-                                .disabled(calendarCoordinator.isConnecting)
-                                .accessibilityIdentifier("anchor.settings.calendars")
-                        }
-                        if let issue = calendarCoordinator.connectionIssue {
-                            Text(issue).font(AnchorTypography.detail).foregroundStyle(theme.caution)
-                        }
-                    }
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("More settings").font(AnchorTypography.sectionTitle)
-                        .foregroundStyle(theme.textSecondary).padding(.bottom, Space.xs)
-                    detailRow(.projects).accessibilityIdentifier("anchor.settings.manage-metadata")
-                    Divider()
-                    detailRow(.patterns).accessibilityIdentifier("anchor.settings.patterns")
-                    Divider()
-                    detailRow(.privacy)
-                    Divider()
-                    detailRow(.data)
-                    #if os(macOS)
-                    Divider()
-                    detailRow(.diagnostics).accessibilityIdentifier("anchor.settings.diagnostics")
-                    #endif
-                    if let onShowOnboarding {
-                        Divider()
-                        Button(action: onShowOnboarding) {
-                            rowLabel("Replay onboarding", symbol: "arrow.counterclockwise")
-                        }.buttonStyle(.plain)
-                    }
-                }
+                syncStatus
+                preferencesGroup
+                connectionsGroup
+                plannerGroup
+                helpRows
             }
             .padding(Space.lg)
             .frame(maxWidth: 680)
@@ -131,14 +80,15 @@ public struct SettingsScreen: View {
                             switch selected {
                             case .calendar:
                                 CalendarSettings(coordinator: calendarCoordinator, inSheet: true)
+                            case .reminders:
+                                Card(padding: Space.md) {
+                                    RemindersSettings(coordinator: remindersCoordinator)
+                                }
                             case .privacy:
                                 privacyPreferences
-                            case .data:
-                                dataPreferences
-                            #if os(macOS)
-                            case .diagnostics:
+                                #if os(macOS)
                                 DiagnosticsSettings()
-                            #endif
+                                #endif
                             default:
                                 EmptyView()
                             }
@@ -153,13 +103,89 @@ public struct SettingsScreen: View {
                     }
                 }
                 #if os(macOS)
-                .frame(minWidth: 480, idealWidth: 560,
-                       minHeight: selected == .diagnostics ? 160 : 420,
-                       idealHeight: selected == .diagnostics ? 220 : 560)
+                .frame(minWidth: 480, idealWidth: 560, minHeight: 400, idealHeight: 530)
                 #endif
                 .anchorTheme()
             }
         }
+    }
+
+    private var syncStatus: some View {
+        PreferenceGroup {
+            PreferenceInfoRow(
+                systemImage: "icloud",
+                title: "iCloud sync",
+                detail: storageContinuitySummary
+            )
+            .accessibilityIdentifier("anchor.settings.icloud-status")
+        }
+        .task { await iCloudStatus?.refreshAccount() }
+    }
+
+    private var preferencesGroup: some View {
+        PreferenceGroup("Preferences") {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Text("Appearance")
+                        Spacer(minLength: Space.md)
+                        appearancePicker.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text("Appearance")
+                        appearancePicker
+                    }
+                }
+                if let appearanceSaveError {
+                    Text(appearanceSaveError).font(AnchorTypography.detail).foregroundStyle(theme.negative)
+                }
+            }
+            .padding(Space.md)
+
+            Divider().padding(.horizontal, Space.md)
+            PlannerStartReminderSettings(compact: true).padding(Space.md)
+        }
+    }
+
+    private var connectionsGroup: some View {
+        PreferenceGroup("Connected apps") {
+            PreferenceActionRow(systemImage: "calendar", title: Detail.calendar.rawValue, detail: calendarSummary) {
+                detail = .calendar
+            }
+            .accessibilityIdentifier("anchor.settings.calendars")
+            PreferenceDivider()
+            PreferenceActionRow(systemImage: "checklist", title: Detail.reminders.rawValue, detail: "Send planned blocks to Reminders") {
+                detail = .reminders
+            }
+        }
+    }
+
+    private var plannerGroup: some View {
+        PreferenceGroup("Planner") {
+            PreferenceActionRow(systemImage: "tag", title: Detail.projects.rawValue, detail: "Organize entries and set their colors") {
+                detail = .projects
+            }
+            .accessibilityIdentifier("anchor.settings.manage-metadata")
+            PreferenceDivider()
+            PreferenceActionRow(systemImage: "arrow.trianglehead.branch", title: Detail.patterns.rawValue, detail: "Review recurring activities and what replaces them") {
+                detail = .patterns
+            }
+            .accessibilityIdentifier("anchor.settings.patterns")
+        }
+    }
+
+    private var helpRows: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Button(Detail.privacy.rawValue) { detail = .privacy }
+                .accessibilityIdentifier("anchor.settings.diagnostics")
+            if let onShowOnboarding {
+                Button("Replay onboarding", action: onShowOnboarding)
+            }
+        }
+        .buttonStyle(.plain)
+        .font(AnchorTypography.detail)
+        .foregroundStyle(theme.textSecondary)
+        .padding(.leading, Space.xs)
     }
 
     private var appearancePicker: some View {
@@ -173,37 +199,17 @@ public struct SettingsScreen: View {
         .accessibilityIdentifier("anchor.settings.appearance")
     }
 
-    private var calendarActionTitle: String {
+    private var calendarSummary: String {
         if calendarCoordinator.isConnecting { return "Connecting…" }
-        if !calendarCoordinator.isConfigured { return "Availability" }
-        return calendarCoordinator.accounts.isEmpty ? "Connect account" : "Manage accounts"
-    }
-
-    private func openCalendars() {
-        detail = .calendar
-        if calendarCoordinator.isConfigured && calendarCoordinator.accounts.isEmpty {
-            Task { await calendarCoordinator.connect() }
-        }
-    }
-
-    private func detailRow(_ destination: Detail) -> some View {
-        Button { detail = destination } label: { rowLabel(destination.rawValue) }
-            .buttonStyle(.plain)
-    }
-
-    private func rowLabel(_ title: String, symbol: String = "chevron.right") -> some View {
-        HStack {
-            Text(title).font(.body)
-            Spacer()
-            Image(systemName: symbol).font(.caption.weight(.medium)).foregroundStyle(theme.textTertiary)
-        }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
+        if !calendarCoordinator.isConfigured { return "Unavailable in this build" }
+        if calendarCoordinator.connectionIssue != nil { return "Connection needs attention" }
+        let count = calendarCoordinator.accounts.count
+        return count == 0 ? "Show events in Today" : "\(count) connected account\(count == 1 ? "" : "s")"
     }
 
     private var privacyPreferences: some View {
         let availability = TaggingService.availability
-        return PreferenceGroup("Private by design", subtitle: "What Anchor can observe—and what it never will") {
+        return PreferenceGroup("On-device privacy") {
             PreferenceInfoRow(
                 systemImage: availability.isAvailable ? "sparkles" : "checkmark.shield",
                 title: "On-device intelligence",
@@ -227,34 +233,12 @@ public struct SettingsScreen: View {
         }
     }
 
-    private var dataPreferences: some View {
-        PreferenceGroup {
-            PreferenceInfoRow(
-                systemImage: appearanceContinuitySymbol,
-                title: "iCloud sync",
-                detail: storageContinuitySummary
-            )
-            .task { await iCloudStatus?.refreshAccount() }
-
-            PreferenceDivider()
-            PreferenceInfoRow(systemImage: "circle.lefthalf.filled", title: "Appearance",
-                              detail: appearanceExplanation + " " + appearanceContinuityLabel)
-
-            PreferenceDivider()
-            PreferenceInfoRow(
-                systemImage: "internaldrive",
-                title: "Local library",
-                detail: "\(goals.count) goal\(goals.count == 1 ? "" : "s") in this store."
-            )
-        }
-    }
-
     private var storageContinuitySummary: String {
         switch storeKind {
         case .persistent:
-            iCloudStatus?.message ?? "Private iCloud sync is starting."
+            iCloudStatus?.message ?? "Checking iCloud…"
         case .localOnly:
-            "Changes are saved on this device. iCloud sync is unavailable in this session."
+            "Sync is off. Changes are saved on this device."
         case .inMemory:
             "Temporary data for this session."
         }
@@ -271,56 +255,11 @@ public struct SettingsScreen: View {
         )
     }
 
-    private var appearanceExplanation: String {
-        switch selectedAppearance {
-        case .system:
-            switch storeKind {
-            case .persistent:
-                "Follows each device’s system setting, so Mac and iPhone may intentionally differ."
-            case .localOnly:
-                "Follows this device’s system setting."
-            case .inMemory:
-                "Previews this device’s system setting for this session."
-            }
-        case .light:
-            appearanceScoped("Uses warm paper")
-        case .dark:
-            appearanceScoped("Uses the charcoal focus canvas")
-        }
-    }
-
     private var appearanceScopeLabel: String {
         switch storeKind {
         case .persistent: "One choice across your Anchor devices"
         case .localOnly: "Choose how Anchor looks on this device"
         case .inMemory: "Preview Anchor’s appearance for this session"
-        }
-    }
-
-    private func appearanceScoped(_ description: String) -> String {
-        switch storeKind {
-        case .persistent: "\(description) across your Anchor devices."
-        case .localOnly: "\(description) on this device."
-        case .inMemory: "\(description) for this session."
-        }
-    }
-
-    private var appearanceContinuityLabel: String {
-        switch storeKind {
-        case .persistent:
-            "Saved privately with your Anchor data in iCloud"
-        case .localOnly:
-            "This build stores appearance on this device only"
-        case .inMemory:
-            "Temporary for this session"
-        }
-    }
-
-    private var appearanceContinuitySymbol: String {
-        switch storeKind {
-        case .persistent: "icloud"
-        case .localOnly: "iphone.and.arrow.forward"
-        case .inMemory: "clock"
         }
     }
 
