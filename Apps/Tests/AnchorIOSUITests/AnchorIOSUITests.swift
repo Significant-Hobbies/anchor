@@ -617,11 +617,14 @@ final class AnchorIOSUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
 
-        for tab in ["Today", "Analysis"] {
-            app.tabBars.buttons.ci(tab).tap()
-            let toolbarButton = app.buttons.ci("anchor.toolbar.settings")
-            XCTAssertTrue(toolbarButton.waitForExistence(timeout: 3), "Settings toolbar action is missing on \(tab)")
-            XCTAssertTrue(toolbarButton.isHittable, "Settings toolbar action is not reachable on \(tab)")
+        // iPad can put tab navigation in the title bar instead of a tab bar.
+        if app.tabBars.buttons.ci("Today").exists {
+            for tab in ["Today", "Analysis"] {
+                app.tabBars.buttons.ci(tab).tap()
+                let toolbarButton = app.buttons.ci("anchor.toolbar.settings")
+                XCTAssertTrue(toolbarButton.waitForExistence(timeout: 3), "Settings toolbar action is missing on \(tab)")
+                XCTAssertTrue(toolbarButton.isHittable, "Settings toolbar action is not reachable on \(tab)")
+            }
         }
 
         let settingsButton = app.buttons.ci("anchor.toolbar.settings")
