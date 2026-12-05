@@ -523,22 +523,13 @@ final class AnchorMacUITests: XCTestCase {
         XCTAssertTrue(app.radioButtons.ci("Light").exists)
         XCTAssertTrue(app.radioButtons.ci("Dark").exists)
         app.radioButtons.ci("Dark").click()
-        app.buttons.ci("Account and privacy").click()
-        XCTAssertTrue(app.staticTexts.ci("Significant Hobbies Hub").waitForExistence(timeout: 4))
-        #if ANCHOR_LOCAL_ONLY
-        XCTAssertTrue(app.descendants(matching: .any)["anchor.hub.unavailable"].exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        #else
-        XCTAssertTrue(app.staticTexts.ci("Bring Anchor into your Hub").exists)
-        #endif
-        app.buttons.ci("Done").click()
-        app.buttons.ci("Data & continuity").click()
-        XCTAssertTrue(app.staticTexts.ci("Local library").waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
-                                                          "iCloud sync is unavailable", "iCloud sync is unavailable")).firstMatch.exists)
-        keepScreenshot(app, named: "anchor-local-continuity-status")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "charcoal focus canvas", "charcoal focus canvas")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.ci("iCloud sync").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Sync is off. Changes are saved on this device.").exists)
+        keepScreenshot(app, named: "anchor-settings-icloud-status")
+        let privacy = app.buttons.ci("Privacy & diagnostics")
+        privacy.click()
+        XCTAssertTrue(app.staticTexts.ci("On-device intelligence").waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts.ci("Significant Hobbies Hub").exists)
         XCTAssertFalse(app.staticTexts.ci("Talk to your data").exists)
     }
 
