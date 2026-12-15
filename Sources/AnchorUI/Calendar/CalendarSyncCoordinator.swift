@@ -119,6 +119,12 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         }
     }
 
+    var availableSelection: Set<String>? {
+        guard let selection = appleSelection, !appleChoices.isEmpty else { return nil }
+        let available = selection.intersection(appleChoices.map(\.id))
+        return available == selection ? nil : available
+    }
+
     func selectAppleCalendars(_ ids: Set<String>) {
         appleRevision = UUID()
         appleSelection = ids

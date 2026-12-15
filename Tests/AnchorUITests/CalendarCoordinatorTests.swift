@@ -78,7 +78,15 @@ struct CalendarCoordinatorTests {
         #expect(coordinator.appleChoices.map(\.id) == ["home"])
         #expect(coordinator.appleSelection == [])
         coordinator.selectAppleCalendars(["home"])
-        #expect(makeCoordinator(defaults: defaults).appleSelection == ["home"])
+        let restored = makeCoordinator(defaults: defaults)
+        #expect(restored.appleSelection == ["home"])
+        #expect(restored.availableSelection == nil)
+        coordinator.selectAppleCalendars(["home", "offline"])
+        #expect(coordinator.availableSelection == ["home"])
+        coordinator.appleStore = AppleFixture(allowed: false)
+        await coordinator.syncApple(context: context)
+        #expect(coordinator.availableSelection == nil)
+        #expect(coordinator.appleSelection == ["home", "offline"])
         #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
@@ -165,7 +173,14 @@ struct CalendarCoordinatorTests {
         let google = insert("108")
         try context.save()
         let key = try #require(google.externalEventKey)
-        let mirrorKey = try #require(CalendarBlockVisibility.mirrors([apple, google])[google.id]?.externalEventKey)
+        let defaults = freshDefaults()
+        google.isTemplateOverride = true
+        try context.save()
+        let request = try #require(CalendarEventRemoval(google, context: context, defaults: defaults))
+        let mirrorKey = try #require(request.mirrorKey)
+        #expect(mirrorKey == apple.externalEventKey)
+        defaults.set(try JSONEncoder().encode([String]()), forKey: CalendarSyncCoordinator.appleSelectionKey)
+        #expect(CalendarEventRemoval(google, context: context, defaults: defaults)?.mirrorKey == nil)
         let planner = DayPlanService(context: context)
         apple.isTemplateOverride = true
         try context.save()

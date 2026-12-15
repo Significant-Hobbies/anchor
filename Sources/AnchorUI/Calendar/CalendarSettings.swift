@@ -95,10 +95,9 @@ public struct CalendarSettings: View {
                     }
                 }
             }
-            if let ids = coordinator.appleSelection, !ids.isEmpty,
-               !ids.isSubset(of: Set(coordinator.appleChoices.map(\.id))) {
-                Button(coordinator.appleChoices.isEmpty ? "Stop importing Apple calendars" : "Clear unavailable calendars") {
-                    coordinator.selectAppleCalendars(ids.intersection(coordinator.appleChoices.map(\.id)))
+            if let retained = coordinator.availableSelection {
+                Button("Clear unavailable calendars") {
+                    coordinator.selectAppleCalendars(retained)
                     refreshApple()
                 }
                 .buttonStyle(.borderless)

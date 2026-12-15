@@ -12,13 +12,12 @@ struct CalendarEventRemoval: Identifiable {
     let mirrorKey: String?
 
     @MainActor
-    init?(_ block: PlanBlock, context: ModelContext) {
+    init?(_ block: PlanBlock, context: ModelContext, defaults: UserDefaults = .standard) {
         guard let key = block.externalEventKey else { return nil }
         id = key
         title = block.title
         let start = block.plannedStart
         let query = FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.plannedStart == start && $0.externalEventKey != nil })
-        let defaults = UserDefaults.standard
         let candidates = CalendarBlockVisibility.filter(
             (try? context.fetch(query)) ?? [],
             accountsData: defaults.data(forKey: CalendarSyncCoordinator.accountsKey) ?? Data(),

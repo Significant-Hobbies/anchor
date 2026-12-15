@@ -689,14 +689,14 @@ public struct DayPlanService {
         if let mirrorKey {
             let matches = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.externalEventKey == mirrorKey }))
             // Recheck the hidden copy after confirmation. Never discard newly claimed work.
-            guard let original = blocks.first, !matches.isEmpty, mirrorKey != key,
+            guard let original = blocks.first, mirrorKey != key,
                   GoogleCalendarEvent.linkedCalendar(mirrorKey) != nil,
                   matches.allSatisfy({ CalendarSyncPolicy.isUntouched($0.snapshot())
                       && $0.title == original.title && $0.plannedStart == original.plannedStart
                       && $0.plannedSeconds == original.plannedSeconds }) else {
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
-            try remove(matches, for: mirrorKey)
+            if !matches.isEmpty { try remove(matches, for: mirrorKey) }
         }
         try remove(blocks, for: key)
         if removal.hasChanges { try removal.save() }
