@@ -41,6 +41,7 @@ Usage: $0 [--upload | --upload-only | --configure-upload]
   --configure-upload   Securely store or refresh $KEYCHAIN_SERVICE in Keychain
 
 Set ANCHOR_APPSTORE_KEYCHAIN_SERVICE to use a different Keychain item.
+Set ANCHOR_GOOGLE_CALENDAR_CLIENT_ID when building with a native Google OAuth client.
 USAGE
 }
 
@@ -109,6 +110,8 @@ case "$ACTION" in
     ;;
 esac
 
+source "$ROOT/scripts/calendar-release-settings.sh"
+
 echo "==> Anchor $VERSION — App Store build"
 
 if ! security find-identity -p codesigning -v | grep -q "Apple Distribution"; then
@@ -126,7 +129,7 @@ if [ -e "$BUILD_DIR" ]; then
 fi
 mkdir -p "$BUILD_DIR" "$DIST"
 ARCHIVE="$BUILD_DIR/Anchor.xcarchive"
-xcodebuild archive -project Apps/Anchor.xcodeproj \
+archive_anchor -project Apps/Anchor.xcodeproj \
   -scheme "Anchor (iOS)" \
   -configuration Release \
   -archivePath "$ARCHIVE" \
@@ -155,19 +158,15 @@ xcodebuild -exportArchive -archivePath "$ARCHIVE" \
   -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist" \
   -allowProvisioningUpdates | grep -E "error:|EXPORT SUCCEEDED|EXPORT FAILED" || true
 
-[ -f "$BUILD_DIR/export/Anchor.ipa" ] || { echo "✘ Export produced no .ipa" >&2; exit 1; }
-if [ -e "$IPA" ]; then
-  PREVIOUS_IPA="$IPA.previous-$(date -u +%Y%m%dT%H%M%SZ)"
-  mv "$IPA" "$PREVIOUS_IPA"
-  echo "   preserved previous IPA at $PREVIOUS_IPA"
-fi
-cp "$BUILD_DIR/export/Anchor.ipa" "$IPA"
+EXPORTED_IPA="$BUILD_DIR/export/Anchor.ipa"
+[ -f "$EXPORTED_IPA" ] || { echo "✘ Export produced no .ipa" >&2; exit 1; }
 
 echo "==> Verifying"
 UNZIP="$BUILD_DIR/verify"
 mkdir -p "$UNZIP"
-unzip -q "$IPA" -d "$UNZIP"
+unzip -q "$EXPORTED_IPA" -d "$UNZIP"
 APP="$UNZIP/Payload/Anchor.app"
+verify_calendar_settings "$APP/Info.plist"
 
 codesign -dvv "$APP" 2>&1 | grep -E "Authority=Apple Distribution|Identifier=" | head -2 | sed 's/^/   /'
 if [ -d "$APP/Watch/Anchor.app" ]; then
@@ -194,6 +193,13 @@ print("   iCloud environment:", env)
 if not problems: print("   entitlements: ok")
 sys.exit(1 if problems else 0)
 '
+
+if [ -e "$IPA" ]; then
+  PREVIOUS_IPA="$IPA.previous-$(date -u +%Y%m%dT%H%M%SZ)"
+  mv "$IPA" "$PREVIOUS_IPA"
+  echo "   preserved previous IPA at $PREVIOUS_IPA"
+fi
+cp "$EXPORTED_IPA" "$IPA"
 
 echo
 echo "✅ $IPA"

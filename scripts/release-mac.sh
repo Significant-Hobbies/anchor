@@ -3,6 +3,7 @@
 # Build a signed, notarisable Anchor.dmg for direct download.
 #
 #   ./scripts/release-mac.sh
+# Set ANCHOR_GOOGLE_CALENDAR_CLIENT_ID to include a native Google OAuth client.
 #
 # Produces dist/Anchor-<version>-<build>.dmg, signed with the Developer ID certificate
 # and built with the hardened runtime, which is what notarisation requires.
@@ -25,6 +26,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
+source "$ROOT/scripts/calendar-release-settings.sh"
 CONFIG="ReleaseDirect"
 IDENTITY="Developer ID Application"
 BUILD_DIR="$ROOT/build/release-mac"
@@ -58,7 +60,7 @@ if [ -e "$BUILD_DIR" ]; then
 fi
 mkdir -p "$STAGE" "$DIST"
 ARCHIVE="$BUILD_DIR/Anchor.xcarchive"
-xcodebuild archive -project Apps/Anchor.xcodeproj \
+archive_anchor -project Apps/Anchor.xcodeproj \
   -scheme "Anchor (macOS)" \
   -configuration "$CONFIG" \
   -archivePath "$ARCHIVE" \
@@ -89,6 +91,7 @@ xcodebuild -exportArchive -archivePath "$ARCHIVE" \
 
 APP="$BUILD_DIR/export/Anchor.app"
 [ -d "$APP" ] || { echo "✘ Export produced no app at $APP" >&2; exit 1; }
+verify_calendar_settings "$APP/Contents/Info.plist"
 
 echo "==> Verifying signature"
 codesign --verify --deep --strict --verbose=1 "$APP" 2>&1 | tail -2
