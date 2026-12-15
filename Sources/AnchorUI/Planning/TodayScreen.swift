@@ -76,8 +76,13 @@ public struct TodayScreen: View {
                 guard let store = threeThingsStore else { throw CocoaError(.fileWriteUnknown) }
                 let dates = BriefDates(Date())
                 guard [dates.todayKey, dates.tomorrowKey].contains(editor.day.dateKey) else { throw DayEditError.dayPassed }
-                days[editor.day.dateKey] = try store.saveTitles(titles, from: editor.day)
-                prioritiesNotice = nil
+                do {
+                    days[editor.day.dateKey] = try store.saveTitles(titles, from: editor.day)
+                    prioritiesNotice = nil
+                } catch {
+                    loadPriorities()
+                    throw error
+                }
             }
             .anchorTheme()
         }
@@ -118,7 +123,7 @@ public struct TodayScreen: View {
             HStack(alignment: .center, spacing: Space.md) {
                 upcomingTitle(next)
                 Spacer(minLength: Space.sm)
-                upcomingActions(next, alignment: .trailing)
+                upcomingActions(next)
             }
             compactUpcoming(next)
         }
@@ -187,8 +192,8 @@ public struct TodayScreen: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func upcomingActions(_ block: PlanBlockRecord?, alignment: HorizontalAlignment) -> some View {
-        VStack(alignment: alignment, spacing: Space.xxs) {
+    private func upcomingActions(_ block: PlanBlockRecord?) -> some View {
+        VStack(alignment: .trailing, spacing: Space.xxs) {
             if let block { timeLabel(block) }
             openScheduleButton
         }
@@ -241,6 +246,8 @@ public struct TodayScreen: View {
                 }
                 if let prioritiesNotice {
                     Text(prioritiesNotice).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                } else if days[key] == nil {
+                    ProgressView().accessibilityLabel("Loading Three Things")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -311,7 +318,7 @@ public struct TodayScreen: View {
                 .font(AnchorTypography.detail)
                 .foregroundStyle(theme.textSecondary)
                 .accessibilityIdentifier("anchor.three-things.yesterday")
-            } else {
+            } else if day != nil || prioritiesNotice != nil {
                 Text(day == nil ? "Yesterday’s priorities are unavailable." : "No Three Things set yesterday.")
                     .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
             }
@@ -334,7 +341,7 @@ public struct TodayScreen: View {
                     .buttonStyle(.plain)
                     .font(AnchorTypography.control)
                     .accessibilityIdentifier("anchor.three-things.edit-tomorrow")
-            } else {
+            } else if prioritiesNotice != nil {
                 Text("Tomorrow’s priorities are unavailable.").font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
             }
         }
@@ -504,18 +511,26 @@ private struct ThreeThingsEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                ForEach(ThreeThingsDay.slots, id: \.self) { slot in
-                    TextField("Thing \(slot + 1)", text: Binding(
-                        get: { titles[slot, default: ""] },
-                        set: { titles[slot] = $0 }
-                    ))
-                    .focused($focusedSlot, equals: slot)
-                    .accessibilityIdentifier("anchor.three-things.field.\(slot)")
+                Section(editor.label) {
+                    ForEach(ThreeThingsDay.slots, id: \.self) { slot in
+                        TextField("Thing \(slot + 1)", text: Binding(
+                            get: { titles[slot, default: ""] },
+                            set: { titles[slot] = $0 }
+                        ))
+                        .focused($focusedSlot, equals: slot)
+                        .contentShape(Rectangle())
+                        .simultaneousGesture(TapGesture().onEnded { focusedSlot = slot })
+                        .accessibilityLabel("Thing \(slot + 1)")
+                        .accessibilityIdentifier("anchor.three-things.field.\(slot)")
+                    }
                 }
                 if let message { Text(message).foregroundStyle(theme.caution) }
             }
             .formStyle(.grouped)
-            .navigationTitle("\(editor.label)’s Three Things")
+            .navigationTitle("Three Things")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
