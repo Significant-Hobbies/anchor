@@ -72,17 +72,23 @@ public struct TodayScreen: View {
             loadRecordedSchedule()
         }
         .sheet(item: $editor) { editor in
-            ThreeThingsEditor(editor: editor) { titles in
+            ThreeThingsEditor(editor: editor) { titles, baseline in
                 guard let store = threeThingsStore else { throw CocoaError(.fileWriteUnknown) }
                 let dates = BriefDates(Date())
-                guard [dates.todayKey, dates.tomorrowKey].contains(editor.day.dateKey) else { throw DayEditError.dayPassed }
+                guard [dates.todayKey, dates.tomorrowKey].contains(baseline.dateKey) else { throw DayEditError.dayPassed }
                 do {
-                    days[editor.day.dateKey] = try store.saveTitles(titles, from: editor.day)
+                    days[baseline.dateKey] = try store.saveTitles(titles, from: baseline)
                     prioritiesNotice = nil
                 } catch {
                     loadPriorities()
                     throw error
                 }
+            } reload: {
+                guard let store = threeThingsStore,
+                      let latest = try store.load(days: [editor.day.dateKey])[editor.day.dateKey]
+                else { throw CocoaError(.fileReadUnknown) }
+                days[latest.dateKey] = latest
+                return latest
             }
             .anchorTheme()
         }
@@ -496,15 +502,25 @@ private struct ThreeThingsEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.anchorTheme) private var theme
     @FocusState private var focusedSlot: Int?
+    @State private var baseline: ThreeThingsDay
     @State private var titles: [Int: String]
+    @State private var conflictingTitles: [Int: String] = [:]
+    @State private var needsReload = false
     @State private var message: String?
 
     let editor: DayEditor
-    let onSave: ([Int: String]) throws -> Void
+    let onSave: ([Int: String], ThreeThingsDay) throws -> Void
+    let reload: () throws -> ThreeThingsDay
 
-    init(editor: DayEditor, onSave: @escaping ([Int: String]) throws -> Void) {
+    init(
+        editor: DayEditor,
+        onSave: @escaping ([Int: String], ThreeThingsDay) throws -> Void,
+        reload: @escaping () throws -> ThreeThingsDay
+    ) {
         self.editor = editor
         self.onSave = onSave
+        self.reload = reload
+        _baseline = State(initialValue: editor.day)
         _titles = State(initialValue: editor.day.things.mapValues(\.title))
     }
 
@@ -522,9 +538,17 @@ private struct ThreeThingsEditor: View {
                         .simultaneousGesture(TapGesture().onEnded { focusedSlot = slot })
                         .accessibilityLabel("Thing \(slot + 1)")
                         .accessibilityIdentifier("anchor.three-things.field.\(slot)")
+                        if let saved = conflictingTitles[slot] {
+                            Text(saved.isEmpty ? "Currently cleared on the other device." : "Currently saved: \(saved)")
+                                .font(AnchorTypography.label)
+                                .foregroundStyle(theme.textSecondary)
+                        }
                     }
                 }
                 if let message { Text(message).foregroundStyle(theme.caution) }
+                if needsReload {
+                    Button("Review latest priorities", action: reloadForReview)
+                }
             }
             .formStyle(.grouped)
             .navigationTitle("Three Things")
@@ -537,6 +561,7 @@ private struct ThreeThingsEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save)
+                        .disabled(needsReload)
                         .accessibilityIdentifier("anchor.three-things.save")
                 }
             }
@@ -549,14 +574,38 @@ private struct ThreeThingsEditor: View {
 
     private func save() {
         do {
-            try onSave(titles)
+            try onSave(titles, baseline)
             dismiss()
         } catch ThreeThingsStore.EditError.changedElsewhere {
-            message = "These priorities changed on another device. Reopen the editor to load the latest version."
+            needsReload = true
+            message = "These priorities changed on another device. Review the latest version before saving."
         } catch DayEditError.dayPassed {
             message = "This day has ended. Open Today to edit your current priorities."
         } catch {
             message = "Couldn’t save Three Things. Try again."
+        }
+    }
+
+    private func reloadForReview() {
+        do {
+            let latest = try reload()
+            var conflicts: [Int: String] = [:]
+            for slot in ThreeThingsDay.slots {
+                let old = baseline.things[slot]?.title ?? ""
+                let saved = latest.things[slot]?.title ?? ""
+                let draft = titles[slot, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+                if draft == old {
+                    titles[slot] = saved
+                } else if old != saved && draft != saved {
+                    conflicts[slot] = saved
+                }
+            }
+            baseline = latest
+            conflictingTitles = conflicts
+            needsReload = false
+            message = conflicts.isEmpty ? nil : "Your edits are still here. Review the saved versions, then save when ready."
+        } catch {
+            message = "Couldn’t load the latest priorities. Try again."
         }
     }
 }
