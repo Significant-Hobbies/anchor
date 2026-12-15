@@ -33,24 +33,33 @@ public struct TodayScreen: View {
     public var body: some View {
         TimelineView(.everyMinute) { clock in
             let dates = BriefDates(clock.date)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.md) {
-                    heading(dates.today)
-                    nextBlock(at: clock.date)
-                    responsivePair {
-                        threeThings(dates.todayKey)
-                        checklistCard(dates.todayKey)
+            GeometryReader { viewport in
+                let wide = viewport.size.width >= 700 && !typeSize.isAccessibilitySize
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.md) {
+                        heading(dates.today)
+                        nextBlock(at: clock.date)
+                        if wide {
+                            HStack(alignment: .top, spacing: Space.md) {
+                                VStack(spacing: Space.md) {
+                                    threeThings(dates.todayKey)
+                                    adjacentDays(dates)
+                                }
+                                .frame(maxWidth: .infinity)
+                                checklistCard(dates.todayKey)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        } else {
+                            threeThings(dates.todayKey)
+                            checklistCard(dates.todayKey)
+                            adjacentDays(dates)
+                        }
                     }
-                    Divider()
-                    responsivePair {
-                        yesterday(dates.yesterdayKey)
-                        tomorrow(dates.tomorrowKey)
-                    }
+                    .padding(.horizontal, wide ? Space.lg : Space.md)
+                    .padding(.vertical, Space.md)
+                    .frame(maxWidth: workspaceMaxWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, Space.lg)
-                .padding(.vertical, Space.md)
-                .frame(maxWidth: workspaceMaxWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
             }
             .task(id: dates.todayKey) {
                 if scenePhase == .active { refresh() }
@@ -95,24 +104,30 @@ public struct TodayScreen: View {
     }
 
     private func heading(_ date: Date) -> some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(date, format: .dateTime.weekday(.wide).month(.wide).day())
-                .font(AnchorTypography.label)
-                .foregroundStyle(theme.textSecondary)
-            #if os(macOS)
-            Text("Today").font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            #endif
+        HStack(spacing: Space.md) {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                #if os(macOS)
+                Text("Today").font(AnchorTypography.pageTitle).accessibilityAddTraits(.isHeader)
+                #endif
+                Text(date, format: .dateTime.weekday(.wide).month(.wide).day())
+                    .font(AnchorTypography.detail)
+                    .foregroundStyle(theme.textSecondary)
+            }
+            Spacer(minLength: 0)
+            if !typeSize.isAccessibilitySize {
+                Image("TodayDoodle").resizable().scaledToFit()
+                    .frame(maxWidth: 142, maxHeight: 68)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
-    @ViewBuilder private func responsivePair<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if typeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: Space.md, content: content)
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: Space.md, content: content)
-                    .frame(minWidth: 540)
-                VStack(alignment: .leading, spacing: Space.md, content: content)
+    private func adjacentDays(_ dates: BriefDates) -> some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.md) {
+                yesterday(dates.yesterdayKey)
+                Divider()
+                tomorrow(dates.tomorrowKey)
             }
         }
     }
@@ -208,9 +223,11 @@ public struct TodayScreen: View {
 
     private var openScheduleButton: some View {
         Button(action: onOpenSchedule) {
-            Label("Open Schedule", systemImage: "arrow.right")
+            Label("Open Schedule", systemImage: "calendar")
                 .font(AnchorTypography.control)
-                .padding(.vertical, Space.xxs)
+                .padding(.horizontal, Space.sm)
+                .frame(minHeight: 34)
+                .background(theme.onAccent.opacity(0.08), in: Capsule())
         }
         .buttonStyle(.plain)
         .foregroundStyle(theme.onAccent)
@@ -237,7 +254,7 @@ public struct TodayScreen: View {
                             Button {
                                 editor = DayEditor(day: day, label: "Today", initialSlot: slot)
                             } label: {
-                                statusRow("Add a thing", symbol: "plus.circle")
+                                statusRow("Add priority \(slot + 1)", symbol: "plus.circle")
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Add thing \(slot + 1)")
@@ -246,8 +263,7 @@ public struct TodayScreen: View {
                     Button(day.things.isEmpty ? "Set today’s Three Things" : "Edit today") {
                         editor = DayEditor(day: day, label: "Today", initialSlot: 0)
                     }
-                    .buttonStyle(.plain)
-                    .font(AnchorTypography.control)
+                    .buttonStyle(BriefAction())
                     .accessibilityIdentifier("anchor.three-things.edit-today")
                 }
                 if let prioritiesNotice {
@@ -298,8 +314,7 @@ public struct TodayScreen: View {
                     Text(checklistNotice).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                 }
                 Button("Open Checklist", action: onOpenChecklist)
-                    .buttonStyle(.plain)
-                    .font(AnchorTypography.control)
+                    .buttonStyle(BriefAction())
                     .accessibilityIdentifier("anchor.day-brief.open-checklist")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -344,8 +359,7 @@ public struct TodayScreen: View {
                     }
                 }
                 Button("Plan tomorrow") { editor = DayEditor(day: day, label: "Tomorrow", initialSlot: 0) }
-                    .buttonStyle(.plain)
-                    .font(AnchorTypography.control)
+                    .buttonStyle(BriefAction())
                     .accessibilityIdentifier("anchor.three-things.edit-tomorrow")
             } else if prioritiesNotice != nil {
                 Text("Tomorrow’s priorities are unavailable.").font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
@@ -369,14 +383,30 @@ public struct TodayScreen: View {
         }
     }
 
+    private struct BriefAction: ButtonStyle {
+        @Environment(\.anchorTheme) private var theme
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: Space.xxs) {
+                configuration.label
+                Image(systemName: "arrow.up.right").font(.caption.weight(.medium)).accessibilityHidden(true)
+            }
+            .font(AnchorTypography.control)
+            .foregroundStyle(theme.textPrimary)
+            .padding(.horizontal, Space.sm)
+            .frame(minHeight: 36)
+            .background(configuration.isPressed ? theme.hairline : theme.surfaceRaised, in: Capsule())
+            .contentShape(Capsule())
+        }
+    }
+
     private func progressLabel(_ label: String) -> some View {
         Text(label).font(AnchorTypography.label.monospacedDigit()).foregroundStyle(theme.textSecondary)
     }
 
     private func statusRow(_ title: String, symbol: String, dimmed: Bool = false, detail: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-            Image(systemName: symbol).frame(width: 20).accessibilityHidden(true)
-                .foregroundStyle(dimmed ? theme.textSecondary : theme.accent)
+            Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 20).accessibilityHidden(true)
+                .foregroundStyle(dimmed ? theme.positive : theme.textSecondary)
             Text(title)
                 .strikethrough(dimmed)
                 .foregroundStyle(dimmed ? theme.textSecondary : theme.textPrimary)
@@ -385,7 +415,7 @@ public struct TodayScreen: View {
             if let detail { progressLabel(detail) }
         }
         .font(AnchorTypography.detail)
-        .frame(minHeight: 36)
+        .frame(minHeight: 38)
         .contentShape(Rectangle())
     }
 

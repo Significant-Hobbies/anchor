@@ -10,6 +10,7 @@ import SaaSMakerUI
 /// character without turning the artwork itself into a control.
 public struct DoodleScene: View {
     @Environment(\.anchorTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let asset: String
     private let eyebrow: String?
     private let title: String
@@ -39,9 +40,13 @@ public struct DoodleScene: View {
             // above the fold.
             scene(horizontal: true)
             #else
-            ViewThatFits(in: .horizontal) {
+            if compact && typeSize <= .xxxLarge {
                 scene(horizontal: true)
-                scene(horizontal: false)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    scene(horizontal: true)
+                    scene(horizontal: false)
+                }
             }
             #endif
         }
@@ -55,7 +60,11 @@ public struct DoodleScene: View {
             if horizontal {
                 HStack(alignment: .center, spacing: Space.lg) {
                     copy.frame(maxWidth: .infinity, alignment: .leading)
-                    artwork.frame(width: compact ? 132 : 220)
+                    #if os(macOS)
+                    artwork.frame(width: compact ? 182 : 220)
+                    #else
+                    artwork.frame(width: compact ? 98 : 220)
+                    #endif
                 }
             } else {
                 VStack(alignment: .leading, spacing: compact ? Space.sm : Space.md) {
@@ -381,7 +390,7 @@ private struct PlannerActionStyle: ButtonStyle {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             #if os(macOS)
-            .frame(maxWidth: expands ? .infinity : nil, minHeight: 28)
+            .frame(maxWidth: expands ? .infinity : nil, minHeight: filled ? 40 : 32)
             #else
             .frame(maxWidth: expands ? .infinity : nil, minHeight: 34)
             #endif

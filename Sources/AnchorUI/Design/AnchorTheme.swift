@@ -272,11 +272,19 @@ public extension View {
 // MARK: - Scale
 
 enum AnchorTypography {
+    #if os(macOS)
+    static let pageTitle = Font.system(size: 29, weight: .semibold, design: .rounded)
+    static let sectionTitle = Font.system(size: 18, weight: .semibold, design: .rounded)
+    static let detail = Font.system(size: 14)
+    static let label = Font.system(size: 12, weight: .medium)
+    static let control = Font.system(size: 14, weight: .semibold)
+    #else
     static let pageTitle = Font.system(.title, design: .rounded).weight(.semibold)
     static let sectionTitle = Font.title3.weight(.semibold)
     static let detail = Font.callout
     static let label = Font.footnote.weight(.medium)
     static let control = Font.callout.weight(.semibold)
+    #endif
 }
 
 /// One spacing scale, used everywhere. Values are multiples of 4 so optical

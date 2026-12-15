@@ -230,6 +230,13 @@ struct PlanScreen: View {
                         dateNavigation
                         if Calendar.current.isDateInToday(today) { status.fixedSize(horizontal: true, vertical: false) }
                         Spacer(minLength: 0)
+                        #if os(macOS)
+                        if calendarCoordinator != nil {
+                            Button("Calendars", systemImage: "calendar.badge.clock") { showsCalendars = true }
+                                .buttonStyle(QuietButtonStyle(expands: false))
+                                .fixedSize()
+                        }
+                        #endif
                         calendarOptions(data)
                     }
                     VStack(alignment: .leading, spacing: Space.xxs) {
@@ -241,7 +248,16 @@ struct PlanScreen: View {
                         if Calendar.current.isDateInToday(today) { status }
                     }
                 }
-
+                HStack(spacing: Space.xxs) {
+                    Label("Scheduled", systemImage: "calendar")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Label("Recorded", systemImage: "clock")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(AnchorTypography.label)
+                .foregroundStyle(theme.textSecondary)
+                .padding(.leading, DayTimetable.timeRailWidth + (timetablePrefs.showsLivedTrace ? 12 : 0))
+                .padding(.bottom, Space.xxs)
             }
                 .padding(.horizontal, Space.lg)
                 .padding(.vertical, Space.xs)

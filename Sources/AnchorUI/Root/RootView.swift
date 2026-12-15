@@ -53,62 +53,73 @@ public struct FocusScreen: View {
                         DoodleScene("FocusDoodle",
                                     eyebrow: slot == nil ? nil : "Scheduled now",
                                     title: slot?.title ?? "Open time",
-                                    message: slot.map { timeRange($0) } ?? "Nothing scheduled right now.",
+                                    message: slot.map { timeRange($0) } ?? "What would you like to focus on?",
                                     compact: true)
-                        if let block = slot, replacingID != block.id {
-                            Button("Start focusing") { start(block) }
-                                .buttonStyle(PrimaryButtonStyle(expands: false))
-                            Button("Do something else") {
-                                replacingID = block.id
-                                editingActivity = true
-                            }
-                                .buttonStyle(.plain)
-                        } else {
-                            if replacingID != nil && slot == nil {
-                                Text("That time slot has ended.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(theme.textSecondary)
-                            }
-                            TextField("Add an activity", text: $activity, prompt: Text("Add an activity").foregroundColor(theme.textSecondary))
-                                .textFieldStyle(.plain)
-                                .font(.body)
-                                .focused($editingActivity)
-                                .padding(.horizontal, Space.md)
-                                .frame(minHeight: 44)
-                                .background(theme.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.md))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: Radius.md)
-                                        .strokeBorder(editingActivity ? theme.textSecondary : theme.hairline)
-                                        .allowsHitTesting(false)
-                                }
-                                .submitLabel(.go)
-                                .onSubmit { startActivity(expectedSlot: slot?.id) }
-                            if slot == nil {
-                                sessionOptions
-                            }
-                            HStack(spacing: Space.md) {
-                                Button(replacingID != nil && slot == nil ? "Start unplanned session" : "Start focusing") {
-                                    startActivity(expectedSlot: slot?.id)
-                                }
-                                    .buttonStyle(PrimaryButtonStyle(expands: false))
-                                    .disabled(trimmedActivity.isEmpty && (slot != nil || selectedGoal == nil))
-                                if replacingID != nil {
-                                    Button("Cancel") {
-                                        activity = ""
-                                        replacingID = nil
+                        Card {
+                            VStack(alignment: .leading, spacing: Space.md) {
+                                if let block = slot, replacingID != block.id {
+                                    Button("Start focusing") { start(block) }
+                                        .buttonStyle(PrimaryButtonStyle())
+                                    Button("Do something else") {
+                                        replacingID = block.id
+                                        editingActivity = true
                                     }
                                         .buttonStyle(.plain)
+                                } else {
+                                    if replacingID != nil && slot == nil {
+                                        Text("That time slot has ended.")
+                                            .font(.subheadline)
+                                            .foregroundStyle(theme.textSecondary)
+                                    }
+                                    TextField("Add an activity", text: $activity, prompt: Text("Add an activity").foregroundColor(theme.textSecondary))
+                                        .textFieldStyle(.plain)
+                                        .font(.title3.weight(.medium))
+                                        .focused($editingActivity)
+                                        .padding(.horizontal, Space.md)
+                                        .frame(minHeight: 54)
+                                        .background(theme.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.md))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: Radius.md)
+                                                .strokeBorder(editingActivity ? theme.textSecondary : theme.hairline)
+                                                .allowsHitTesting(false)
+                                        }
+                                        .submitLabel(.go)
+                                        .onSubmit { startActivity(expectedSlot: slot?.id) }
+                                    if slot == nil {
+                                        sessionOptions
+                                    }
+                                    HStack(spacing: Space.md) {
+                                        Button(replacingID != nil && slot == nil ? "Start unplanned session" : "Start focusing") {
+                                            startActivity(expectedSlot: slot?.id)
+                                        }
+                                            .buttonStyle(PrimaryButtonStyle())
+                                            .disabled(trimmedActivity.isEmpty && (slot != nil || selectedGoal == nil))
+                                        if replacingID != nil {
+                                            Button("Cancel") {
+                                                activity = ""
+                                                replacingID = nil
+                                            }
+                                                .buttonStyle(.plain)
+                                        }
+                                    }
                                 }
                             }
                         }
-                        Divider()
                         if let next = nextAppointment {
-                            VStack(alignment: .leading, spacing: Space.xxs) {
-                                Text("Up next").font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
-                                Text(next.title).font(AnchorTypography.sectionTitle)
-                                Text(next.plannedStart.formatted(date: Calendar.current.isDateInToday(next.plannedStart) ? .omitted : .abbreviated, time: .shortened))
-                                    .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                            HStack(spacing: Space.md) {
+                                Image(systemName: "calendar").font(.title2)
+                                    .foregroundStyle(theme.textSecondary)
+                                    .frame(width: 44, height: 44)
+                                    .background(theme.surfaceRaised, in: Circle())
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: Space.xxs) {
+                                    Text("Up next").font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+                                    Text(next.title).font(AnchorTypography.sectionTitle)
+                                    Text(next.plannedStart.formatted(date: Calendar.current.isDateInToday(next.plannedStart) ? .omitted : .abbreviated, time: .shortened))
+                                        .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                                }
                             }
+                            .padding(.vertical, Space.xs)
                         }
                         Button("Add to schedule", systemImage: "calendar.badge.plus") { showsEditor = true }
                             .buttonStyle(QuietButtonStyle(expands: false))
@@ -129,7 +140,7 @@ public struct FocusScreen: View {
                                 .foregroundStyle(theme.negative)
                         }
                     }
-                    .frame(maxWidth: 620, alignment: .leading)
+                    .frame(maxWidth: 680, alignment: .leading)
                     .padding(Space.lg)
                     .frame(maxWidth: .infinity)
                 }
@@ -180,13 +191,19 @@ public struct FocusScreen: View {
 
     private var sessionOptions: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Picker("Duration", selection: $minutes) {
-                ForEach(Array(stride(from: 5, through: 180, by: 5)), id: \.self) { value in
-                    Text("\(value) min").tag(value)
+            HStack {
+                Label("Duration", systemImage: "timer").font(AnchorTypography.detail)
+                Spacer(minLength: Space.xs)
+                Picker("Duration", selection: $minutes) {
+                    ForEach(Array(stride(from: 5, through: 180, by: 5)), id: \.self) { value in
+                        Text("\(value) min").tag(value)
+                    }
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
             }
-            .pickerStyle(.menu)
-            .fixedSize()
+            Divider()
             DisclosureGroup("Session details", isExpanded: $detailsExpanded) {
                 VStack(alignment: .leading, spacing: Space.md) {
                     Picker("Goal", selection: $goalID) {

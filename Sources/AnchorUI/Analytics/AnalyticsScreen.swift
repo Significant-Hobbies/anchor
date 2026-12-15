@@ -10,6 +10,8 @@ import SwiftUI
 
 /// Compare the plan with what happened and follow up on interruptions.
 public struct AnalyticsScreen: View {
+    @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -128,7 +130,7 @@ public struct AnalyticsScreen: View {
                 }
             }
             .padding(Space.lg)
-            .frame(maxWidth: 660, alignment: .leading)
+            .frame(maxWidth: workspaceMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(theme.canvas)
@@ -234,12 +236,17 @@ public struct AnalyticsScreen: View {
                         }
                     }
                 }
-                ThreeThingsInsights(days: displayedPriorityDays, notice: displayedPriorityNotice,
-                                    periodStart: periodStart, monthly: range == .all) {
-                    historyScope = .threeThings
-                    page = .history
+                let layout = workspaceMaxWidth >= 880 && !typeSize.isAccessibilitySize
+                    ? AnyLayout(HStackLayout(alignment: .top, spacing: Space.md))
+                    : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.md))
+                layout {
+                    ThreeThingsInsights(days: displayedPriorityDays, notice: displayedPriorityNotice,
+                                        periodStart: periodStart, monthly: range == .all) {
+                        historyScope = .threeThings
+                        page = .history
+                    }
+                    ChecklistInsightsView(periodStart: periodStart, chartDays: checklistChartDays) { page = .checklist }
                 }
-                ChecklistInsightsView(periodStart: periodStart, chartDays: checklistChartDays) { page = .checklist }
                 VStack(alignment: .leading, spacing: Space.sm) {
                     Text("Interruptions").font(AnchorTypography.sectionTitle)
                     InterruptionLog(since: periodStart)

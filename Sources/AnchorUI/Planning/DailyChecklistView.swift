@@ -14,6 +14,7 @@ struct ChecklistEntryDraftKey: Hashable {
 }
 
 struct DailyChecklistScreen: View {
+    @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
     @Environment(\.modelContext) private var context
     @Environment(\.anchorTheme) private var theme
     @Binding var textDrafts: [ChecklistEntryDraftKey: String]
@@ -29,8 +30,9 @@ struct DailyChecklistScreen: View {
                 }
             }
             .font(.body)
-            .padding(Space.lg)
-            .frame(maxWidth: 640, alignment: .leading)
+            .padding(.vertical, Space.lg)
+            .padding(.horizontal, Space.md)
+            .frame(maxWidth: workspaceMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(theme.canvas)
@@ -63,7 +65,9 @@ private struct DailyChecklistView: View {
             VStack(alignment: .leading, spacing: Space.md) {
                 header(day)
                 if let checklist {
-                    checklistRows(checklist.items, day: day)
+                    Card(padding: Space.md) {
+                        checklistRows(checklist.items, day: day)
+                    }
                     if textStorage != .available { textStorageNotice }
                 }
                 unavailableTextDrafts(at: clock.date, items: checklist?.items ?? [])
@@ -160,6 +164,11 @@ private struct DailyChecklistView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if !items.isEmpty {
                 HStack {
+                    ProgressView(value: Double(completed), total: Double(items.count))
+                        .progressViewStyle(.linear)
+                        .tint(theme.positive)
+                        .frame(maxWidth: 112)
+                        .accessibilityHidden(true)
                     Text("\(completed) of \(items.count) \(progressWord)")
                         .font(AnchorTypography.detail.weight(.medium).monospacedDigit())
                         .foregroundStyle(completed == items.count ? theme.positive : theme.textSecondary)
@@ -175,7 +184,7 @@ private struct DailyChecklistView: View {
 
             ForEach(items) { item in
                 row(item, date: key, day: day, weekdays: weekdays)
-                Divider()
+                if item.id != items.last?.id { Divider() }
             }
 
             if items.isEmpty || isEditing {
@@ -373,9 +382,16 @@ private struct DailyChecklistView: View {
     }
 
     private func rowLabel<Title: View, Detail: View>(_ title: Title, @ViewBuilder detail: () -> Detail) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            title.fixedSize(horizontal: false, vertical: true)
-            detail()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.md) {
+                title.fixedSize().font(AnchorTypography.detail.weight(.medium))
+                Spacer(minLength: Space.md)
+                detail().fixedSize()
+            }.frame(minWidth: 405)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                title.font(AnchorTypography.detail.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                detail()
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Space.xs)
@@ -537,14 +553,14 @@ private struct ChecklistWeekday: Identifiable {
 
 private struct ChecklistWeekStrip: View {
     @Environment(\.anchorTheme) private var theme
-    @ScaledMetric(relativeTo: .caption2) private var cellSize: CGFloat = 14
-    @ScaledMetric(relativeTo: .caption2) private var initialSize: CGFloat = 9
+    @ScaledMetric(relativeTo: .caption2) private var cellSize: CGFloat = 19
+    @ScaledMetric(relativeTo: .caption2) private var initialSize: CGFloat = 10
     let weekdays: [ChecklistWeekday]
     let item: DailyChecklist.Item
 
     var body: some View {
         let size = min(cellSize, 28)
-        HStack(spacing: 0) {
+        HStack(spacing: 3) {
             ForEach(weekdays) { day in
                 let checked = item.isChecked(on: day.key)
                 Text(day.initial)
@@ -553,10 +569,9 @@ private struct ChecklistWeekStrip: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .frame(width: size, height: size)
-                    .background(checked ? theme.positive : theme.surface)
+                    .background(checked ? theme.positive : theme.surfaceRaised, in: Circle())
             }
         }
-        .clipShape(.rect(cornerRadius: 3))
         .padding(.top, 2)
         .allowsHitTesting(false)
     }

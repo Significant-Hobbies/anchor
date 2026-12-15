@@ -188,7 +188,7 @@ struct LedgerSummary: View {
     let title: String
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Text(title).font(.headline)
+            Text(title).font(AnchorTypography.sectionTitle)
             HStack(alignment: .firstTextBaseline, spacing: Space.lg) {
                 total("Scheduled", seconds: data.plannedSeconds)
                 total("Recorded", seconds: data.recordedSeconds)
@@ -208,15 +208,21 @@ struct LedgerSummary: View {
             if data.unplanned > 0 {
                 Text("\(Int((data.unplannedSeconds / 60).rounded())) min went to unplanned entries.")
             }
-        }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+        }.font(AnchorTypography.detail).frame(maxWidth: .infinity, alignment: .leading)
     }
     private func total(_ label: String, seconds: Double) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(theme.textSecondary)
+            Text(label).font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
             Text(Format.duration(seconds))
                 .font(.system(.title2, design: .rounded).weight(.semibold))
                 .monospacedDigit()
+            let maximum = max(data.plannedSeconds, data.recordedSeconds, 1)
+            ProgressView(value: max(0, seconds), total: maximum)
+                .progressViewStyle(.linear)
+                .tint(theme.accent)
+                .accessibilityHidden(true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 

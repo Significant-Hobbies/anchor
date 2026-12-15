@@ -255,7 +255,7 @@ private struct MacRailDestination: View {
                 if presentation != .icons {
                     Text(item.label)
                         .accessibilityLabel(item.label)
-                        .font(.system(.body, design: .rounded).weight(isSelected ? .semibold : .medium))
+                        .font(.system(size: 15, weight: isSelected ? .semibold : .medium, design: .rounded))
                         .foregroundStyle(isSelected ? theme.textPrimary : theme.textSecondary)
                     Spacer(minLength: 0)
                 }
@@ -277,7 +277,7 @@ private struct MacRailDestination: View {
     }
 
     private var backgroundColor: Color {
-        if isSelected { return theme.accent.opacity(theme.isDark ? 0.15 : 0.1) }
+        if isSelected { return theme.accent.opacity(theme.isDark ? 0.11 : 0.08) }
         if isHovering { return theme.surfaceRaised.opacity(0.86) }
         return .clear
     }
@@ -312,7 +312,7 @@ private struct MacRailAction: View {
                 RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
                     .fill(
                         isSelected
-                            ? theme.accent.opacity(theme.isDark ? 0.15 : 0.1)
+                            ? theme.accent.opacity(theme.isDark ? 0.11 : 0.08)
                             : (isHovering ? theme.surfaceRaised.opacity(0.86) : .clear)
                     )
             )

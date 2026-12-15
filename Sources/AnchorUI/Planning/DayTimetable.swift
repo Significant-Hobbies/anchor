@@ -184,7 +184,8 @@ struct DayTimetable: View {
         return midnight.addingTimeInterval(hour * 3600)
     }
 
-    private let railWidth: CGFloat = 50
+    static let timeRailWidth: CGFloat = 50
+    private var railWidth: CGFloat { Self.timeRailWidth }
     private var traceWidth: CGFloat { showsLivedTrace ? 12 : 0 }
 
     private var timedEntries: [Entry] { entries.filter { $0.block.plannedSeconds < 86_400 } }

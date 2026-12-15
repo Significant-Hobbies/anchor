@@ -8,6 +8,7 @@ import SwiftUI
 
 /// Day-to-day preferences and sync status, with a separate page for each integration.
 public struct SettingsScreen: View {
+    @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
@@ -64,7 +65,7 @@ public struct SettingsScreen: View {
                 helpRows
             }
             .padding(Space.lg)
-            .frame(maxWidth: 680)
+            .frame(maxWidth: min(820, workspaceMaxWidth))
             .frame(maxWidth: .infinity)
         }
         .background(theme.canvas)
@@ -182,17 +183,16 @@ public struct SettingsScreen: View {
     }
 
     private var helpRows: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Button(Detail.privacy.rawValue) { detail = .privacy }
+        PreferenceGroup("About Anchor") {
+            PreferenceActionRow(systemImage: "hand.raised", title: Detail.privacy.rawValue,
+                                detail: "Review privacy and device information") { detail = .privacy }
                 .accessibilityIdentifier("anchor.settings.diagnostics")
             if let onShowOnboarding {
-                Button("Replay onboarding", action: onShowOnboarding)
+                PreferenceDivider()
+                PreferenceActionRow(systemImage: "play.circle", title: "Replay onboarding",
+                                    detail: "Take another tour of Anchor", action: onShowOnboarding)
             }
         }
-        .buttonStyle(.plain)
-        .font(AnchorTypography.detail)
-        .foregroundStyle(theme.textSecondary)
-        .padding(.leading, Space.xs)
     }
 
     private var appearancePicker: some View {
