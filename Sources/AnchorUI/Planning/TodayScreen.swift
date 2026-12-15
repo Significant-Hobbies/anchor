@@ -47,7 +47,8 @@ public struct TodayScreen: View {
                         tomorrow(dates.tomorrowKey)
                     }
                 }
-                .padding(Space.lg)
+                .padding(.horizontal, Space.lg)
+                .padding(.vertical, Space.md)
                 .frame(maxWidth: workspaceMaxWidth, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
@@ -119,24 +120,66 @@ public struct TodayScreen: View {
                 Spacer(minLength: Space.sm)
                 upcomingActions(next, alignment: .trailing)
             }
-            VStack(alignment: .leading, spacing: Space.xs) {
-                upcomingTitle(next)
-                upcomingActions(next, alignment: .leading)
-            }
+            compactUpcoming(next)
         }
         .padding(Space.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(theme.onAccent)
         .background(theme.accent, in: .rect(cornerRadius: Radius.lg))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func compactUpcoming(_ block: PlanBlockRecord?) -> some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    nextHeading
+                    Spacer(minLength: Space.xs)
+                    if let block { timeLabel(block) }
+                }
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    nextHeading
+                    if let block { timeLabel(block) }
+                }
+            }
+            Text(block?.title ?? scheduleNotice ?? "Nothing else scheduled today")
+                .font(.title3.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    if let block { blockMetadata(block) }
+                    Spacer(minLength: Space.xs)
+                    openScheduleButton
+                }
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    if let block { blockMetadata(block) }
+                    openScheduleButton
+                }
+            }
+        }
+    }
+
+    private var nextHeading: some View {
+        Text("Up next").font(AnchorTypography.label).accessibilityAddTraits(.isHeader)
+    }
+
+    private func timeLabel(_ block: PlanBlockRecord) -> some View {
+        Text(block.plannedStart, format: .dateTime.hour().minute())
+            .font(.title3.weight(.semibold).monospacedDigit())
+            .fixedSize()
+    }
+
+    private func blockMetadata(_ block: PlanBlockRecord) -> some View {
+        Text("\(Format.duration(Double(block.plannedSeconds))) · \(block.kind.label)")
+            .font(AnchorTypography.label)
     }
 
     private func upcomingTitle(_ block: PlanBlockRecord?) -> some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
-            Text("Up next").font(AnchorTypography.label).accessibilityAddTraits(.isHeader)
+            nextHeading
             if let block {
                 Text(block.title).font(.title2.weight(.semibold))
-                Text("\(Format.duration(Double(block.plannedSeconds))) · \(block.kind.label)")
-                    .font(AnchorTypography.label)
+                blockMetadata(block)
             } else {
                 Text(scheduleNotice ?? "Nothing else scheduled today").font(.title3.weight(.semibold))
             }
@@ -146,20 +189,21 @@ public struct TodayScreen: View {
 
     private func upcomingActions(_ block: PlanBlockRecord?, alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: Space.xxs) {
-            if let block {
-                Text(block.plannedStart, format: .dateTime.hour().minute())
-                    .font(.title3.weight(.semibold).monospacedDigit())
-                    .fixedSize()
-            }
-            Button(action: onOpenSchedule) {
-                Label("Open Schedule", systemImage: "arrow.right")
-                    .font(AnchorTypography.control)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(theme.onAccent)
-            .accessibilityIdentifier("anchor.day-brief.open-schedule")
+            if let block { timeLabel(block) }
+            openScheduleButton
         }
         .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var openScheduleButton: some View {
+        Button(action: onOpenSchedule) {
+            Label("Open Schedule", systemImage: "arrow.right")
+                .font(AnchorTypography.control)
+                .padding(.vertical, Space.xxs)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(theme.onAccent)
+        .accessibilityIdentifier("anchor.day-brief.open-schedule")
     }
 
     private func threeThings(_ key: String) -> some View {
@@ -201,6 +245,7 @@ public struct TodayScreen: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityElement(children: .contain)
     }
 
     private func checklistCard(_ key: String) -> some View {
@@ -246,6 +291,7 @@ public struct TodayScreen: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityElement(children: .contain)
     }
 
     private func yesterday(_ key: String) -> some View {
@@ -258,6 +304,7 @@ public struct TodayScreen: View {
                         if let thing = day.things[slot] {
                             statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle",
                                       detail: thing.isDone ? "Done" : "Open")
+                                .accessibilityElement(children: .combine)
                         }
                     }
                 }
@@ -270,6 +317,7 @@ public struct TodayScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 
     private func tomorrow(_ key: String) -> some View {
@@ -291,6 +339,7 @@ public struct TodayScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 
     private func sectionTitle(_ title: String, progress: String?) -> some View {
