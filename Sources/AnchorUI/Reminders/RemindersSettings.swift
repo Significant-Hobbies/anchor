@@ -55,6 +55,7 @@ public struct RemindersSettings: View {
                     detail: "Distraction and session notes stay out of Reminders."
                 ) {
                     Toggle("", isOn: $exportDetails)
+                        .toggleStyle(.switch)
                         .labelsHidden()
                         .accessibilityLabel("Include block details in reminders")
                 }

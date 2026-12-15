@@ -70,7 +70,7 @@ public final class RemindersSyncCoordinator: ObservableObject {
         }
         status = "Syncing reminders…"
         availableLists = (try? await resolved.store.reminderLists()) ?? []
-        guard isEnabled else { return }
+        guard isEnabled else { status = nil; return }
         let records = blocks.map { $0.snapshot() }
         do {
             let report = try await resolved.service.sync(
@@ -78,7 +78,12 @@ public final class RemindersSyncCoordinator: ObservableObject {
                 listID: selectedListID,
                 exportDetails: defaults.bool(forKey: Self.exportDetailsKey)
             )
-            try apply(report: report, to: blocks, context: context)
+            do {
+                try apply(report: report, to: blocks, context: context)
+            } catch {
+                status = "Reminders synced, but Anchor couldn’t save the changes on this device."
+                return
+            }
             defaults.set(report.syncedAt, forKey: Self.lastSyncKey)
             status = report.upserted + report.deleted == 0
                 ? "Reminders are up to date."

@@ -158,9 +158,9 @@ public struct SettingsScreen: View {
             PreferenceActionRow(
                 systemImage: "checklist",
                 title: Detail.reminders.rawValue,
-                detail: remindersEnabled
-                    ? (remindersCoordinator.status ?? "Sync on for today and the next seven days")
-                    : "Sync scheduled entries and completions"
+                detail: remindersCoordinator.status ?? (remindersEnabled
+                    ? "Sync on for today and the next seven days"
+                    : "Sync scheduled entries and completions")
             ) {
                 detail = .reminders
             }
