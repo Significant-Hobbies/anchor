@@ -140,11 +140,7 @@ public struct DailyChecklist: Codable, Equatable {
             let dates = item.loggedDates.union(notes?[item.id]?.keys ?? [:].keys)
             let title = item.title.lowercased()
             for key in dates {
-                let parts = key.split(separator: "-").compactMap { Int($0) }
-                guard parts.count == 3,
-                      let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
-                      date >= start, date <= end,
-                      Self.dateKey(for: date, timeZone: timeZone) == key else { continue }
+                guard let date = Self.date(forKey: key, calendar: calendar), date >= start, date <= end else { continue }
                 let note = note(on: key, for: item)
                 let checked = item.isChecked(on: key)
                 let number = item.number(on: key)
@@ -206,6 +202,14 @@ public struct DailyChecklist: Codable, Equatable {
         calendar.timeZone = timeZone
         let day = calendar.dateComponents([.year, .month, .day], from: date)
         return "\(day.year ?? 0)-\(day.month ?? 0)-\(day.day ?? 0)"
+    }
+
+    static func date(forKey key: String, calendar: Calendar) -> Date? {
+        let parts = key.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3,
+              let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+              dateKey(for: date, timeZone: calendar.timeZone) == key else { return nil }
+        return date
     }
 
     public static func availableDates(at now: Date, timeZone: TimeZone = .current) -> [String] {

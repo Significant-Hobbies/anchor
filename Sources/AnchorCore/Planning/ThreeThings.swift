@@ -16,6 +16,26 @@ public struct ThreeThingsDay: Equatable, Sendable {
     public var completedCount: Int { things.values.count(where: \.isDone) }
 }
 
+public struct ThreeThingsHistoryDay: Equatable, Sendable, Identifiable {
+    public let date: Date
+    public let priorities: ThreeThingsDay
+    public var id: Date { date }
+}
+
+public struct ThreeThingsSummary: Equatable, Sendable {
+    public let set: Int
+    public let done: Int
+    public let daysPlanned: Int
+    public let allThreeDone: Int
+
+    public init(_ days: [ThreeThingsHistoryDay]) {
+        set = days.reduce(0) { $0 + $1.priorities.things.count }
+        done = days.reduce(0) { $0 + $1.priorities.completedCount }
+        daysPlanned = days.count { !$0.priorities.things.isEmpty }
+        allThreeDone = days.count { $0.priorities.completedCount == ThreeThingsDay.slots.count }
+    }
+}
+
 /// Stores each dated slot independently in the private planner store so edits to
 /// different priorities can merge. The date is fixed when an editor opens.
 @MainActor
@@ -36,6 +56,23 @@ public struct ThreeThingsStore {
             var result: [String: ThreeThingsDay] = [:]
             for day in days { result[day] = try snapshot(day, from: transaction.payloads) }
             return result
+        }
+    }
+
+    public func history(in period: DateInterval, timeZone: TimeZone = .current) throws -> [ThreeThingsHistoryDay] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let start = calendar.startOfDay(for: period.start)
+        let end = calendar.startOfDay(for: period.end)
+        return try records.transaction(in: .threeThings) { transaction in
+            let payloads = transaction.payloads
+            let keys = Set(payloads.keys.compactMap { $0.split(separator: "/").first.map(String.init) })
+            return try keys.compactMap { key in
+                guard let date = DailyChecklist.date(forKey: key, calendar: calendar),
+                      date >= start, date <= end else { return nil }
+                let day = try snapshot(key, from: payloads)
+                return day.things.isEmpty ? nil : ThreeThingsHistoryDay(date: date, priorities: day)
+            }.sorted { $0.date > $1.date }
         }
     }
 
