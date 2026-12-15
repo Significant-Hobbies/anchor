@@ -306,7 +306,7 @@ struct PlanScreen: View {
                         }.padding(Space.lg)
                     }
                         .background(theme.canvas)
-                        .navigationTitle("Google Calendar")
+                        .navigationTitle("Calendars")
                         #if os(iOS)
                         .navigationBarTitleDisplayMode(.inline)
                         #endif
@@ -347,7 +347,7 @@ struct PlanScreen: View {
         .task(id: PeriodRequest(interval: calendarImportInterval, refresh: refreshRequest)) {
             refresh()
             periodSyncError = nil
-            guard let calendarCoordinator, !calendarCoordinator.accounts.isEmpty else {
+            guard let calendarCoordinator, calendarCoordinator.appleSelection != nil || !calendarCoordinator.accounts.isEmpty else {
                 isLoadingPeriod = false
                 return
             }

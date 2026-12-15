@@ -3,7 +3,7 @@ import AnchorCore
 import SwiftData
 import SwiftUI
 
-/// The Google Calendar preference group. Accounts and calendar choices are
+/// The calendar preference group. Accounts and calendar choices are
 /// device-local; the status line always states plainly what the last sync did.
 public struct CalendarSettings: View {
     @Environment(\.anchorTheme) private var theme
@@ -11,26 +11,24 @@ public struct CalendarSettings: View {
     @Query(sort: \PlanBlock.plannedStart) private var planBlocks: [PlanBlock]
     @ObservedObject private var coordinator: CalendarSyncCoordinator
 
-    private let inSheet: Bool
     private let visibleInterval: DateInterval?
 
-    public init(coordinator: CalendarSyncCoordinator, inSheet: Bool = false, visibleInterval: DateInterval? = nil) {
+    public init(coordinator: CalendarSyncCoordinator, inSheet _: Bool = false, visibleInterval: DateInterval? = nil) {
         self.visibleInterval = visibleInterval
-        self.inSheet = inSheet
         _coordinator = ObservedObject(wrappedValue: coordinator)
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            if !inSheet {
-                Label("Google Calendar", systemImage: "calendar").font(.headline)
-            }
+            appleSettings
+            Divider()
+            Label("Google Calendar", systemImage: "calendar.badge.plus").font(.headline)
             if let issue = coordinator.connectionIssue {
                 Label(issue, systemImage: "exclamationmark.triangle")
                     .font(.subheadline).foregroundStyle(theme.caution)
             }
             if !coordinator.isConfigured {
-                Text("Calendar import is unavailable in this build.")
+                Text("Direct Google sign-in is unavailable in this build. You can still choose Google calendars added to Apple Calendar.")
                     .foregroundStyle(theme.textSecondary)
             } else if coordinator.accounts.isEmpty {
                 Text("Connect Google Calendar to see timed events in the day or week you open.")
@@ -46,6 +44,69 @@ public struct CalendarSettings: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var appleSettings: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack {
+                Label("Apple Calendar", systemImage: "calendar").font(.headline)
+                Spacer()
+                if coordinator.appleSelection != nil {
+                    Button { refreshApple() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Refresh Apple Calendar")
+                }
+            }
+            Text("Bring timed events into Today and Schedule. Anchor reads titles and times and never changes your calendars.")
+                .font(.subheadline).foregroundStyle(theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if coordinator.appleChoices.isEmpty {
+                Button {
+                    Task { await coordinator.connectApple(context: context) }
+                } label: {
+                    Label(coordinator.requestingAppleAccess ? "Connecting…" : "Choose calendars", systemImage: "plus")
+                }
+                .disabled(coordinator.requestingAppleAccess)
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("anchor.calendar.apple.connect")
+            } else {
+                Card(padding: 0) {
+                    VStack(spacing: 0) {
+                        ForEach(coordinator.appleChoices) { choice in
+                            if choice.id != coordinator.appleChoices.first?.id { Divider() }
+                            Toggle(isOn: Binding(
+                                get: { coordinator.appleSelection?.contains(choice.id) == true },
+                                set: { selected in
+                                    var ids = coordinator.appleSelection ?? []
+                                    if selected { ids.insert(choice.id) } else { ids.remove(choice.id) }
+                                    coordinator.selectAppleCalendars(ids)
+                                    refreshApple()
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(choice.title).font(.body.weight(.medium))
+                                    Text(choice.source).font(.caption).foregroundStyle(theme.textSecondary)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .toggleStyle(.switch)
+                            .padding(.horizontal, Space.md).padding(.vertical, Space.sm)
+                        }
+                    }
+                }
+            }
+            if let status = coordinator.appleStatus {
+                Text(status).font(.caption).foregroundStyle(theme.textSecondary)
+            }
+        }
+        .task { await coordinator.syncApple(context: context) }
+    }
+
+    private func refreshApple() {
+        Task {
+            await coordinator.syncApple(context: context)
+            if let visibleInterval { await coordinator.syncApple(context: context, window: visibleInterval) }
+        }
     }
 
     private var connectButton: some View {

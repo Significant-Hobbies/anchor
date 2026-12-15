@@ -38,7 +38,7 @@ public struct SettingsScreen: View {
     }
 
     private enum Detail: String, Identifiable {
-        case calendar = "Google Calendar"
+        case calendar = "Calendars"
         case reminders = "Apple Reminders"
         case projects = "Projects & tags"
         case patterns = "Patterns & replacements"
@@ -207,11 +207,10 @@ public struct SettingsScreen: View {
     }
 
     private var calendarSummary: String {
-        if calendarCoordinator.isConnecting { return "Connecting…" }
-        if !calendarCoordinator.isConfigured { return "Unavailable in this build" }
-        if calendarCoordinator.connectionIssue != nil { return "Connection needs attention" }
-        let count = calendarCoordinator.accounts.count
-        return count == 0 ? "Show events in Today" : "\(count) connected account\(count == 1 ? "" : "s")"
+        let count = calendarCoordinator.appleSelection?.count ?? 0
+        if count > 0 { return "Apple Calendar · \(count) selected" }
+        if calendarCoordinator.isConnecting { return "Connecting to Google…" }
+        return calendarCoordinator.isConfigured ? "Apple Calendar and Google Calendar" : "Import events from Apple Calendar"
     }
 
     private var privacyPreferences: some View {

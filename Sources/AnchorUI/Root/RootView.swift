@@ -4,6 +4,8 @@
 #if !os(watchOS)
 import AnchorCore
 import CoreData
+import EventKit
+import Combine
 import SwiftData
 import SwiftUI
 
@@ -471,7 +473,21 @@ public struct RootView: View {
         .onChange(of: planSignature) {
             syncExternal()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in updateCalendarDay() }
+        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
+            guard scenePhase == .active else { return }
+            Task {
+                await calendarCoordinator.syncApple(context: context)
+                if navigation.selectedTab == .schedule, !Calendar.current.isDateInToday(plannerDay),
+                   let interval = Calendar.current.dateInterval(of: .day, for: plannerDay) {
+                    await calendarCoordinator.syncApple(context: context, window: interval)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            updateCalendarDay()
+            Task { await calendarCoordinator.syncApple(context: context) }
+        }
         .onChange(of: scenePhase, initial: true) {
             guard scenePhase == .active else { return }
             updateCalendarDay()
@@ -501,11 +517,11 @@ public struct RootView: View {
     }
 
     private func syncReminders() {
-        Task { await remindersCoordinator.sync(context: context, blocks: planBlocks) }
+        Task { await remindersCoordinator.sync(context: context, blocks: calendarVisibility.filter(planBlocks)) }
     }
 
     private func syncExternal() {
-        let blocks = planBlocks
+        let blocks = calendarVisibility.filter(planBlocks)
         Task {
             await remindersCoordinator.sync(context: context, blocks: blocks)
             await calendarCoordinator.sync(context: context, blocks: blocks)

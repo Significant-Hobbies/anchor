@@ -15,7 +15,8 @@ struct CalendarCoordinatorTests {
         http: StubGoogleHTTP = StubGoogleHTTP(),
         store: FixtureCalendarStore = FixtureCalendarStore(),
         credentials: InMemoryCredentialStore = InMemoryCredentialStore(),
-        runner: FakeAuthRunner = FakeAuthRunner()
+        runner: FakeAuthRunner = FakeAuthRunner(),
+        clientID: String? = nil
     ) -> CalendarSyncCoordinator {
         CalendarSyncCoordinator(
             authRunner: runner,
@@ -23,7 +24,7 @@ struct CalendarCoordinatorTests {
             calendarStore: store,
             credentialStore: credentials,
             defaults: defaults,
-            clientID: clientID
+            clientID: clientID ?? self.clientID
         )
     }
 
@@ -41,6 +42,105 @@ struct CalendarCoordinatorTests {
         if let credentials {
             try await store.save(credentials, accountID: account.id)
         }
+    }
+
+    private struct AppleFixture: AppleCalendarReading {
+        var allowed = true
+        var events: [GoogleCalendarEvent] = []
+        var available = true
+        func authorize() async throws -> Bool { allowed }
+        func read(selection: Set<String>, window: DateInterval) async throws -> AppleCalendarBatch {
+            guard allowed else { throw AppleCalendarError.denied }
+            let ids = available ? selection : []
+            return AppleCalendarBatch(choices: [.init(id: "home", title: "Home", source: "iCloud")],
+                                      fetched: ids, events: events.filter { ids.contains($0.calendarID) })
+        }
+    }
+
+    @Test("Apple access and selection are opt-in even with no Google client")
+    func appleOptIn() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = ModelContext(container)
+        let defaults = freshDefaults()
+        let coordinator = makeCoordinator(defaults: defaults, clientID: "")
+        coordinator.appleStore = AppleFixture(allowed: false)
+        await coordinator.connectApple(context: context)
+        #expect(coordinator.appleSelection == nil)
+        #expect(coordinator.appleStatus?.contains("Allow") == true)
+        coordinator.appleStore = AppleFixture()
+        await coordinator.connectApple(context: context)
+        #expect(coordinator.appleChoices.map(\.id) == ["home"])
+        #expect(coordinator.appleSelection == [])
+        coordinator.selectAppleCalendars(["home"])
+        #expect(makeCoordinator(defaults: defaults).appleSelection == ["home"])
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
+    @Test("Apple reimport, recurrence, failed access, unavailability and cancellations")
+    func appleRefresh() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = ModelContext(container)
+        let coordinator = makeCoordinator(defaults: freshDefaults(), clientID: "")
+        coordinator.selectAppleCalendars(["home"])
+        let start = Date()
+        func event(_ offset: Double) -> GoogleCalendarEvent {
+            let date = start.addingTimeInterval(offset)
+            return GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: "home",
+                eventID: AppleCalendarStore.occurrenceID("series", original: date),
+                title: "Standup", start: date, end: date.addingTimeInterval(900))
+        }
+        var allDay = event(30)
+        allDay.isAllDay = true
+        var first = event(0)
+        let next = event(86400)
+        coordinator.appleStore = AppleFixture(events: [first, next, allDay])
+        await coordinator.sync(context: context, blocks: [])
+        let records = FetchDescriptor<PlanBlock>(sortBy: [SortDescriptor(\.plannedStart)])
+        let imported = try context.fetch(records)
+        #expect(imported.count == 2)
+        let original = try #require(imported.first)
+        let edited = try #require(imported.last)
+        edited.isTemplateOverride = true
+        edited.title = "Keep me"
+        try context.save()
+        first.title = "Renamed"
+        coordinator.appleStore = AppleFixture(events: [first, next])
+        await coordinator.syncApple(context: context)
+        #expect(try context.fetch(records).map(\.id) == imported.map(\.id))
+        #expect(original.title == "Renamed")
+        coordinator.appleStore = AppleFixture(allowed: false)
+        await coordinator.syncApple(context: context)
+        coordinator.appleStore = AppleFixture(available: false)
+        await coordinator.syncApple(context: context)
+        #expect(try context.fetchCount(records) == 2)
+        coordinator.appleStore = AppleFixture()
+        await coordinator.syncApple(context: context)
+        #expect(try context.fetch(records).map(\.title) == ["Keep me"])
+    }
+
+    @Test("Apple mirrors do not double Google events, alerts or reminders")
+    func appleOverlap() {
+        let start = Date()
+        func entry(_ account: String, _ id: String) -> PlanBlock {
+            let block = PlanBlock(title: "Review", plannedStart: start, plannedSeconds: 900,
+                                  kind: .commitment, flexibility: .fixed)
+            block.externalEventKey = "\(account)\u{1F}home\u{1F}\(id)"
+            return block
+        }
+        let apple = entry(AppleCalendarStore.account, "apple")
+        let google = entry("108", "direct")
+        let other = entry("108", "second")
+        func visible(_ entries: [PlanBlock], _ selected: Set<String> = ["home"]) -> [UUID] {
+            CalendarBlockVisibility.filter(entries, accounts: [], disconnected: [],
+                                           appleSelection: selected, removed: []).map(\.id)
+        }
+        #expect(visible([apple, google]) == [google.id])
+        #expect(visible([apple, google, other]) == [google.id, other.id])
+        #expect(visible([apple], []) == [])
+        apple.state = .completed
+        #expect(visible([apple, google], []) == [apple.id])
+        google.plannedSeconds = 1800
+        #expect(visible([apple, google]).count == 2)
     }
 
     @Test("Connect stores the account, its credentials, and defaults to the primary calendar")
