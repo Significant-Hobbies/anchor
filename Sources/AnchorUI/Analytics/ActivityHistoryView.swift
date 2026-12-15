@@ -97,7 +97,7 @@ struct ActivityHistoryView: View {
             }
         }
         .accessibilityIdentifier("anchor.analysis.activity-history")
-        .onAppear { if scenePhase == .active { reloadChecklist() } }
+        .onAppear { if scenePhase != .background { reloadChecklist() } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reloadChecklist() }
         }

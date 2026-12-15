@@ -33,18 +33,23 @@ public struct ActivityHistory {
         calendar: Calendar = .current
     ) {
         var byDay: [Date: ActivityHistoryDay] = [:]
+        let firstDay = calendar.startOfDay(for: period.start)
 
-        func add<T>(_ records: [T], at timestamp: (T) -> Date, _ insert: (inout ActivityHistoryDay, T) -> Void) {
+        func add<T>(
+            _ records: [T], at timestamp: (T) -> Date, from start: Date? = nil,
+            _ insert: (inout ActivityHistoryDay, T) -> Void
+        ) {
+            let lowerBound = start ?? period.start
             for record in records {
                 let time = timestamp(record)
-                guard time >= period.start, time <= period.end else { continue }
+                guard time >= lowerBound, time <= period.end else { continue }
                 let day = calendar.startOfDay(for: time)
                 insert(&byDay[day, default: ActivityHistoryDay(date: day)], record)
             }
         }
 
-        add(priorities, at: \.date) { $0.threeThings = $1.priorities }
-        add(checklist, at: \.date) { $0.checklist = $1 }
+        add(priorities, at: \.date, from: firstDay) { $0.threeThings = $1.priorities }
+        add(checklist, at: \.date, from: firstDay) { $0.checklist = $1 }
         add(plans.filter { $0.isUnplannedTimeLog != true }.sorted { $0.plannedStart < $1.plannedStart },
             at: \.plannedStart) { $0.plans.append($1) }
         add(actuals.sorted { $0.start < $1.start }, at: \.start) { $0.actuals.append($1) }

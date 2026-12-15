@@ -131,7 +131,7 @@ public struct AnalyticsScreen: View {
         }
         .background(theme.canvas)
         .task(id: range) {
-            if scenePhase == .active { loadPriorityHistory() }
+            if scenePhase != .background { loadPriorityHistory() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { loadPriorityHistory() }

@@ -13,7 +13,7 @@ struct ActivityHistoryTests {
         let yesterday = try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 1)))
         let today = try #require(calendar.date(byAdding: .day, value: 1, to: yesterday))
         let now = today.addingTimeInterval(3600)
-        let period = DateInterval(start: yesterday, end: now)
+        let period = DateInterval(start: yesterday.addingTimeInterval(300), end: now)
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         let priorities = ThreeThingsStore(container: container)
         let oldKey = DailyChecklist.dateKey(for: yesterday, timeZone: calendar.timeZone)
@@ -26,6 +26,8 @@ struct ActivityHistoryTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let checklistStore = DailyChecklistStore(storeURL: directory.appending(path: "Anchor.store"))
         let item = try #require(checklistStore.add("Morning water").items.first)
+        _ = try checklistStore.setChecked(true, itemID: item.id, on: oldKey, now: { now },
+                                         timeZone: { calendar.timeZone })
         let checklist = try checklistStore.setChecked(true, itemID: item.id, on: todayKey, now: { now },
                                                        timeZone: { calendar.timeZone })
 
@@ -43,9 +45,12 @@ struct ActivityHistoryTests {
         running.id = UUID()
         running.state = .running
         let interruption = DistractionRecord(id: UUID(), note: "A standalone interruption", kind: .message,
-                                              keywords: [], capturedAt: yesterday.addingTimeInterval(90),
+                                              keywords: [], capturedAt: yesterday.addingTimeInterval(390),
                                               offsetSeconds: 0, didReturnToFocus: false, isHandled: false,
                                               confidence: 1)
+        var beforePeriod = interruption
+        beforePeriod.id = UUID()
+        beforePeriod.capturedAt = yesterday.addingTimeInterval(90)
         let change = DivergenceRecord(id: UUID(), blockID: plan.id, occurredAt: today,
                                       kind: .deliberateReplan, evidence: .userConfirmed, note: "Moved to morning")
 
@@ -57,7 +62,7 @@ struct ActivityHistoryTests {
             actuals: [actual],
             changes: [change],
             sessions: [session, running],
-            interruptions: [interruption],
+            interruptions: [beforePeriod, interruption],
             calendar: calendar
         )
 
@@ -72,6 +77,7 @@ struct ActivityHistoryTests {
         #expect(recent.focusedSeconds == 1800)
         #expect(previous.plans == [plan])
         #expect(previous.threeThings?.things[0]?.title == "Ship the draft")
+        #expect(previous.checklist?.items.map(\.title) == ["Morning water"])
         #expect(previous.interruptions == [interruption])
         #expect(previous.actuals.isEmpty)
     }
