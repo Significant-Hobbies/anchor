@@ -191,7 +191,7 @@ struct PlanScreen: View {
                     onOpenFocus: onOpenFocus,
                     onComplete: complete,
                     onEdit: { editingBlock = $0 },
-                    onRemove: { removal = CalendarEventRemoval($0) },
+                    onRemove: { removal = CalendarEventRemoval($0, context: context) },
                     onExplain: { explainingBlock = $0 },
                     onLogActual: { loggingBlock = $0 },
                     draft: visibleDraft,
@@ -1226,14 +1226,14 @@ struct PlanBlockEditor: View {
                         .background(theme.accent.opacity(0.08), in: .rect(cornerRadius: Radius.sm))
                 } else if let block, block.externalEventKey != nil {
                     VStack(alignment: .leading, spacing: Space.sm) {
-                        Label("imported from google calendar. editing makes it yours — sync won't overwrite it.", systemImage: "calendar.badge.clock")
+                        Label("imported from your calendar. editing makes it yours — sync won't overwrite it.", systemImage: "calendar.badge.clock")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(theme.textSecondary)
                         .padding(Space.sm)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(theme.accent.opacity(0.08), in: .rect(cornerRadius: Radius.sm))
                     Button("Remove from Anchor…", systemImage: "trash", role: .destructive) {
-                        removal = CalendarEventRemoval(block)
+                        removal = CalendarEventRemoval(block, context: context)
                     }
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("anchor.plan.remove-calendar-event")

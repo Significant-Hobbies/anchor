@@ -207,9 +207,19 @@ public struct SettingsScreen: View {
     }
 
     private var calendarSummary: String {
+        var summaries: [String] = []
         let count = calendarCoordinator.appleSelection?.count ?? 0
-        if count > 0 { return "Apple Calendar · \(count) selected" }
-        if calendarCoordinator.isConnecting { return "Connecting to Google…" }
+        if count > 0 { summaries.append("Apple Calendar · \(count) selected") }
+        if calendarCoordinator.isConnecting {
+            summaries.append("Connecting to Google…")
+        } else if calendarCoordinator.connectionIssue != nil || !calendarCoordinator.reconnectAccounts.isEmpty
+                    || !calendarCoordinator.calendarListIssues.isEmpty {
+            summaries.append("Google needs attention")
+        } else if !calendarCoordinator.accounts.isEmpty {
+            let accounts = calendarCoordinator.accounts.count
+            summaries.append("Google · \(accounts) account\(accounts == 1 ? "" : "s")")
+        }
+        if !summaries.isEmpty { return summaries.joined(separator: "  •  ") }
         return calendarCoordinator.isConfigured ? "Apple Calendar and Google Calendar" : "Import events from Apple Calendar"
     }
 

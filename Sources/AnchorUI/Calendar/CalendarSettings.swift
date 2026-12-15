@@ -95,6 +95,14 @@ public struct CalendarSettings: View {
                     }
                 }
             }
+            if let ids = coordinator.appleSelection, !ids.isEmpty,
+               !ids.isSubset(of: Set(coordinator.appleChoices.map(\.id))) {
+                Button(coordinator.appleChoices.isEmpty ? "Stop importing Apple calendars" : "Clear unavailable calendars") {
+                    coordinator.selectAppleCalendars(ids.intersection(coordinator.appleChoices.map(\.id)))
+                    refreshApple()
+                }
+                .buttonStyle(.borderless)
+            }
             if let status = coordinator.appleStatus {
                 Text(status).font(.caption).foregroundStyle(theme.textSecondary)
             }

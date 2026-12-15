@@ -19,14 +19,14 @@ struct CalendarBlockVisibility: DynamicProperty {
     }
 
     static func filter(_ blocks: [PlanBlock], accountsData: Data, disconnectedData: Data, appleData: Data = Data(),
-                       removed: Set<String>) -> [PlanBlock] {
+                       removed: Set<String>, combine: Bool = true) -> [PlanBlock] {
         let accounts = (try? JSONDecoder().decode([ConnectedGoogleAccount].self, from: accountsData)) ?? []
         let disconnected = (try? JSONDecoder().decode(Set<String>.self, from: disconnectedData)) ?? []
-        return Self.filter(blocks, accounts: accounts, disconnected: disconnected, appleSelection: try? JSONDecoder().decode(Set<String>.self, from: appleData), removed: removed)
+        return Self.filter(blocks, accounts: accounts, disconnected: disconnected, appleSelection: try? JSONDecoder().decode(Set<String>.self, from: appleData), removed: removed, combine: combine)
     }
 
     static func filter(_ blocks: [PlanBlock], accounts: [ConnectedGoogleAccount],
-                       disconnected: Set<String>, appleSelection: Set<String>? = nil, removed: Set<String>) -> [PlanBlock] {
+                       disconnected: Set<String>, appleSelection: Set<String>? = nil, removed: Set<String>, combine: Bool = true) -> [PlanBlock] {
         let selections = Dictionary(accounts.map { ($0.id, Set($0.selectedCalendarIDs)) },
                                     uniquingKeysWith: { first, _ in first })
         let visible = blocks.filter { block in
@@ -40,7 +40,9 @@ struct CalendarBlockVisibility: DynamicProperty {
             if let selected = selections[source.accountID] { return selected.contains(source.calendarID) }
             return !disconnected.contains(source.accountID)
         }
-        return collapseMirrors(visible)
+        guard combine else { return visible }
+        let hidden = Set(mirrors(visible).values.map(\.id))
+        return visible.filter { !hidden.contains($0.id) }
     }
 
     /// Preserve both provider links so either can be deselected independently.
@@ -51,7 +53,7 @@ struct CalendarBlockVisibility: DynamicProperty {
         let seconds: Int
     }
 
-    private static func collapseMirrors(_ blocks: [PlanBlock]) -> [PlanBlock] {
+    static func mirrors(_ blocks: [PlanBlock]) -> [UUID: PlanBlock] {
         var apple: [Slot: [PlanBlock]] = [:]
         var google: [Slot: [PlanBlock]] = [:]
         for block in blocks {
@@ -63,20 +65,23 @@ struct CalendarBlockVisibility: DynamicProperty {
                 google[slot, default: []].append(block)
             }
         }
-        var hidden = Set<UUID>()
+        func byKey(_ lhs: PlanBlock, _ rhs: PlanBlock) -> Bool {
+            (lhs.externalEventKey ?? "") < (rhs.externalEventKey ?? "")
+        }
+        var pairs = [UUID: PlanBlock]()
         for (slot, copies) in apple {
             guard let matches = google[slot] else { continue }
-            for (local, direct) in zip(copies, matches) {
+            for (local, direct) in zip(copies.sorted(by: byKey), matches.sorted(by: byKey)) {
                 let localFree = CalendarSyncPolicy.isUntouched(local.snapshot())
                 let directFree = CalendarSyncPolicy.isUntouched(direct.snapshot())
                 if directFree && (!localFree || local.reminderExternalIdentifier != nil) {
-                    hidden.insert(direct.id)
+                    pairs[local.id] = direct
                 } else if localFree {
-                    hidden.insert(local.id)
+                    pairs[direct.id] = local
                 }
             }
         }
-        return blocks.filter { !hidden.contains($0.id) }
+        return pairs
     }
 }
 #endif

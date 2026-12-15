@@ -48,7 +48,10 @@ struct CalendarCoordinatorTests {
         var allowed = true
         var events: [GoogleCalendarEvent] = []
         var available = true
-        func authorize() async throws -> Bool { allowed }
+        func authorize() async throws -> Bool {
+            guard available else { throw AppleCalendarError.unavailable }
+            return allowed
+        }
         func read(selection: Set<String>, window: DateInterval) async throws -> AppleCalendarBatch {
             guard allowed else { throw AppleCalendarError.denied }
             let ids = available ? selection : []
@@ -63,6 +66,9 @@ struct CalendarCoordinatorTests {
         let context = ModelContext(container)
         let defaults = freshDefaults()
         let coordinator = makeCoordinator(defaults: defaults, clientID: "")
+        coordinator.appleStore = AppleFixture(available: false)
+        await coordinator.connectApple(context: context)
+        #expect(coordinator.appleStatus?.contains("unavailable") == true)
         coordinator.appleStore = AppleFixture(allowed: false)
         await coordinator.connectApple(context: context)
         #expect(coordinator.appleSelection == nil)
@@ -141,6 +147,37 @@ struct CalendarCoordinatorTests {
         #expect(visible([apple, google], []) == [apple.id])
         google.plannedSeconds = 1800
         #expect(visible([apple, google]).count == 2)
+    }
+
+    @Test("Removing a displayed pair suppresses both provider links but not a claimed mirror")
+    func removeMirrors() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = ModelContext(container)
+        let start = Date()
+        func insert(_ account: String) -> PlanBlock {
+            let block = PlanBlock(title: "Walk", plannedStart: start, plannedSeconds: 900,
+                                  kind: .commitment, flexibility: .fixed)
+            block.externalEventKey = "\(account)\u{1F}home\u{1F}event"
+            context.insert(block)
+            return block
+        }
+        let apple = insert(AppleCalendarStore.account)
+        let google = insert("108")
+        try context.save()
+        let key = try #require(google.externalEventKey)
+        let mirrorKey = try #require(CalendarBlockVisibility.mirrors([apple, google])[google.id]?.externalEventKey)
+        let planner = DayPlanService(context: context)
+        apple.isTemplateOverride = true
+        try context.save()
+        #expect(throws: CocoaError.self) { try planner.removeImportedEvent(key: key, mirrorKey: mirrorKey) }
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<PlanBlock>()) == 2)
+        apple.isTemplateOverride = false
+        try context.save()
+        try planner.removeImportedEvent(key: key, mirrorKey: mirrorKey)
+        let check = ModelContext(container)
+        #expect(try check.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+        let markers = try check.fetch(FetchDescriptor<RemovedCalendarOccurrence>())
+        #expect(Set(markers.map(\.eventKey)) == [key, mirrorKey])
     }
 
     @Test("Connect stores the account, its credentials, and defaults to the primary calendar")

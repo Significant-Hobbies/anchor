@@ -673,17 +673,32 @@ public struct DayPlanService {
 
     /// Atomically remove all local copies of one occurrence and remember the decision.
     /// Session and divergence history have independent records and are kept.
-    public func removeImportedEvent(key: String) throws {
+    public func removeImportedEvent(key: String, mirrorKey: String? = nil) throws {
         guard GoogleCalendarEvent.linkedCalendar(key) != nil else { throw CocoaError(.validationMissingMandatoryProperty) }
         // An independent context keeps an unsuccessful delete from rolling back
         // unrelated planner edits and only commits this removal.
         let removal = ModelContext(context.container)
         removal.autosaveEnabled = false
         let blocks = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.externalEventKey == key }))
-        let existing = FetchDescriptor<RemovedCalendarOccurrence>(predicate: #Predicate { $0.eventKey == key })
-        RemovedCalendarOccurrence.remember(key: key, blockIDs: blocks.map(\.id),
-                                           existing: try removal.fetch(existing), in: removal)
-        for block in blocks { removal.delete(block) }
+        func remove(_ copies: [PlanBlock], for eventKey: String) throws {
+            let existing = FetchDescriptor<RemovedCalendarOccurrence>(predicate: #Predicate { $0.eventKey == eventKey })
+            RemovedCalendarOccurrence.remember(key: eventKey, blockIDs: copies.map(\.id),
+                                               existing: try removal.fetch(existing), in: removal)
+            for block in copies { removal.delete(block) }
+        }
+        if let mirrorKey {
+            let matches = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.externalEventKey == mirrorKey }))
+            // Recheck the hidden copy after confirmation. Never discard newly claimed work.
+            guard let original = blocks.first, !matches.isEmpty, mirrorKey != key,
+                  GoogleCalendarEvent.linkedCalendar(mirrorKey) != nil,
+                  matches.allSatisfy({ CalendarSyncPolicy.isUntouched($0.snapshot())
+                      && $0.title == original.title && $0.plannedStart == original.plannedStart
+                      && $0.plannedSeconds == original.plannedSeconds }) else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            try remove(matches, for: mirrorKey)
+        }
+        try remove(blocks, for: key)
         if removal.hasChanges { try removal.save() }
     }
 

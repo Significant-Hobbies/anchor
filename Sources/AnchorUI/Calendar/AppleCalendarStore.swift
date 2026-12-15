@@ -28,7 +28,10 @@ actor AppleCalendarStore: AppleCalendarReading {
     private let store = EKEventStore()
 
     func authorize() async throws -> Bool {
-        try await store.requestFullAccessToEvents()
+        switch EKEventStore.authorizationStatus(for: .event) {
+        case .denied, .restricted: return false
+        default: return try await store.requestFullAccessToEvents()
+        }
     }
 
     func read(selection: Set<String>, window: DateInterval) throws -> AppleCalendarBatch {

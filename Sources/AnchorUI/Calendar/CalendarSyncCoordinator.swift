@@ -134,8 +134,10 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             guard try await appleStore.authorize() else { throw AppleCalendarError.denied }
             selectAppleCalendars(appleSelection ?? [])
             await syncApple(context: context)
-        } catch {
+        } catch AppleCalendarError.denied {
             appleStatus = "Allow calendar access for Anchor in Settings to continue."
+        } catch {
+            appleStatus = "Apple Calendar is unavailable. Try again later."
         }
     }
 
