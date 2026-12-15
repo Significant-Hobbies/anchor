@@ -7,6 +7,7 @@ struct ThreeThingsInsights: View {
     @Environment(\.anchorTheme) private var theme
     let days: [ThreeThingsHistoryDay]?
     let notice: String?
+    let periodStart: Date
     let monthly: Bool
     let openHistory: () -> Void
 
@@ -31,7 +32,7 @@ struct ThreeThingsInsights: View {
                     Text("\(totals.done) of \(totals.set) priorities done")
                         .font(.title2.weight(.semibold).monospacedDigit())
                         .accessibilityIdentifier("anchor.analysis.priorities-total")
-                    Text("\(totals.daysPlanned) days planned · \(totals.allThreeDone) days with all three done")
+                    Text("\(totals.daysPlanned) \(totals.daysPlanned == 1 ? "day" : "days") planned · \(totals.allThreeDone) \(totals.allThreeDone == 1 ? "day" : "days") with all three done")
                         .font(AnchorTypography.detail)
                         .foregroundStyle(theme.textSecondary)
 
@@ -45,6 +46,7 @@ struct ThreeThingsInsights: View {
                             .foregroundStyle(by: .value("Completion", "Open"))
                     }
                     .chartForegroundStyleScale(["Done": theme.accent, "Open": theme.accentDeep])
+                    .chartXScale(domain: dateRange(for: bins))
                     .chartYScale(domain: 0...max(3, bins.map { $0.done + $0.open }.max() ?? 0))
                     .frame(height: 126)
                     .accessibilityLabel(monthly ? "Priorities set and completed by month" : "Priorities set and completed by day")
@@ -61,6 +63,16 @@ struct ThreeThingsInsights: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func dateRange(for bins: [Bucket]) -> ClosedRange<Date> {
+        let calendar = Calendar.current
+        let now = Date()
+        let unit: Calendar.Component = monthly ? .month : .day
+        let start = monthly ? bins.first?.date ?? calendar.startOfDay(for: now) : periodStart
+        let end = calendar.dateInterval(of: unit, for: now)?.end ?? now
+        return min(start, end)...end
     }
 
     private func buckets(_ days: [ThreeThingsHistoryDay]) -> [Bucket] {

@@ -62,8 +62,10 @@ public struct AnalyticsScreen: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var tileMinimumWidth: CGFloat { sizeClass == .compact ? 148 : 190 }
+    private var focusPageLabel: String { sizeClass == .compact ? "Focus" : "Focus trends" }
     #else
     private var tileMinimumWidth: CGFloat { 190 }
+    private var focusPageLabel: String { "Focus trends" }
     #endif
 
     private var periodStart: Date {
@@ -169,7 +171,7 @@ public struct AnalyticsScreen: View {
             Text("Overview").tag(Page.overview)
             Text("History").tag(Page.history)
             Text("Checklist").tag(Page.checklist)
-            Text("Focus trends").tag(Page.focusTrends)
+            Text(focusPageLabel).accessibilityLabel("Focus trends").tag(Page.focusTrends)
         }
         .labelsHidden()
         .pickerStyle(.segmented)
@@ -228,7 +230,8 @@ public struct AnalyticsScreen: View {
                         }
                     }
                 }
-                ThreeThingsInsights(days: displayedPriorityDays, notice: displayedPriorityNotice, monthly: range == .all) {
+                ThreeThingsInsights(days: displayedPriorityDays, notice: displayedPriorityNotice,
+                                    periodStart: periodStart, monthly: range == .all) {
                     historyScope = .threeThings
                     page = .history
                 }
