@@ -66,15 +66,15 @@ gaps, then offers evidence-linked changes for a future day.
 - SwiftData is the immediate local store; private CloudKit supports Apple-device
   continuity. Models remain CloudKit-compatible: optional relationships, no
   unique constraints, and defaults or optional values for every attribute.
-- Optional Hub sync may send finished-session summaries. Distraction text,
-  behavioral profile selections, divergence notes, and private reflections do
-  not leave local/private Apple storage.
+- An Apple Account is required to open Anchor. iPhone and App Store Mac builds
+  use Sign in with Apple. The direct Mac build and Watch use the system iCloud
+  account. Private Anchor data syncs using CloudKit.
 - Timing derives from wall-clock timestamps through TimeAccount, never an
   incrementing counter.
 - Apple Intelligence is optional. Classification and review remain usable with
   deterministic rules, and generated summaries may phrase evidence but may not
   invent causes.
-- No account wall, analytics SDK, remote model, automatic app-content capture,
+- No analytics SDK, remote model, automatic app-content capture,
   opaque schedule mutation, global adherence score, or moralized streak.
 - Existing Anchor and Indulge bundle identifiers and stores remain intact until
   a separately specified and verified migration is ready.

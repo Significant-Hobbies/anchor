@@ -1,5 +1,6 @@
 #if !os(watchOS)
 import AnchorCore
+import CoreData
 import Charts
 import SwiftData
 import SwiftUI
@@ -48,6 +49,7 @@ struct ChecklistInsightsView: View {
             if phase == .active { reload() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reload() }
     }
 
     private static let numberFormat = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...8))
@@ -196,7 +198,7 @@ struct ChecklistInsightsView: View {
     private func reload() {
         guard let url = context.plannerSidecarURL else { return }
         do {
-            let store = DailyChecklistStore(storeURL: url)
+            let store = DailyChecklistStore(storeURL: url, container: context.plannerModelContainer)
             #if os(macOS)
             let available = try AnchorDiagnostics.shared.measure(.checklistAnalysisLoad) { try store.loadAvailable() }
             #else

@@ -6,12 +6,58 @@ final class AnchorIOSUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testDayBriefKeepsTodayAndTomorrowSeparateAndOpensSchedule() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-day-brief-\(UUID().uuidString).store"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+
+        let editToday = app.buttons["anchor.three-things.edit-today"]
+        XCTAssertTrue(editToday.waitForExistence(timeout: 5))
+        editToday.tap()
+        let field = app.textFields["anchor.three-things.field.0"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let keyboardIntroduction = app.staticTexts[
+            "Speed up your typing by sliding your finger across the letters to compose a word."
+        ]
+        if keyboardIntroduction.waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
+        field.typeText("Write the launch note")
+        app.buttons["anchor.three-things.save"].tap()
+
+        let priority = app.buttons["anchor.three-things.toggle.0"]
+        XCTAssertTrue(priority.waitForExistence(timeout: 4))
+        priority.tap()
+        XCTAssertEqual(priority.value as? String, "Done")
+
+        let editTomorrow = app.buttons["anchor.three-things.edit-tomorrow"]
+        if !editTomorrow.isHittable { app.swipeUp() }
+        XCTAssertTrue(editTomorrow.isHittable)
+        editTomorrow.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Read SwiftData docs")
+        app.buttons["anchor.three-things.save"].tap()
+        XCTAssertTrue(app.staticTexts["Read SwiftData docs"].waitForExistence(timeout: 4))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(priority.waitForExistence(timeout: 5))
+        XCTAssertEqual(priority.label, "Write the launch note")
+        XCTAssertEqual(priority.value as? String, "Done")
+        XCTAssertTrue(app.staticTexts["Read SwiftData docs"].exists)
+        keepScreenshot(app, named: "anchor-day-brief")
+
+        app.buttons["anchor.day-brief.open-schedule"].tap()
+        XCTAssertTrue(app.buttons.ci("Choose date").waitForExistence(timeout: 5))
+    }
+
     func testDayCanBeCopiedWithoutReplacingTheOriginal() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-copy-day-\(UUID().uuidString).store"
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
-        app.tabBars.buttons.ci("Today").tap()
+        app.tabBars.buttons.ci("Schedule").tap()
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.tap()
         let add = app.buttons.ci("Add scheduled entry")
         XCTAssertTrue(add.waitForExistence(timeout: 5))
@@ -55,7 +101,7 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.ci("Read the next chapter").exists)
         app.terminate()
         app.launch()
-        app.tabBars.buttons.ci("Today").tap()
+        app.tabBars.buttons.ci("Schedule").tap()
         XCTAssertTrue(app.staticTexts.ci("Read the next chapter").waitForExistence(timeout: 4))
         keepScreenshot(app, named: "anchor-simple-day-copy")
     }
@@ -111,6 +157,23 @@ final class AnchorIOSUITests: XCTestCase {
         keepScreenshot(app, named: "anchor-focus-history-after-relaunch")
     }
 
+    #if ANCHOR_LOCAL_ONLY
+    func testAppleSignInPrecedesPlannerAndOnboarding() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-locked-ui-\(UUID().uuidString).store"
+        app.launchEnvironment["ANCHOR_TEST_APPLE_GATE"] = "1"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["anchor.account.required"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["anchor.account.apple-sign-in"].exists)
+        XCTAssertFalse(app.tabBars.buttons.ci("Today").exists)
+        XCTAssertFalse(app.buttons.ci("Continue locally").exists)
+        XCTAssertFalse(app.buttons.ci("Continue with Google").exists)
+        keepScreenshot(app, named: "anchor-apple-account-required")
+    }
+    #endif
+
     func testInterruptionFirstOnboardingStartsARealSession() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-onboarding-ui-\(UUID().uuidString).store"
@@ -125,17 +188,6 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.ci("What do you want that time to make room for?").waitForExistence(timeout: 4))
         app.buttons.matching(NSPredicate(format: "label ==[c] %@", "More creativity")).firstMatch.tap()
         app.buttons.ci("Continue").tap()
-
-        XCTAssertTrue(app.staticTexts.ci("One account for your Significant Hobbies.").waitForExistence(timeout: 5))
-        #if ANCHOR_LOCAL_ONLY
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        XCTAssertTrue(app.descendants(matching: .any)["anchor.hub.unavailable"].exists)
-        #else
-        XCTAssertTrue(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertTrue(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        #endif
-        app.buttons.ci("anchor.onboarding.hub-continue-locally").tap()
 
         XCTAssertTrue(app.staticTexts.ci("Protect one thing.").waitForExistence(timeout: 5))
         let goal = app.textFields.ci("Your focus goal")
@@ -180,7 +232,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
 
-        app.tabBars.buttons.ci("Today").tap()
+        app.tabBars.buttons.ci("Schedule").tap()
         XCTAssertTrue(app.buttons.ci("Choose date").waitForExistence(timeout: 5), "The schedule must allow choosing a day.")
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.tap()
         app.buttons.ci("Add scheduled entry").tap()
@@ -352,9 +404,9 @@ final class AnchorIOSUITests: XCTestCase {
         app.launch()
         XCTAssertEqual(app.frame.width, 390, accuracy: 0.5,
                        "Variant qualification must use an actual 390-point app")
-        let today = app.tabBars.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Today")).firstMatch
-        XCTAssertTrue(today.waitForExistence(timeout: 5))
-        today.tap()
+        let schedule = app.tabBars.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Schedule")).firstMatch
+        XCTAssertTrue(schedule.waitForExistence(timeout: 5))
+        schedule.tap()
     }
 
     private func openDayTools(_ app: XCUIApplication) {
@@ -444,9 +496,9 @@ final class AnchorIOSUITests: XCTestCase {
                            "Qualification must use an actual 390-point app surface")
         }
 
-        let todayTab = app.tabBars.buttons.ci("Today")
-        XCTAssertTrue(todayTab.waitForExistence(timeout: 5))
-        todayTab.tap()
+        let scheduleTab = app.tabBars.buttons.ci("Schedule")
+        XCTAssertTrue(scheduleTab.waitForExistence(timeout: 5))
+        scheduleTab.tap()
 
         openDayTools(app)
         let controls = [
@@ -611,11 +663,14 @@ final class AnchorIOSUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
 
-        for tab in ["Today", "Analysis"] {
-            app.tabBars.buttons.ci(tab).tap()
-            let toolbarButton = app.buttons.ci("anchor.toolbar.settings")
-            XCTAssertTrue(toolbarButton.waitForExistence(timeout: 3), "Settings toolbar action is missing on \(tab)")
-            XCTAssertTrue(toolbarButton.isHittable, "Settings toolbar action is not reachable on \(tab)")
+        // iPad can put tab navigation in the title bar instead of a tab bar.
+        if app.tabBars.buttons.ci("Today").exists {
+            for tab in ["Today", "Analysis"] {
+                app.tabBars.buttons.ci(tab).tap()
+                let toolbarButton = app.buttons.ci("anchor.toolbar.settings")
+                XCTAssertTrue(toolbarButton.waitForExistence(timeout: 3), "Settings toolbar action is missing on \(tab)")
+                XCTAssertTrue(toolbarButton.isHittable, "Settings toolbar action is not reachable on \(tab)")
+            }
         }
 
         let settingsButton = app.buttons.ci("anchor.toolbar.settings")
@@ -626,20 +681,14 @@ final class AnchorIOSUITests: XCTestCase {
         let appearance = app.segmentedControls["anchor.settings.appearance"]
         XCTAssertTrue(appearance.exists)
         appearance.buttons.ci("Dark").tap()
-        app.buttons.ci("Account and privacy").tap()
-        XCTAssertTrue(app.staticTexts.ci("Significant Hobbies Hub").waitForExistence(timeout: 4))
-        #if ANCHOR_LOCAL_ONLY
-        XCTAssertTrue(app.descendants(matching: .any)["anchor.hub.unavailable"].exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        XCTAssertFalse(app.buttons.ci("anchor.hub.sign-in-google").exists)
-        #else
-        XCTAssertTrue(app.staticTexts.ci("Bring Anchor into your Hub").exists)
-        XCTAssertTrue(app.buttons.ci("anchor.hub.sign-in-apple").exists)
-        #endif
-        app.buttons.ci("Done").tap()
-        app.buttons.ci("Data & continuity").tap()
-        XCTAssertTrue(app.staticTexts.ci("Local library").waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", "charcoal focus canvas", "charcoal focus canvas")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.ci("iCloud sync").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Sync is off. Changes are saved on this device.").exists)
+        keepScreenshot(app, named: "anchor-settings-icloud-status")
+        let privacy = app.buttons.ci("Privacy")
+        if !privacy.isHittable { app.swipeUp() }
+        privacy.tap()
+        XCTAssertTrue(app.staticTexts.ci("On-device intelligence").waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts.ci("Significant Hobbies Hub").exists)
         XCTAssertFalse(app.staticTexts.ci("Talk to your data").exists)
         XCTAssertFalse(app.staticTexts.ci("Database").exists)
     }

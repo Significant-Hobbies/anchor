@@ -24,7 +24,7 @@ public final class AnchorAppWorld {
     let notifier: SystemSessionCompletionNotifier
     public let controller: FocusController
     public let storeKind: AnchorStore.StoreKind
-    public let platform: AnchorPlatformSync
+    fileprivate let iCloudStatus: AnchorICloudSyncStatus?
     public let navigation: AnchorNavigationModel
 
     #if os(macOS)
@@ -42,10 +42,13 @@ public final class AnchorAppWorld {
 
         container = result.container
         storeKind = result.kind
+        iCloudStatus = result.kind == .persistent && !CloudKitSchemaSeed.isRequested ? AnchorICloudSyncStatus() : nil
         navigation = AnchorNavigationModel(
             selectedTab: DemoData.initialTab.flatMap(AnchorTab.demoValue) ?? .today
         )
-        if CloudKitSchemaSeed.isRequested {
+        if CloudKitSchemaSeed.isRequested, result.kind == .localOnly,
+           let seedURL = CloudKitSchemaSeed.storeURL(),
+           seedURL == result.container.configurations.first?.url {
             do {
                 try CloudKitSchemaSeed.seedIfNeeded(into: result.container.mainContext)
             } catch {
@@ -55,36 +58,21 @@ public final class AnchorAppWorld {
             DemoData.seedIfNeeded(into: result.container.mainContext)
         }
 
-        let hubOwner: @MainActor () -> String? = {
-            guard AnchorExternalSyncPolicy.allowsSessionSynchronization() else { return nil }
-            return try? HubHistoryOwnershipStore(directory: AnchorStore.storeURL().deletingLastPathComponent()).owner()
-        }
         let notifier = SystemSessionCompletionNotifier()
         self.notifier = notifier
         #if os(iOS)
         let focusController = FocusController(
             context: result.container.mainContext,
             completionNotifier: notifier,
-            liveActivityCoordinator: ActivityKitLiveActivityCoordinator(),
-            hubOwner: hubOwner
+            liveActivityCoordinator: ActivityKitLiveActivityCoordinator()
         )
         #else
         let focusController = FocusController(
             context: result.container.mainContext,
-            completionNotifier: notifier,
-            hubOwner: hubOwner
+            completionNotifier: notifier
         )
         #endif
         controller = focusController
-
-        // The actual store kind gates external sync: a local-only or failed
-        // preflight fallback must never start the Hub account runtime.
-        platform = AnchorPlatformSync(
-            context: result.container.mainContext,
-            storeKind: result.kind
-        )
-
-        platform.attachFocusController(focusController)
 
         #if os(macOS)
         machineActivityMonitor = MachineActivityMonitor(
@@ -92,7 +80,7 @@ public final class AnchorAppWorld {
             controller: focusController
         )
         if storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
-           AnchorExternalSyncPolicy.allowsSessionSynchronization() {
+           PlannerStartReminder.allowsSystemScheduling() {
             Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))
@@ -102,6 +90,22 @@ public final class AnchorAppWorld {
             }
         }
         #endif
+    }
+
+    fileprivate func importPlannerData() {
+        guard storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
+              let url = container.configurations.first?.url else { return }
+        let defaults = UserDefaults.standard
+        // Each screen retries its own store and can report a specific read error.
+        _ = try? DailyChecklistStore(storeURL: url, container: container).loadAvailable()
+        _ = try? DayLedgerStore(storeURL: url, container: container).load()
+        _ = try? PlannerCheckInStore(storeURL: url, container: container).load()
+        let legacy: [PlannerContinuityPreferences.Setting: Double?] = [
+            .timetableHourHeight: defaults.object(forKey: "anchor.calendar.hour-height") as? Double,
+            .timetableGridMinutes: (defaults.object(forKey: TimetableStep.preferenceKey) as? Int).map(Double.init),
+            .plannerReminderLeadMinutes: (defaults.object(forKey: PlannerStartReminder.leadKey) as? Int).map(Double.init)
+        ]
+        try? PlannerContinuityPreferences.importLegacy(legacy.compactMapValues { $0 }, into: container)
     }
 
     #if os(macOS)
@@ -117,7 +121,9 @@ public final class AnchorAppWorld {
             disconnectedData: defaults.data(forKey: CalendarSyncCoordinator.disconnectedAccountsKey) ?? Data(),
             removed: Set(removals.map(\.eventKey))
         )
-        let lead = defaults.object(forKey: PlannerStartReminder.leadKey) as? Int ?? PlannerStartReminder.defaultLead
+        let preferences = (try? context.fetch(PlannerContinuityPreferences.descriptor)) ?? []
+        let lead = PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: preferences).flatMap { Int(exactly: $0) }
+            ?? defaults.object(forKey: PlannerStartReminder.leadKey) as? Int ?? PlannerStartReminder.defaultLead
         let entries = lead < 0 ? [] : PlannerStartReminder.upcoming(blocks: visible, templates: templates)
         notifier.reconcileStartReminders(PlannerReminderUpdate(entries: entries, leadMinutes: lead), canRequestPermission: false)
     }
@@ -141,15 +147,14 @@ public struct AnchorProductRoot: View {
             notifier: world.notifier
         )
             .anchorAppearance()
-            .environment(\.anchorPlatformSync, world.platform)
-            .task { await world.platform.restoreAndSynchronize() }
-            .task(id: scenePhase) {
-                guard scenePhase == .active else { return }
-                while !Task.isCancelled {
-                    if world.platform.isPlannerSharingEnabled { await world.platform.synchronize() }
-                    try? await Task.sleep(for: .seconds(15))
-                }
+            .environment(world.iCloudStatus)
+            .task {
+                world.importPlannerData()
             }
+            .task(id: scenePhase) {
+                if scenePhase == .active { await world.iCloudStatus?.refreshAccount() }
+            }
+
     }
 }
 
@@ -198,6 +203,8 @@ private final class MachineActivityMonitor {
             }
         }
     }
+
+    deinit { task?.cancel() }
 
     private func sample(at timestamp: Date = Date()) {
         guard let controller else { return }

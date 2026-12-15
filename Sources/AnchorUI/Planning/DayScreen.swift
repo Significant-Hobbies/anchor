@@ -1,5 +1,6 @@
 #if !os(watchOS)
 import AnchorCore
+import CoreData
 import SaaSMakerUI
 import SwiftData
 import SwiftUI
@@ -20,6 +21,7 @@ struct PlanScreen: View {
     private let controller: FocusController
     private let onOpenFocus: () -> Void
     @State private var checkIns: [UUID: PlannerCheckIn] = [:]
+    @State private var legacyCheckInAlternates: [PlannerCheckIn] = []
     @State private var checkingEntry: PlannerCheckIn?
     @State private var checkInLoadFailed = false
     @State private var periodSyncError: String?
@@ -28,8 +30,16 @@ struct PlanScreen: View {
     @Binding private var today: Date
     @State private var lastCalendarDay = Date()
     @State private var showsDatePicker = false
-    @AppStorage("anchor.calendar.hour-height") private var hourHeight = 56.0
-    @AppStorage(TimetableStep.preferenceKey) private var gridStep = TimetableStep.five
+    @AppStorage("anchor.calendar.hour-height") private var localHourHeight = 56.0
+    @AppStorage(TimetableStep.preferenceKey) private var localGridStep = TimetableStep.five
+    @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
+    private var hourHeight: Double {
+        PlannerContinuityPreferences.value(.timetableHourHeight, in: plannerPreferences) ?? localHourHeight
+    }
+    private var gridStep: TimetableStep {
+        PlannerContinuityPreferences.value(.timetableGridMinutes, in: plannerPreferences)
+            .flatMap { Int(exactly: $0).flatMap(TimetableStep.init(rawValue:)) } ?? localGridStep
+    }
     @State private var showsCopyDay = false
     @State private var editorSeed: EditorSeed?
     @State private var advancedDraft: AdvancedDraft?
@@ -280,6 +290,7 @@ struct PlanScreen: View {
         .modifier(CalendarEventRemovalDialog(request: $removal, onRemove: refresh))
         .onAppear { reloadCheckIns() }
         .onReceive(NotificationCenter.default.publisher(for: .plannerCheckInsChanged)) { _ in reloadCheckIns() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reloadCheckIns() }
         .sheet(isPresented: $showsCalendars, onDismiss: {
             refreshRequest = UUID()
         }) {
@@ -312,8 +323,9 @@ struct PlanScreen: View {
             }
         }
         .sheet(item: $checkingEntry) { entry in
-            PlannerCheckInSheet(entry: entry, previous: checkIns[entry.id]) { record in
-                try context.savePlannerCheckIn(record)
+            PlannerCheckInSheet(entry: entry, previous: checkIns[entry.id],
+                                alternates: legacyCheckInAlternates.filter { $0.id == entry.id }) { record, previous in
+                try context.savePlannerCheckIn(record, replacing: previous)
                 checkIns[record.id] = record
             }
             .anchorTheme()
@@ -415,6 +427,7 @@ struct PlanScreen: View {
         do {
             let result = try context.plannerCheckInStore?.load()
             checkIns = result?.records ?? [:]
+            legacyCheckInAlternates = result?.legacyAlternates ?? []
             checkInLoadFailed = result?.hasUnreadableFiles ?? false
         } catch { checkInLoadFailed = true }
     }
@@ -741,7 +754,7 @@ struct PlanScreen: View {
         }
         let seconds = Int(updated.end.timeIntervalSince(updated.start))
         if drag.source == .actual && plan == nil {
-            let copy = PlanBlock(title: original.title, details: original.notes, plannedStart: updated.start, plannedSeconds: seconds)
+            let copy = updated.scheduledCopy(startingAt: updated.start)
             context.insert(copy)
             do { try context.save(); return true }
             catch { context.delete(copy) }
@@ -898,14 +911,22 @@ struct EditorSeed: Identifiable {
     var column = TimetableColumn.scheduled
 }
 
-/// Day bounds use AnchorPreferences. Grid increments and alerts are device preferences.
+/// The timetable’s layout and reminder preferences sync through private iCloud.
 struct TimetableOptionsSheet: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse) private var preferences: [AnchorPreferences]
-    @AppStorage("anchor.calendar.hour-height") private var hourHeight = 56.0
-    @AppStorage(TimetableStep.preferenceKey) private var gridStep = TimetableStep.five
+    @AppStorage("anchor.calendar.hour-height") private var localHourHeight = 56.0
+    @AppStorage(TimetableStep.preferenceKey) private var localGridStep = TimetableStep.five
+    @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
+    private var hourHeight: Double {
+        PlannerContinuityPreferences.value(.timetableHourHeight, in: plannerPreferences) ?? localHourHeight
+    }
+    private var gridStep: TimetableStep {
+        PlannerContinuityPreferences.value(.timetableGridMinutes, in: plannerPreferences)
+            .flatMap { Int(exactly: $0).flatMap(TimetableStep.init(rawValue:)) } ?? localGridStep
+    }
     @State private var showsRoutines = false
     @State private var saveError: String?
 
@@ -914,6 +935,26 @@ struct TimetableOptionsSheet: View {
 
     private var prefs: AnchorPreferences? {
         AnchorPreferencesPolicy.latest(in: preferences)
+    }
+
+    private func savePreference(_ value: Double, for setting: PlannerContinuityPreferences.Setting) {
+        if context.container.configurations.first?.isStoredInMemoryOnly == true, !DemoData.isRequested {
+            switch setting {
+            case .timetableHourHeight: localHourHeight = value
+            case .timetableGridMinutes:
+                if let minutes = Int(exactly: value), let step = TimetableStep(rawValue: minutes) {
+                    localGridStep = step
+                }
+            case .plannerReminderLeadMinutes: break
+            }
+            return
+        }
+        do {
+            try PlannerContinuityPreferences.set(value, for: setting, in: context.container)
+            saveError = nil
+        } catch {
+            saveError = "Couldn’t save the calendar setting."
+        }
     }
 
     var body: some View {
@@ -929,12 +970,12 @@ struct TimetableOptionsSheet: View {
 
                     Card(padding: Space.lg) {
                         VStack(alignment: .leading, spacing: Space.md) {
-                            Picker("Hour spacing", selection: $hourHeight) {
+                            Picker("Hour spacing", selection: Binding(get: { hourHeight }, set: { savePreference($0, for: .timetableHourHeight) })) {
                                 Text("Compact").tag(44.0)
                                 Text("Standard").tag(56.0)
                                 Text("Spacious").tag(84.0)
                             }
-                            Picker("Grid step", selection: $gridStep) {
+                            Picker("Grid step", selection: Binding(get: { gridStep }, set: { savePreference(Double($0.rawValue), for: .timetableGridMinutes) })) {
                                 ForEach(TimetableStep.allCases, id: \.self) { step in
                                     Text("\(step.rawValue) minutes").tag(step)
                                 }

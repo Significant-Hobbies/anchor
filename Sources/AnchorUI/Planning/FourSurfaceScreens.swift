@@ -3,7 +3,7 @@ import AnchorCore
 import SwiftData
 import SwiftUI
 
-public struct TodayScreen: View {
+public struct ScheduleScreen: View {
     @State private var day = Date()
     private let controller: FocusController
     private let onOpenFocus: () -> Void

@@ -4,12 +4,15 @@
 #if !os(watchOS)
 import AnchorCore
 import Charts
+import CoreData
 import SwiftData
 import SwiftUI
 
 /// Compare the plan with what happened and follow up on interruptions.
 public struct AnalyticsScreen: View {
     @Environment(\.anchorTheme) private var theme
+    @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @ScaledMetric(relativeTo: .caption) private var comparisonDeltaWidth: CGFloat = 48
     @Query(sort: \FocusSession.startedAt, order: .reverse) private var sessions: [FocusSession]
     @Query(sort: \PlanBlock.plannedStart) private var plans: [PlanBlock]
@@ -19,9 +22,13 @@ public struct AnalyticsScreen: View {
 
     @State private var range: Range = .month
     @State private var page: Page = .overview
+    @State private var historyScope: ActivityHistoryScope = .all
+    @State private var priorityDays: [ThreeThingsHistoryDay]?
+    @State private var priorityNotice: String?
+    @State private var priorityHistoryRange: Range?
 
     private enum Page {
-        case overview, checklist, focusTrends
+        case overview, history, checklist, focusTrends
     }
     @State private var summary: String?
     @State private var isSummarising = false
@@ -55,13 +62,17 @@ public struct AnalyticsScreen: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var tileMinimumWidth: CGFloat { sizeClass == .compact ? 148 : 190 }
+    private var focusPageLabel: String { sizeClass == .compact ? "Focus" : "Focus trends" }
     #else
     private var tileMinimumWidth: CGFloat { 190 }
+    private var focusPageLabel: String { "Focus trends" }
     #endif
 
     private var periodStart: Date {
         guard let days = range.days else { return .distantPast }
-        return Calendar.current.date(byAdding: .day, value: 1 - days, to: Calendar.current.startOfDay(for: Date())) ?? .distantPast
+        let calendar = Calendar.current
+        let start = calendar.date(byAdding: .day, value: 1 - days, to: calendar.startOfDay(for: Date()))
+        return start.map { calendar.startOfDay(for: $0) } ?? .distantPast
     }
 
     private var checklistChartDays: Int { range.days ?? 30 }
@@ -108,6 +119,8 @@ public struct AnalyticsScreen: View {
                 switch page {
                 case .overview:
                     overview
+                case .history:
+                    activityHistory
                 case .checklist:
                     ChecklistInsightsView(periodStart: periodStart, chartDays: checklistChartDays)
                 case .focusTrends:
@@ -119,6 +132,20 @@ public struct AnalyticsScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(theme.canvas)
+        .task(id: range) {
+            if scenePhase != .background { loadPriorityHistory() }
+        }
+        .onChange(of: scenePhase) { previous, phase in
+            if phase == .active || (previous == .background && phase == .inactive) {
+                loadPriorityHistory()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            if scenePhase == .active { loadPriorityHistory() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in
+            if scenePhase == .active { loadPriorityHistory() }
+        }
         .fileExporter(
             isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }),
             document: exporting.map { ExportDocument(data: exportData($0), contentType: $0.contentType) },
@@ -146,12 +173,13 @@ public struct AnalyticsScreen: View {
     private var pagePicker: some View {
         Picker("Analysis view", selection: $page) {
             Text("Overview").tag(Page.overview)
+            Text("History").tag(Page.history)
             Text("Checklist").tag(Page.checklist)
-            Text("Focus trends").tag(Page.focusTrends)
+            Text(focusPageLabel).accessibilityLabel("Focus trends").tag(Page.focusTrends)
         }
         .labelsHidden()
         .pickerStyle(.segmented)
-        .frame(maxWidth: 320)
+        .frame(maxWidth: 390)
     }
 
     private var historyControls: some View {
@@ -165,7 +193,7 @@ public struct AnalyticsScreen: View {
             .pickerStyle(.menu)
             .onChange(of: range) { summary = nil }
 
-            if page != .checklist && !records.isEmpty {
+            if (page == .overview || page == .focusTrends) && !records.isEmpty {
                 Menu("Export", systemImage: "square.and.arrow.up") {
                     ForEach(ExportFormat.allCases) { format in
                         Button(format.label, systemImage: format.symbolName) { exporting = format }
@@ -206,6 +234,11 @@ public struct AnalyticsScreen: View {
                         }
                     }
                 }
+                ThreeThingsInsights(days: displayedPriorityDays, notice: displayedPriorityNotice,
+                                    periodStart: periodStart, monthly: range == .all) {
+                    historyScope = .threeThings
+                    page = .history
+                }
                 ChecklistInsightsView(periodStart: periodStart, chartDays: checklistChartDays) { page = .checklist }
                 VStack(alignment: .leading, spacing: Space.sm) {
                     Text("Interruptions").font(AnchorTypography.sectionTitle)
@@ -213,6 +246,47 @@ public struct AnalyticsScreen: View {
                 }
                 ObservedHabitsCard(entries: data.entries, blocks: visible, days: range.days)
             }
+        }
+    }
+
+    private var activityHistory: some View {
+        let visible = calendarVisibility.filter(plans)
+        return CalendarActuals(blocks: visible, sessions: sessions, allBlocks: plans) { data in
+            ActivityHistoryView(
+                scope: $historyScope,
+                periodStart: periodStart,
+                priorities: displayedPriorityDays,
+                prioritiesNotice: displayedPriorityNotice,
+                plans: visible.map { $0.snapshot() },
+                actuals: data.entries,
+                changes: divergences.map { $0.snapshot() },
+                sessions: records
+            )
+        }
+    }
+
+    private var displayedPriorityDays: [ThreeThingsHistoryDay]? {
+        priorityHistoryRange == range ? priorityDays : nil
+    }
+
+    private var displayedPriorityNotice: String? {
+        priorityHistoryRange == range ? priorityNotice : nil
+    }
+
+    private func loadPriorityHistory() {
+        if priorityHistoryRange != range { priorityDays = nil }
+        priorityHistoryRange = range
+        guard context.plannerModelContainer != nil || DemoData.isRequested else {
+            priorityNotice = "Three Things history is unavailable in the temporary planner."
+            return
+        }
+        let now = Date()
+        do {
+            let store = ThreeThingsStore(container: context.container)
+            priorityDays = try store.history(in: DateInterval(start: min(periodStart, now), end: now))
+            priorityNotice = nil
+        } catch {
+            priorityNotice = "Couldn’t refresh Three Things history."
         }
     }
 

@@ -3,6 +3,7 @@
 // views in Watch/ rather than a pile of size guards in these.
 #if !os(watchOS)
 import AnchorCore
+import CoreData
 import SwiftData
 import SwiftUI
 
@@ -25,6 +26,7 @@ public struct FocusScreen: View {
     @State private var checkInBlock: PlanBlock?
     @State private var checkInReadFailed = false
     @State private var previousCheckIn: PlannerCheckIn?
+    @State private var previousCheckInAlternates: [PlannerCheckIn] = []
     private let controller: FocusController
     @State private var now = Date()
     @FocusState private var editingActivity: Bool
@@ -112,7 +114,9 @@ public struct FocusScreen: View {
                             Button("Check in on " + last.title, systemImage: "checkmark.circle") {
                                 do {
                                     guard let store = context.plannerCheckInStore else { throw CocoaError(.fileReadUnknown) }
-                                    previousCheckIn = try store.load().records[last.id]
+                                    let result = try store.load()
+                                    previousCheckIn = result.records[last.id]
+                                    previousCheckInAlternates = result.legacyAlternates.filter { $0.id == last.id }
                                     checkInBlock = last
                                 } catch { checkInReadFailed = true }
                             }
@@ -138,7 +142,8 @@ public struct FocusScreen: View {
                 try? await Task.sleep(for: .seconds(max(0.05, interval)))
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .actualEntriesChanged)) { _ in refreshSchedule() }
+        .onReceive(NotificationCenter.default.publisher(for: .actualEntriesChanged)) { _ in reloadRecordedEntries() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reloadRecordedEntries() }
         .sheet(isPresented: Binding(
             get: { controller.isCapturing },
             set: { controller.isCapturing = $0 }
@@ -156,7 +161,7 @@ public struct FocusScreen: View {
         }
         .sheet(item: $checkInBlock) { block in
             PlannerCheckInSheet(entry: PlannerCheckIn(block: block), previous: previousCheckIn,
-                                onSave: context.savePlannerCheckIn).anchorTheme()
+                                alternates: previousCheckInAlternates, onSave: context.savePlannerCheckIn).anchorTheme()
         }
         .onChange(of: controller.session?.id) { refreshSchedule() }
     }
@@ -236,8 +241,17 @@ public struct FocusScreen: View {
         do {
             _ = try DayPlanService(context: context).materialize(day: now)
             reconcileLinkedSessions()
+            reloadRecordedEntries()
+        } catch {
+            loadError = "Anchor could not refresh today’s schedule."
+        }
+    }
+
+    private func reloadRecordedEntries() {
+        do {
             if let url = context.plannerSidecarURL {
-                recorded = Set(try DayLedgerStore(storeURL: url).load().entries.compactMap(\.sourcePlanID))
+                let store = DayLedgerStore(storeURL: url, container: context.plannerModelContainer)
+                recorded = Set(try store.load().entries.compactMap(\.sourcePlanID))
             }
             loadError = nil
         } catch {
@@ -314,7 +328,7 @@ enum PlanBlockFocusStarter {
             intent: resolvedIntent,
             minutes: minutes ?? max(1, Int(ceil(Double(block.plannedSeconds) / 60))),
             project: project,
-            notes: block.details,
+            notes: block.recordedNotes,
             planBlock: block
         ) != nil else { throw StartFailure.persistence }
     }
@@ -322,9 +336,9 @@ enum PlanBlockFocusStarter {
 
 /// Primary destinations shared by the Mac and iPhone shells.
 public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
-    case focus, today, checklist, history
+    case focus, today, schedule, checklist, history
 
-    static let destinations: [AnchorTab] = [.today, .focus, .checklist, .history]
+    static let destinations: [AnchorTab] = [.today, .schedule, .focus, .checklist, .history]
 
     public var id: String { rawValue }
 
@@ -332,6 +346,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .focus: "Focus"
         case .today: "Today"
+        case .schedule: "Schedule"
         case .checklist: "Checklist"
         case .history: "Analysis"
         }
@@ -340,7 +355,8 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
     public var symbolName: String {
         switch self {
         case .focus: "scope"
-        case .today: "calendar"
+        case .today: "sun.max"
+        case .schedule: "calendar"
         case .checklist: "checklist"
         case .history: "chart.bar.xaxis"
         }
@@ -348,7 +364,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
 
     public static func demoValue(_ rawValue: String) -> AnchorTab? {
         switch rawValue {
-        case "day": .today
+        case "day": .schedule
         case "analysis", "log", "insights", "habits": .history
         case "settings": .today
         default: AnchorTab(rawValue: rawValue)
@@ -388,7 +404,11 @@ public struct RootView: View {
     // A versioned key ensures existing owners see this tour once as well.
     @AppStorage("anchor.product-tour.seen.v4") private var unifiedOnboardingSeen = false
     private var calendarVisibility = CalendarBlockVisibility()
-    @AppStorage(PlannerStartReminder.leadKey) private var reminderLead = PlannerStartReminder.defaultLead
+    @AppStorage(PlannerStartReminder.leadKey) private var localReminderLead = PlannerStartReminder.defaultLead
+    @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
+    private var reminderLead: Int {
+        PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: plannerPreferences).flatMap { Int(exactly: $0) } ?? localReminderLead
+    }
     private let notifier: SystemSessionCompletionNotifier?
     private let controller: FocusController
     private let storeKind: AnchorStore.StoreKind
@@ -446,7 +466,7 @@ public struct RootView: View {
             syncExternal()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in updateCalendarDay() }
-        .onChange(of: scenePhase) {
+        .onChange(of: scenePhase, initial: true) {
             guard scenePhase == .active else { return }
             updateCalendarDay()
             if controller.isCapturing { navigation.select(.focus) }
@@ -470,7 +490,7 @@ public struct RootView: View {
 
     private func reconcileStartReminders(_ update: PlannerReminderUpdate) {
         guard storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
-              AnchorExternalSyncPolicy.allowsSessionSynchronization() else { return }
+              PlannerStartReminder.allowsSystemScheduling() else { return }
         notifier?.reconcileStartReminders(update, canRequestPermission: scenePhase == .active)
     }
 
@@ -595,7 +615,17 @@ public struct RootView: View {
         Group {
             switch tab {
             case .focus: FocusScreen(controller: controller)
-            case .today: PlanScreen(controller: controller, calendarCoordinator: calendarCoordinator, day: $plannerDay) { navigation.select(.focus) }
+            case .today:
+                TodayScreen {
+                    plannerDay = Date()
+                    navigation.select(.schedule)
+                } onOpenChecklist: {
+                    navigation.select(.checklist)
+                }
+            case .schedule:
+                PlanScreen(controller: controller, calendarCoordinator: calendarCoordinator, day: $plannerDay) {
+                    navigation.select(.focus)
+                }
             case .checklist: DailyChecklistScreen(textDrafts: $checklistTextDrafts)
             case .history: AnalyticsScreen()
             }

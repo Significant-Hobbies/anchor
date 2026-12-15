@@ -121,6 +121,50 @@ import Testing
         #expect(record.legacyAlternates.contains { $0.note == "Late old-device version" })
     }
 
+    @Test func recoversNoteWrittenBeforeInterruptedDatabaseSave() throws {
+        let url = try fixture()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let id = try seedLegacy(url)
+        let context = ModelContext(try AnchorStore.makeContainer(kind: .localOnly, url: url))
+        let item = try #require(context.fetch(FetchDescriptor<Distraction>()).first)
+        let synced = try #require(try item.syncedNoteRecord())
+        var pending = synced
+        pending.current.note = "Written just before the app quit"
+        pending.advance(from: [synced])
+        try LocalDistractionNotes(storeURL: url).write(pending, id: id)
+
+        #expect(item.privateNote == pending.current.note)
+        try AnchorStore.migratePrivateNotes(in: context)
+        #expect(try item.syncedNoteRecord() == pending)
+        #expect(item.retainedLegacyNotes.isEmpty)
+    }
+
+    @Test func retainsDivergentNotesButDoesNotReviveAnOlderBackup() throws {
+        let url = try fixture()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let id = try seedLegacy(url)
+        let context = ModelContext(try AnchorStore.makeContainer(kind: .localOnly, url: url))
+        let item = try #require(context.fetch(FetchDescriptor<Distraction>()).first)
+        let original = try #require(try item.syncedNoteRecord())
+        let vault = LocalDistractionNotes(storeURL: url)
+        var clearedOnPeer = original
+        clearedOnPeer.current.note = ""
+        clearedOnPeer.advance(from: [original])
+        item.continuityContent = try AnchorContinuityRecords.encode(clearedOnPeer)
+        try context.save()
+        try AnchorStore.migratePrivateNotes(in: context)
+        #expect(item.privateNote.isEmpty && item.retainedLegacyNotes.isEmpty)
+
+        var offlineEdit = original
+        offlineEdit.current.note = "Offline edit"
+        offlineEdit.advance(from: [original])
+        try vault.write(offlineEdit, id: id)
+        try AnchorStore.migratePrivateNotes(in: context)
+        #expect(item.privateNote.isEmpty && item.retainedLegacyNotes == ["Offline edit"])
+        try AnchorStore.migratePrivateNotes(in: context)
+        #expect(!context.hasChanges)
+    }
+
     @Test func repeatedMigrationAndSaveAreNoOpsAndNeverDirtyTheContext() throws {
         let url = try fixture()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

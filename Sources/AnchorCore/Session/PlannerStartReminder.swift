@@ -5,6 +5,16 @@ public struct PlannerStartReminder: Equatable, Sendable {
     public static let leadKey = "anchor.planner.start-reminder.lead-minutes"
     public static let defaultLead = 1
     static let prefix = "anchor.planner.start."
+
+    /// Demo and isolated test stores cannot schedule real device notifications.
+    public static func allowsSystemScheduling(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment["ANCHOR_DEMO_DATA"] != "1"
+            && environment["ANCHOR_ONBOARDING_DEMO"] != "1"
+            && environment["ANCHOR_STORE_PATH"]?.isEmpty != false
+    }
+
     let key: String
     let title: String
     let start: Date

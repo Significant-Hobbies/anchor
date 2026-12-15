@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import PersonalSyncKit
 #if canImport(Security)
 import Security
 #endif
@@ -424,8 +423,7 @@ public protocol GoogleCredentialStore: Sendable {
 }
 
 #if canImport(Security)
-/// Wraps the shared Keychain bearer store — one item per Google account,
-/// holding the credentials as a JSON payload.
+/// Keeps the existing Keychain service, account key, and UTF-8 JSON payload.
 public actor KeychainGoogleCredentialStore: GoogleCredentialStore {
     private let service: String
 
@@ -434,27 +432,47 @@ public actor KeychainGoogleCredentialStore: GoogleCredentialStore {
     }
 
     public func load(accountID: String) async throws -> GoogleCredentials? {
-        guard let raw = try await store(for: accountID).load() else { return nil }
-        guard let data = raw.data(using: .utf8),
-              let credentials = try? JSONDecoder().decode(GoogleCredentials.self, from: data)
-        else { return nil }
-        return credentials
+        var query = identity(for: accountID)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data,
+              String(data: data, encoding: .utf8) != nil
+        else { throw GoogleCalendarError.keychain(status: status) }
+        return try? JSONDecoder().decode(GoogleCredentials.self, from: data)
     }
 
     public func save(_ credentials: GoogleCredentials, accountID: String) async throws {
-        let data = try JSONEncoder().encode(credentials)
-        guard let raw = String(data: data, encoding: .utf8) else {
-            throw GoogleCalendarError.keychain(status: errSecParam)
+        let query = identity(for: accountID)
+        let attributes: [String: Any] = [
+            kSecValueData as String: try JSONEncoder().encode(credentials),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            let item = query.merging(attributes) { _, value in value }
+            let insertion = SecItemAdd(item as CFDictionary, nil)
+            guard insertion == errSecSuccess else { throw GoogleCalendarError.keychain(status: insertion) }
+        } else if status != errSecSuccess {
+            throw GoogleCalendarError.keychain(status: status)
         }
-        try await store(for: accountID).save(raw)
     }
 
     public func delete(accountID: String) async throws {
-        try await store(for: accountID).delete()
+        let status = SecItemDelete(identity(for: accountID) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw GoogleCalendarError.keychain(status: status)
+        }
     }
 
-    private func store(for accountID: String) -> KeychainBearerTokenStore {
-        KeychainBearerTokenStore(service: service, account: accountID)
+    private func identity(for accountID: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: accountID,
+        ]
     }
 }
 #endif

@@ -16,6 +16,9 @@ public final class Distraction {
     // Only migration reads them; new user content uses the private accessors.
     var note: String = ""
 
+    /// A separate encrypted field preserves the legacy CloudKit field types.
+    @Attribute(.allowsCloudEncryption) var continuityContent: Data?
+
     @Transient var privateDraft: LocalDistractionNotes.Content?
 
     public var privateNote: String {
@@ -25,8 +28,7 @@ public final class Distraction {
 
     private var privateContent: LocalDistractionNotes.Content {
         if let privateDraft { return privateDraft }
-        if let context = modelContext, let vault = context.localDistractionNotes,
-           let record = try? vault.read(id) { return record.current }
+        if let record = resolvedNoteRecord() { return record.current }
         return .init(note: note, keywords: keywords)
     }
 

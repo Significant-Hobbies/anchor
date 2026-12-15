@@ -49,15 +49,13 @@ struct AnchorLiveActivityWidget: Widget {
 /// start; paused sessions freeze at the same value shown inside Anchor.
 @ViewBuilder
 private func liveTimeText(for state: LiveActivitySnapshot) -> some View {
-    if state.isOpenEnded, let start = state.elapsedReferenceDate {
-        Text(timerInterval: start...Date.distantFuture, countsDown: false)
-            .monospacedDigit()
-    } else if let completion = state.plannedCompletionDate {
-        Text(timerInterval: Date()...completion, countsDown: true)
-            .monospacedDigit()
-    } else {
-        Text(Format.clock(state.frozenDisplaySeconds))
-            .monospacedDigit()
+    switch state.timerDisplay(at: Date()) {
+    case .elapsed(let interval):
+        Text(timerInterval: interval, countsDown: false).monospacedDigit()
+    case .countdown(let interval):
+        Text(timerInterval: interval, countsDown: true).monospacedDigit()
+    case .fixed(let seconds):
+        Text(Format.clock(seconds)).monospacedDigit()
     }
 }
 

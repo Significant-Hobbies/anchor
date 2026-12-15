@@ -47,7 +47,7 @@ struct DayPlanTests {
         #expect(source.title == "Read")
     }
 
-    @Test("Standalone logs contribute observed time, survive mirror encoding and stay out of Copy Day")
+    @Test("Standalone logs persist as observed time and stay out of Copy Day")
     func unplannedLogsStayUnplanned() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         let context = ModelContext(container)
@@ -62,8 +62,8 @@ struct DayPlanTests {
             day: day, blocks: [log.snapshot()], sessions: [], divergences: []
         )
         #expect(review.plannedSeconds == 0 && review.actualSeconds == 1800)
-        let payload = try JSONDecoder().decode(PlanBlockPayload.self, from: JSONEncoder().encode(PlanBlockPayload(log)))
-        #expect(payload.isUnplannedTimeLog == true)
+        let saved = try #require(try ModelContext(container).fetch(FetchDescriptor<PlanBlock>()).first)
+        #expect(saved.id == log.id && saved.isUnplannedTimeLog)
         let tomorrow = try #require(calendar.date(byAdding: .day, value: 1, to: day))
         #expect(try DayPlanService(context: context, calendar: calendar).copyDay(from: day, to: tomorrow).isEmpty)
     }

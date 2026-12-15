@@ -1,5 +1,6 @@
 #if !os(watchOS)
 import AnchorCore
+import CoreData
 import SwiftData
 import SwiftUI
 
@@ -21,7 +22,7 @@ struct DailyChecklistScreen: View {
         ScrollView {
             Group {
                 if let url = context.plannerSidecarURL {
-                    DailyChecklistView(store: DailyChecklistStore(storeURL: url), textDrafts: $textDrafts)
+                    DailyChecklistView(store: DailyChecklistStore(storeURL: url, container: context.plannerModelContainer), textDrafts: $textDrafts)
                 } else {
                     Text("The checklist is unavailable while Anchor is using a temporary planner.")
                         .foregroundStyle(theme.textSecondary)
@@ -93,6 +94,7 @@ private struct DailyChecklistView: View {
             if phase == .active { reload() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reload() }
         .onChange(of: checklist?.items.isEmpty) { _, isEmpty in
             if isEmpty == true { isEditing = false }
         }
@@ -457,11 +459,19 @@ private struct DailyChecklistView: View {
 
     private var textStorageNotice: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text("Checklist notes couldn’t be opened. Checkboxes and numbers are available.")
+            Text(textStorage == .unreadable
+                 ? "Some older checklist notes couldn’t be read."
+                 : "Some older checklist data couldn’t be opened. Available entries are shown below.")
                 .font(.footnote)
                 .foregroundStyle(theme.caution)
             Button("Retry", action: reload)
-            if textStorage == .unreadable {
+            if textStorage == .unreadableEntries {
+                Button("Recover checklist") {
+                    let recovered = save { try store.recover() }
+                    if recovered { reload() }
+                }
+                .help("Keeps a local copy of the unreadable file.")
+            } else if textStorage == .unreadable {
                 Button("Reset unreadable notes") { save { try store.recoverText() } }
                     .help("Keeps a local copy of the unreadable file.")
             }

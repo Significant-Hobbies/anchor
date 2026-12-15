@@ -5,7 +5,7 @@ Plan the day, protect the present, and learn what moved it.
 Plan your day in Today, check off what happened, and edit the actual time when it differs. Analysis shows recurring activities from your recorded days.
 
 Runs on macOS, iOS and Apple Watch from one shared codebase. The app is local-first;
-distraction text always stays on your device.
+distraction text stays within your devices and private iCloud account.
 
 ![Anchor running a focus session](docs/images/session.png)
 
@@ -26,8 +26,8 @@ distraction text always stays on your device.
   (`⌘0`). Start, pause, resume, capture and end without opening the main window.
 - **Apple Watch** as a remote: start, pause, and catch the interruption at the
   moment it happens without picking anything up.
-- **Sync** through your own private iCloud database, plus optional Significant
-  Hobbies Hub session summaries after you connect and approve local history.
+- **Sync** through your own private iCloud database. An Apple Account is
+  required to use Anchor.
 - **On-device tagging** — Apple Intelligence sorts goals into themes and
   distractions into categories, so analytics work without you tagging anything.
 - **Analytics** — where your hours go, what interrupts you,
@@ -155,12 +155,10 @@ Tests/            shared tests, no Xcode required
 
 ## Privacy
 
-Distraction notes are the most personal thing in the app, so they never leave the
-device. Tagging and summarising run against Apple's on-device model. SwiftData
-and private CloudKit remain local-first storage. If you explicitly connect
-Significant Hobbies, Anchor also sends only the goal, start and end times,
-focused duration, outcome, and interruption count to your private Significant
-Hobbies Hub. There is no analytics SDK.
+Anchor keeps a local copy and uses your private iCloud database for continuity.
+Checklist notes, actual-entry notes, blocker reasons, and distraction notes use
+encrypted CloudKit attributes. Tagging and summarising run on-device.
+Google credentials and operating-system permissions are managed on each device.
 
 <!-- portfolio-retained-work:2026-09-07 -->
 ## Retained work from the portfolio review
@@ -197,7 +195,9 @@ Qualify the signed, app-mediated MCP bridge with explicit access boundaries and 
 
 Original requirements and discussion: [#41](https://github.com/Significant-Hobbies/anchor/issues/41).
 
-### Verify signed Hub authentication and clean account provenance
+### Historical Hub authentication and account provenance
+
+Anchor has since retired the Hub account connection. This section records the earlier build.
 
 Account-scoped queues, fingerprints, versions, cursors and receipts now have
 [headless transport proof](docs/hub-account-qualification-2026-09-07.md), including

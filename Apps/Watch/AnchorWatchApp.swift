@@ -8,21 +8,29 @@ import WatchKit
 /// so a session started anywhere is the session you see here.
 @main
 struct AnchorWatchApp: App {
-    @State private var world: AnchorWatchWorld
-
-    init() {
-        _world = State(initialValue: AnchorWatchWorld())
-    }
+    @State private var access = makeAnchorAccountAccess(mode: .iCloud)
+    @State private var world: AnchorWatchWorld?
 
     var body: some Scene {
         WindowGroup {
-            WatchRootView(controller: world.controller)
-                .anchorAppearance()
-                .task {
-                    WKApplication.shared().registerForRemoteNotifications()
+            AnchorAccountGate(access: access) {
+                if let world {
+                    WatchRootView(controller: world.controller)
+                        .anchorAppearance()
+                        .modelContainer(world.container)
+                        .task {
+                            WKApplication.shared().registerForRemoteNotifications()
+                        }
                 }
+            }
+            .onChange(of: access.isUnlocked, initial: true) { _, unlocked in
+                if unlocked {
+                    if world == nil { world = AnchorWatchWorld() }
+                } else {
+                    world = nil
+                }
+            }
         }
-        .modelContainer(world.container)
     }
 }
 

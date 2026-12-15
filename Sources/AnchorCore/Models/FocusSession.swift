@@ -7,10 +7,8 @@ public final class FocusSession {
     public var id: UUID = UUID()
     public var startedAt: Date = Date()
     public var endedAt: Date?
-    /// Travels with the session through iCloud; nil requires explicit Hub approval.
+    /// Inert Hub attributes retained for existing SwiftData stores and CloudKit schema compatibility.
     public var hubAccountID: String?
-    /// Commits with a cleared project relationship. Nil preserves legacy wire
-    /// omission; this recovery marker itself is never part of Hub payloads.
     public var hubProjectClearIsExplicit: Bool?
 
     // MARK: Timing (mirrors `TimeAccount`, flattened for a primitive schema)

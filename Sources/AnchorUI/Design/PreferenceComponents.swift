@@ -9,12 +9,12 @@ import SaaSMakerUI
 /// with them. Product screens supply all copy, actions, and trailing controls.
 public struct PreferenceGroup<Content: View>: View {
     @Environment(\.anchorTheme) private var theme
-    private let title: String
+    private let title: String?
     private let subtitle: String?
     private let content: Content
 
     public init(
-        _ title: String,
+        _ title: String? = nil,
         subtitle: String? = nil,
         @ViewBuilder content: () -> Content
     ) {
@@ -25,19 +25,22 @@ public struct PreferenceGroup<Content: View>: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(AnchorTypography.sectionTitle)
-                    .foregroundStyle(theme.textPrimary)
-
-                if let subtitle {
-                    Text(subtitle)
-                        .font(AnchorTypography.detail)
-                        .foregroundStyle(theme.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
+            if title != nil || subtitle != nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let title {
+                        Text(title)
+                            .font(AnchorTypography.sectionTitle)
+                            .foregroundStyle(theme.textPrimary)
+                    }
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(AnchorTypography.detail)
+                            .foregroundStyle(theme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .padding(.horizontal, Space.xxs)
             }
-            .padding(.horizontal, Space.xxs)
 
             #if !os(watchOS) && canImport(SaaSMakerUI)
             SMCard(padding: 0) { VStack(spacing: 0) { content } }
