@@ -24,6 +24,9 @@ struct LiveActivitySnapshotTests {
         )
         // 60 planned − 15 banked = 45 still needed → start + 45.
         #expect(snapshot.plannedCompletionDate == start.addingTimeInterval(45))
+        #expect(snapshot.timerDisplay(at: start) == .countdown(start...start.addingTimeInterval(45)))
+        #expect(snapshot.timerDisplay(at: start.addingTimeInterval(45)) == .fixed(0))
+        #expect(snapshot.timerDisplay(at: start.addingTimeInterval(46)) == .fixed(0))
     }
 
     @Test("Open-ended sessions have no completion date")
@@ -59,6 +62,7 @@ struct LiveActivitySnapshotTests {
         )
 
         #expect(snapshot.elapsedReferenceDate == resumedAt.addingTimeInterval(-45))
+        #expect(snapshot.timerDisplay(at: resumedAt) == .elapsed(resumedAt.addingTimeInterval(-45)...Date.distantFuture))
     }
 
     @Test("Paused sessions have no completion date even when planned")
@@ -93,6 +97,7 @@ struct LiveActivitySnapshotTests {
         )
 
         #expect(snapshot.frozenDisplaySeconds == 1_381)
+        #expect(snapshot.timerDisplay(at: Date()) == .fixed(1_381))
     }
 
     @Test("A paused open-ended session freezes on elapsed time")

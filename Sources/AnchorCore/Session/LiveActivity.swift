@@ -65,6 +65,25 @@ public struct LiveActivitySnapshot: Equatable, Hashable, Sendable, Codable {
             ? bankedSeconds
             : max(0, Double(plannedSeconds) - bankedSeconds)
     }
+
+    public enum TimerDisplay: Equatable, Sendable {
+        case elapsed(ClosedRange<Date>)
+        case countdown(ClosedRange<Date>)
+        case fixed(Double)
+    }
+
+    public func timerDisplay(at now: Date) -> TimerDisplay {
+        guard state == .running else { return .fixed(frozenDisplaySeconds) }
+        if isOpenEnded, let start = elapsedReferenceDate {
+            guard start < Date.distantFuture else { return .fixed(0) }
+            return .elapsed(start...Date.distantFuture)
+        }
+        if let completion = plannedCompletionDate {
+            guard now < completion else { return .fixed(0) }
+            return .countdown(now...completion)
+        }
+        return .fixed(frozenDisplaySeconds)
+    }
 }
 
 /// Keeps Live Activity lifecycle outside the session state machine, mirroring
