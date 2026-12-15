@@ -6,12 +6,58 @@ final class AnchorIOSUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testDayBriefKeepsTodayAndTomorrowSeparateAndOpensSchedule() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-day-brief-\(UUID().uuidString).store"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+
+        let editToday = app.buttons["anchor.three-things.edit-today"]
+        XCTAssertTrue(editToday.waitForExistence(timeout: 5))
+        editToday.tap()
+        let field = app.textFields["anchor.three-things.field.0"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        let keyboardIntroduction = app.staticTexts[
+            "Speed up your typing by sliding your finger across the letters to compose a word."
+        ]
+        if keyboardIntroduction.waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
+        field.typeText("Write the launch note")
+        app.buttons["anchor.three-things.save"].tap()
+
+        let priority = app.buttons["anchor.three-things.toggle.0"]
+        XCTAssertTrue(priority.waitForExistence(timeout: 4))
+        priority.tap()
+        XCTAssertEqual(priority.value as? String, "Done")
+
+        let editTomorrow = app.buttons["anchor.three-things.edit-tomorrow"]
+        if !editTomorrow.isHittable { app.swipeUp() }
+        XCTAssertTrue(editTomorrow.isHittable)
+        editTomorrow.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Read SwiftData docs")
+        app.buttons["anchor.three-things.save"].tap()
+        XCTAssertTrue(app.staticTexts["Read SwiftData docs"].waitForExistence(timeout: 4))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(priority.waitForExistence(timeout: 5))
+        XCTAssertEqual(priority.label, "Write the launch note")
+        XCTAssertEqual(priority.value as? String, "Done")
+        XCTAssertTrue(app.staticTexts["Read SwiftData docs"].exists)
+        keepScreenshot(app, named: "anchor-day-brief")
+
+        app.buttons["anchor.day-brief.open-schedule"].tap()
+        XCTAssertTrue(app.buttons.ci("Choose date").waitForExistence(timeout: 5))
+    }
+
     func testDayCanBeCopiedWithoutReplacingTheOriginal() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-copy-day-\(UUID().uuidString).store"
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
-        app.tabBars.buttons.ci("Today").tap()
+        app.tabBars.buttons.ci("Schedule").tap()
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.tap()
         let add = app.buttons.ci("Add scheduled entry")
         XCTAssertTrue(add.waitForExistence(timeout: 5))
@@ -55,7 +101,7 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.ci("Read the next chapter").exists)
         app.terminate()
         app.launch()
-        app.tabBars.buttons.ci("Today").tap()
+        app.tabBars.buttons.ci("Schedule").tap()
         XCTAssertTrue(app.staticTexts.ci("Read the next chapter").waitForExistence(timeout: 4))
         keepScreenshot(app, named: "anchor-simple-day-copy")
     }
@@ -186,7 +232,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
 
-        app.tabBars.buttons.ci("Today").tap()
+        app.tabBars.buttons.ci("Schedule").tap()
         XCTAssertTrue(app.buttons.ci("Choose date").waitForExistence(timeout: 5), "The schedule must allow choosing a day.")
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.tap()
         app.buttons.ci("Add scheduled entry").tap()
@@ -358,9 +404,9 @@ final class AnchorIOSUITests: XCTestCase {
         app.launch()
         XCTAssertEqual(app.frame.width, 390, accuracy: 0.5,
                        "Variant qualification must use an actual 390-point app")
-        let today = app.tabBars.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Today")).firstMatch
-        XCTAssertTrue(today.waitForExistence(timeout: 5))
-        today.tap()
+        let schedule = app.tabBars.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Schedule")).firstMatch
+        XCTAssertTrue(schedule.waitForExistence(timeout: 5))
+        schedule.tap()
     }
 
     private func openDayTools(_ app: XCUIApplication) {
@@ -450,9 +496,9 @@ final class AnchorIOSUITests: XCTestCase {
                            "Qualification must use an actual 390-point app surface")
         }
 
-        let todayTab = app.tabBars.buttons.ci("Today")
-        XCTAssertTrue(todayTab.waitForExistence(timeout: 5))
-        todayTab.tap()
+        let scheduleTab = app.tabBars.buttons.ci("Schedule")
+        XCTAssertTrue(scheduleTab.waitForExistence(timeout: 5))
+        scheduleTab.tap()
 
         openDayTools(app)
         let controls = [

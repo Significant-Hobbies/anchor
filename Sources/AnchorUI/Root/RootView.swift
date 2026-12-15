@@ -336,9 +336,9 @@ enum PlanBlockFocusStarter {
 
 /// Primary destinations shared by the Mac and iPhone shells.
 public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
-    case focus, today, checklist, history
+    case focus, today, schedule, checklist, history
 
-    static let destinations: [AnchorTab] = [.today, .focus, .checklist, .history]
+    static let destinations: [AnchorTab] = [.today, .schedule, .focus, .checklist, .history]
 
     public var id: String { rawValue }
 
@@ -346,6 +346,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .focus: "Focus"
         case .today: "Today"
+        case .schedule: "Schedule"
         case .checklist: "Checklist"
         case .history: "Analysis"
         }
@@ -354,7 +355,8 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
     public var symbolName: String {
         switch self {
         case .focus: "scope"
-        case .today: "calendar"
+        case .today: "sun.max"
+        case .schedule: "calendar"
         case .checklist: "checklist"
         case .history: "chart.bar.xaxis"
         }
@@ -362,7 +364,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
 
     public static func demoValue(_ rawValue: String) -> AnchorTab? {
         switch rawValue {
-        case "day": .today
+        case "day": .schedule
         case "analysis", "log", "insights", "habits": .history
         case "settings": .today
         default: AnchorTab(rawValue: rawValue)
@@ -464,7 +466,7 @@ public struct RootView: View {
             syncExternal()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in updateCalendarDay() }
-        .onChange(of: scenePhase) {
+        .onChange(of: scenePhase, initial: true) {
             guard scenePhase == .active else { return }
             updateCalendarDay()
             if controller.isCapturing { navigation.select(.focus) }
@@ -613,7 +615,17 @@ public struct RootView: View {
         Group {
             switch tab {
             case .focus: FocusScreen(controller: controller)
-            case .today: PlanScreen(controller: controller, calendarCoordinator: calendarCoordinator, day: $plannerDay) { navigation.select(.focus) }
+            case .today:
+                TodayScreen {
+                    plannerDay = Date()
+                    navigation.select(.schedule)
+                } onOpenChecklist: {
+                    navigation.select(.checklist)
+                }
+            case .schedule:
+                PlanScreen(controller: controller, calendarCoordinator: calendarCoordinator, day: $plannerDay) {
+                    navigation.select(.focus)
+                }
             case .checklist: DailyChecklistScreen(textDrafts: $checklistTextDrafts)
             case .history: AnalyticsScreen()
             }

@@ -1,0 +1,499 @@
+#if !os(watchOS)
+import AnchorCore
+import CoreData
+import SwiftData
+import SwiftUI
+
+public struct TodayScreen: View {
+    @Environment(\.anchorTheme) private var theme
+    @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
+    @Query(sort: \PlanBlock.plannedStart) private var blocks: [PlanBlock]
+
+    @State private var checklist: DailyChecklist?
+    @State private var checklistNotice: String?
+    @State private var days: [String: ThreeThingsDay] = [:]
+    @State private var prioritiesNotice: String?
+    @State private var scheduleNotice: String?
+    @State private var recorded = Set<UUID>()
+    @State private var showsYesterday = false
+    @State private var editor: DayEditor?
+
+    private var calendarVisibility = CalendarBlockVisibility()
+    private let onOpenSchedule: () -> Void
+    private let onOpenChecklist: () -> Void
+
+    public init(onOpenSchedule: @escaping () -> Void, onOpenChecklist: @escaping () -> Void) {
+        self.onOpenSchedule = onOpenSchedule
+        self.onOpenChecklist = onOpenChecklist
+    }
+
+    public var body: some View {
+        TimelineView(.everyMinute) { clock in
+            let dates = BriefDates(clock.date)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    heading(dates.today)
+                    nextBlock(at: clock.date)
+                    responsivePair {
+                        threeThings(dates.todayKey)
+                        checklistCard(dates.todayKey)
+                    }
+                    Divider()
+                    responsivePair {
+                        yesterday(dates.yesterdayKey)
+                        tomorrow(dates.tomorrowKey)
+                    }
+                }
+                .padding(Space.lg)
+                .frame(maxWidth: workspaceMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .task(id: dates.todayKey) {
+                if scenePhase == .active { refresh() }
+            }
+        }
+        .background(theme.canvas)
+        .foregroundStyle(theme.textPrimary)
+        .accessibilityIdentifier("anchor.day-brief")
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in
+            if scenePhase == .active { loadChecklist() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in
+            guard scenePhase == .active else { return }
+            loadChecklist()
+            loadPriorities()
+            loadRecordedSchedule()
+        }
+        .sheet(item: $editor) { editor in
+            ThreeThingsEditor(editor: editor) { titles in
+                guard let store = threeThingsStore else { throw CocoaError(.fileWriteUnknown) }
+                let dates = BriefDates(Date())
+                guard [dates.todayKey, dates.tomorrowKey].contains(editor.day.dateKey) else { throw DayEditError.dayPassed }
+                days[editor.day.dateKey] = try store.saveTitles(titles, from: editor.day)
+                prioritiesNotice = nil
+            }
+            .anchorTheme()
+        }
+    }
+
+    private func heading(_ date: Date) -> some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(date, format: .dateTime.weekday(.wide).month(.wide).day())
+                .font(AnchorTypography.label)
+                .foregroundStyle(theme.textSecondary)
+            #if os(macOS)
+            Text("Today").font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            #endif
+        }
+    }
+
+    @ViewBuilder private func responsivePair<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: Space.md, content: content)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: Space.md, content: content)
+                    .frame(minWidth: 540)
+                VStack(alignment: .leading, spacing: Space.md, content: content)
+            }
+        }
+    }
+
+    private func nextBlock(at now: Date) -> some View {
+        let todaysBlocks = calendarVisibility.filter(blocks).filter {
+            $0.plannedStart > now && Calendar.current.isDate($0.plannedStart, inSameDayAs: now)
+        }
+        let next = ScheduledFocusResolver().nextAppointment(
+            from: todaysBlocks.map { $0.snapshot() }, recorded: recorded, now: now
+        )
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: Space.md) {
+                upcomingTitle(next)
+                Spacer(minLength: Space.sm)
+                upcomingActions(next, alignment: .trailing)
+            }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                upcomingTitle(next)
+                upcomingActions(next, alignment: .leading)
+            }
+        }
+        .padding(Space.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(theme.onAccent)
+        .background(theme.accent, in: .rect(cornerRadius: Radius.lg))
+    }
+
+    private func upcomingTitle(_ block: PlanBlockRecord?) -> some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text("Up next").font(AnchorTypography.label).accessibilityAddTraits(.isHeader)
+            if let block {
+                Text(block.title).font(.title2.weight(.semibold))
+                Text("\(Format.duration(Double(block.plannedSeconds))) · \(block.kind.label)")
+                    .font(AnchorTypography.label)
+            } else {
+                Text(scheduleNotice ?? "Nothing else scheduled today").font(.title3.weight(.semibold))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func upcomingActions(_ block: PlanBlockRecord?, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: Space.xxs) {
+            if let block {
+                Text(block.plannedStart, format: .dateTime.hour().minute())
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .fixedSize()
+            }
+            Button(action: onOpenSchedule) {
+                Label("Open Schedule", systemImage: "arrow.right")
+                    .font(AnchorTypography.control)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(theme.onAccent)
+            .accessibilityIdentifier("anchor.day-brief.open-schedule")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func threeThings(_ key: String) -> some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                sectionTitle("Three Things", progress: days[key].map { "\($0.completedCount) of 3 done" })
+                if let day = days[key] {
+                    ForEach(ThreeThingsDay.slots, id: \.self) { slot in
+                        if slot > 0 { Divider() }
+                        if let thing = day.things[slot] {
+                            Button {
+                                setDone(!thing.isDone, slot: slot, thing: thing, day: key)
+                            } label: {
+                                statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle", dimmed: thing.isDone)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(thing.isDone ? "Done" : "Open")
+                            .accessibilityIdentifier("anchor.three-things.toggle.\(slot)")
+                        } else {
+                            Button {
+                                editor = DayEditor(day: day, label: "Today", initialSlot: slot)
+                            } label: {
+                                statusRow("Add a thing", symbol: "plus.circle")
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Add thing \(slot + 1)")
+                        }
+                    }
+                    Button(day.things.isEmpty ? "Set today’s Three Things" : "Edit today") {
+                        editor = DayEditor(day: day, label: "Today", initialSlot: 0)
+                    }
+                    .buttonStyle(.plain)
+                    .font(AnchorTypography.control)
+                    .accessibilityIdentifier("anchor.three-things.edit-today")
+                }
+                if let prioritiesNotice {
+                    Text(prioritiesNotice).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func checklistCard(_ key: String) -> some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                sectionTitle("Checklist", progress: checklist.flatMap { loaded in
+                    guard !loaded.items.isEmpty else { return nil }
+                    let count = loaded.items.count { $0.isLogged(on: key) }
+                    let status = loaded.items.allSatisfy { $0.kind == .checkbox } ? "done" : "logged"
+                    return "\(count) of \(loaded.items.count) \(status)"
+                })
+                if let checklist {
+                    if checklist.items.isEmpty {
+                        Text("No checklist items yet.").font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                    }
+                    ForEach(checklist.items) { item in
+                        if item.id != checklist.items.first?.id { Divider() }
+                        let logged = item.isLogged(on: key)
+                        if item.kind == .checkbox {
+                            Button {
+                                setChecked(!logged, item: item.id, day: key)
+                            } label: {
+                                statusRow(item.title, symbol: logged ? "checkmark.square.fill" : "square", dimmed: logged)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(logged ? "Done" : "Open")
+                        } else {
+                            Button(action: onOpenChecklist) {
+                                statusRow(item.title, symbol: item.kind == .number ? "number" : "text.alignleft",
+                                          detail: logged ? "Logged" : "Open")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if let checklistNotice {
+                    Text(checklistNotice).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                }
+                Button("Open Checklist", action: onOpenChecklist)
+                    .buttonStyle(.plain)
+                    .font(AnchorTypography.control)
+                    .accessibilityIdentifier("anchor.day-brief.open-checklist")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func yesterday(_ key: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            let day = days[key]
+            sectionTitle("Yesterday", progress: day.flatMap { $0.things.isEmpty ? nil : "\($0.completedCount) of 3 done" })
+            if let day, !day.things.isEmpty {
+                DisclosureGroup("See yesterday’s Three Things", isExpanded: $showsYesterday) {
+                    ForEach(ThreeThingsDay.slots, id: \.self) { slot in
+                        if let thing = day.things[slot] {
+                            statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle",
+                                      detail: thing.isDone ? "Done" : "Open")
+                        }
+                    }
+                }
+                .font(AnchorTypography.detail)
+                .foregroundStyle(theme.textSecondary)
+                .accessibilityIdentifier("anchor.three-things.yesterday")
+            } else {
+                Text(day == nil ? "Yesterday’s priorities are unavailable." : "No Three Things set yesterday.")
+                    .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func tomorrow(_ key: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            let day = days[key]
+            sectionTitle("Tomorrow", progress: day.map { "\($0.things.count) of 3 set" })
+            if let day {
+                ForEach(ThreeThingsDay.slots, id: \.self) { slot in
+                    if let thing = day.things[slot] {
+                        Text(thing.title).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                    }
+                }
+                Button("Plan tomorrow") { editor = DayEditor(day: day, label: "Tomorrow", initialSlot: 0) }
+                    .buttonStyle(.plain)
+                    .font(AnchorTypography.control)
+                    .accessibilityIdentifier("anchor.three-things.edit-tomorrow")
+            } else {
+                Text("Tomorrow’s priorities are unavailable.").font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func sectionTitle(_ title: String, progress: String?) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(AnchorTypography.sectionTitle).accessibilityAddTraits(.isHeader).fixedSize()
+                Spacer(minLength: Space.xs)
+                if let progress { progressLabel(progress) }
+            }
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(title).font(AnchorTypography.sectionTitle).accessibilityAddTraits(.isHeader)
+                if let progress { progressLabel(progress) }
+            }
+        }
+    }
+
+    private func progressLabel(_ label: String) -> some View {
+        Text(label).font(AnchorTypography.label.monospacedDigit()).foregroundStyle(theme.textSecondary)
+    }
+
+    private func statusRow(_ title: String, symbol: String, dimmed: Bool = false, detail: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            Image(systemName: symbol).frame(width: 20).accessibilityHidden(true)
+                .foregroundStyle(dimmed ? theme.textSecondary : theme.accent)
+            Text(title)
+                .strikethrough(dimmed)
+                .foregroundStyle(dimmed ? theme.textSecondary : theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let detail { progressLabel(detail) }
+        }
+        .font(AnchorTypography.detail)
+        .frame(minHeight: 36)
+        .contentShape(Rectangle())
+    }
+
+    private var checklistStore: DailyChecklistStore? {
+        context.plannerSidecarURL.map { DailyChecklistStore(storeURL: $0, container: context.plannerModelContainer) }
+    }
+
+    private var threeThingsStore: ThreeThingsStore? {
+        guard context.plannerModelContainer != nil || DemoData.isRequested else { return nil }
+        return ThreeThingsStore(container: context.container)
+    }
+
+    private func refresh() {
+        do {
+            // Use the same recurring-block materialization as Schedule and Focus.
+            try DayPlanService(context: ModelContext(context.container)).materialize(day: Date())
+            scheduleNotice = nil
+        } catch {
+            scheduleNotice = "Schedule couldn’t refresh."
+        }
+        loadRecordedSchedule()
+        loadChecklist()
+        loadPriorities()
+    }
+
+    private func loadRecordedSchedule() {
+        guard let url = context.plannerSidecarURL else { return }
+        let store = DayLedgerStore(storeURL: url, container: context.plannerModelContainer)
+        if let ledger = try? store.load() {
+            recorded = Set(ledger.entries.compactMap(\.sourcePlanID))
+        }
+    }
+
+    private func loadChecklist() {
+        guard let store = checklistStore else {
+            checklistNotice = "Checklist is unavailable in the temporary planner."
+            return
+        }
+        do {
+            let loaded = try store.loadAvailable()
+            checklist = loaded.checklist
+            checklistNotice = loaded.textStorage == .available ? nil : "Some checklist entries may be unavailable."
+        } catch {
+            checklistNotice = "Couldn’t load the checklist."
+        }
+    }
+
+    private func loadPriorities() {
+        guard let store = threeThingsStore else {
+            prioritiesNotice = "Three Things is unavailable in the temporary planner."
+            return
+        }
+        let dates = BriefDates(Date())
+        do {
+            days = try store.load(days: [dates.yesterdayKey, dates.todayKey, dates.tomorrowKey])
+            prioritiesNotice = nil
+        } catch {
+            prioritiesNotice = "Couldn’t refresh Three Things."
+        }
+    }
+
+    private func setChecked(_ checked: Bool, item: UUID, day: String) {
+        guard let store = checklistStore, BriefDates(Date()).todayKey == day else { return }
+        do {
+            checklist = try store.setChecked(checked, itemID: item, on: day)
+            NotificationCenter.default.post(name: .dailyChecklistChanged, object: nil)
+        } catch {
+            loadChecklist()
+            checklistNotice = "Couldn’t update the checklist."
+        }
+    }
+
+    private func setDone(_ done: Bool, slot: Int, thing: ThreeThingsDay.Thing, day: String) {
+        guard let store = threeThingsStore, BriefDates(Date()).todayKey == day else { return }
+        do {
+            days[day] = try store.setDone(done, slot: slot, expectedID: thing.id, on: day)
+            prioritiesNotice = nil
+        } catch {
+            loadPriorities()
+            prioritiesNotice = "Couldn’t update this priority. Try again."
+        }
+    }
+}
+
+private struct BriefDates {
+    let today: Date
+    let todayKey: String
+    let yesterdayKey: String
+    let tomorrowKey: String
+
+    init(_ date: Date, calendar: Calendar = .current) {
+        today = date
+        todayKey = DailyChecklist.dateKey(for: date, timeZone: calendar.timeZone)
+        yesterdayKey = Self.key(offset: -1, from: date, calendar: calendar)
+        tomorrowKey = Self.key(offset: 1, from: date, calendar: calendar)
+    }
+
+    private static func key(offset: Int, from date: Date, calendar: Calendar) -> String {
+        let shifted = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: date)) ?? date
+        return DailyChecklist.dateKey(for: shifted, timeZone: calendar.timeZone)
+    }
+}
+
+private struct DayEditor: Identifiable {
+    let day: ThreeThingsDay
+    let label: String
+    let initialSlot: Int
+    var id: String { day.dateKey }
+}
+
+private enum DayEditError: Error { case dayPassed }
+
+private struct ThreeThingsEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.anchorTheme) private var theme
+    @FocusState private var focusedSlot: Int?
+    @State private var titles: [Int: String]
+    @State private var message: String?
+
+    let editor: DayEditor
+    let onSave: ([Int: String]) throws -> Void
+
+    init(editor: DayEditor, onSave: @escaping ([Int: String]) throws -> Void) {
+        self.editor = editor
+        self.onSave = onSave
+        _titles = State(initialValue: editor.day.things.mapValues(\.title))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ForEach(ThreeThingsDay.slots, id: \.self) { slot in
+                    TextField("Thing \(slot + 1)", text: Binding(
+                        get: { titles[slot, default: ""] },
+                        set: { titles[slot] = $0 }
+                    ))
+                    .focused($focusedSlot, equals: slot)
+                    .accessibilityIdentifier("anchor.three-things.field.\(slot)")
+                }
+                if let message { Text(message).foregroundStyle(theme.caution) }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("\(editor.label)’s Three Things")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .accessibilityIdentifier("anchor.three-things.save")
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 400, idealWidth: 460, minHeight: 250)
+        #endif
+        .defaultFocus($focusedSlot, editor.initialSlot)
+    }
+
+    private func save() {
+        do {
+            try onSave(titles)
+            dismiss()
+        } catch ThreeThingsStore.EditError.changedElsewhere {
+            message = "These priorities changed on another device. Reopen the editor to load the latest version."
+        } catch DayEditError.dayPassed {
+            message = "This day has ended. Open Today to edit your current priorities."
+        } catch {
+            message = "Couldn’t save Three Things. Try again."
+        }
+    }
+}
+#endif

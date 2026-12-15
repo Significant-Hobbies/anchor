@@ -6,6 +6,31 @@ final class AnchorMacUITests: XCTestCase {
     }
 
     @MainActor
+    func testDayBriefShowsPrioritiesAndOpensSchedule() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "day-brief")
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+
+        let edit = app.buttons["anchor.three-things.edit-today"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.click()
+        let field = app.textFields["anchor.three-things.field.0"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.click()
+        field.typeText("Write the launch note")
+        app.buttons["anchor.three-things.save"].click()
+        let priority = app.buttons["anchor.three-things.toggle.0"]
+        XCTAssertTrue(priority.waitForExistence(timeout: 5))
+        priority.click()
+        XCTAssertEqual(priority.value as? String, "Done")
+        keepScreenshot(app, named: "anchor-day-brief-mac")
+
+        app.buttons["anchor.day-brief.open-schedule"].click()
+        XCTAssertTrue(app.buttons.ci("Choose date").waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testFocusInterruptionAndReturnJourneyPersists() throws {
         let app = XCUIApplication()
         let fixtureDirectory = try isolatedDirectory(named: "focus")
@@ -63,7 +88,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "schedule")
         app.launch()
 
-        app.buttons.ci("Today").click()
+        app.buttons.ci("Schedule").click()
         XCTAssertTrue(app.buttons.ci("Choose date").waitForExistence(timeout: 5), "The schedule must allow choosing a day.")
 
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.click()
@@ -98,7 +123,7 @@ final class AnchorMacUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        app.buttons.ci("Today").click()
+        app.buttons.ci("Schedule").click()
         XCTAssertTrue(app.staticTexts.ci("Mac schedule acceptance").waitForExistence(timeout: 4))
     }
 
@@ -109,7 +134,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "usual-week")
         app.launch()
 
-        app.buttons.ci("Today").click()
+        app.buttons.ci("Schedule").click()
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.click()
         app.menuItems.ci("Add scheduled entry").click()
         let recurringTitle = app.textFields.ci("What will you do?")
@@ -126,7 +151,7 @@ final class AnchorMacUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        app.buttons.ci("Today").click()
+        app.buttons.ci("Schedule").click()
         XCTAssertTrue(app.staticTexts.ci("Mac weekly planning").waitForExistence(timeout: 4))
     }
 
@@ -202,7 +227,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "weekday-schedules")
         app.launch()
 
-        app.buttons.ci("Today").click()
+        app.buttons.ci("Schedule").click()
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.click()
         app.menuItems.ci("Add scheduled entry").click()
         let initialTitle = app.textFields.ci("What will you do?")
@@ -381,7 +406,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "mini-timer-schedule")
         app.launch()
 
-        app.buttons.ci("Today").click()
+        app.buttons.ci("Schedule").click()
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.click()
         app.menuItems.ci("Add scheduled entry").click()
         let title = app.textFields.ci("What will you do?")
@@ -404,8 +429,8 @@ final class AnchorMacUITests: XCTestCase {
             XCTAssertTrue(closeWindow.waitForExistence(timeout: 3))
             closeWindow.click()
         }
-        XCTAssertTrue(miniTimer.waitForNonExistence(timeout: 3), "The compact window must close before using Today.")
-        app.buttons.ci("Today").click()
+        XCTAssertTrue(miniTimer.waitForNonExistence(timeout: 3), "The compact window must close before using Schedule.")
+        app.buttons.ci("Schedule").click()
         let completedActions = app.buttons.ci("Actions for Menu-bar launch review")
         XCTAssertTrue(completedActions.waitForExistence(timeout: 4))
         scrollIntoVisibleTimetable(completedActions, in: app.scrollViews.firstMatch)
@@ -540,7 +565,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "timetable")
         app.launch()
 
-        app.buttons.ci("Today").click()
+        app.buttons.ci("Schedule").click()
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.click()
         app.menuItems.ci("Add scheduled entry").click()
         let title = app.textFields.ci("What will you do?")
@@ -621,7 +646,7 @@ final class AnchorMacUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        app.buttons.ci("Today").click()
+        app.buttons.ci("Schedule").click()
         XCTAssertTrue(app.buttons.ci("Edit done entry Logged earlier").waitForExistence(timeout: 4))
         XCTAssertTrue(app.descendants(matching: .any)["anchor.today.timetable"].waitForExistence(timeout: 3))
     }

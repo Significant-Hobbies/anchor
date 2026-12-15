@@ -24,7 +24,7 @@ public final class AnchorContinuityRecord {
 
 struct AnchorContinuityRecords {
     enum Domain: String {
-        case checklist, actuals, checkIns, preferences
+        case checklist, actuals, checkIns, preferences, threeThings
     }
 
     struct Version {
@@ -83,12 +83,16 @@ struct AnchorContinuityRecords {
 
     let container: ModelContainer
 
-    func transaction<T>(in domain: Domain, _ edit: (inout Transaction) throws -> T) throws -> T {
+    func transaction<T>(in domain: Domain, keys: [String]? = nil, _ edit: (inout Transaction) throws -> T) throws -> T {
         let context = ModelContext(container)
         let name = domain.rawValue
-        let descriptor = FetchDescriptor<AnchorContinuityRecord>(
-            predicate: #Predicate { $0.domain == name }
-        )
+        let predicate: Predicate<AnchorContinuityRecord>
+        if let keys {
+            predicate = #Predicate { $0.domain == name && keys.contains($0.key) }
+        } else {
+            predicate = #Predicate { $0.domain == name }
+        }
+        let descriptor = FetchDescriptor(predicate: predicate)
         let records = try context.fetch(descriptor)
         var latest: [String: Version] = [:]
         var migrated: [String: Set<Data>] = [:]

@@ -122,19 +122,19 @@ private struct VisualCatalogRenderer {
                 FocusScreen(controller: controller)
             },
             page("today-phone", width: 402, height: 874, horizontalSizeClass: .compact) {
-                TodayScreen(controller: controller, onOpenFocus: {})
+                ScheduleScreen(controller: controller, onOpenFocus: {})
             },
             page("today-mac", width: 1_200, height: 800) {
-                TodayScreen(controller: controller, onOpenFocus: {})
+                ScheduleScreen(controller: controller, onOpenFocus: {})
             },
             page("today-390", width: 390, height: 874, horizontalSizeClass: .compact) {
-                TodayScreen(controller: controller, onOpenFocus: {})
+                ScheduleScreen(controller: controller, onOpenFocus: {})
             },
             page("today-768", width: 768, height: 900, horizontalSizeClass: .regular) {
-                TodayScreen(controller: controller, onOpenFocus: {})
+                ScheduleScreen(controller: controller, onOpenFocus: {})
             },
             page("today-1440", width: 1_440, height: 900, horizontalSizeClass: .regular) {
-                TodayScreen(controller: controller, onOpenFocus: {})
+                ScheduleScreen(controller: controller, onOpenFocus: {})
             },
             page("habits-phone", width: 402, height: 874) {
                 AnalyticsScreen()
