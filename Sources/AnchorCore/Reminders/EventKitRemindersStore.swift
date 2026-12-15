@@ -24,10 +24,17 @@ public final class EventKitRemindersStore: RemindersStoreProtocol, @unchecked Se
         eventStore.defaultCalendarForNewReminders()?.calendarIdentifier
     }
 
+    // Link by the server identifier across devices. Older local links can
+    // still be resolved by their EventKit identifier.
+    private func linkedReminder(_ id: String) -> EKReminder? {
+        if let local = eventStore.calendarItem(withIdentifier: id) as? EKReminder { return local }
+        return eventStore.calendarItems(withExternalIdentifier: id).compactMap { $0 as? EKReminder }.first
+    }
+
     public func fetchLinkedReminders(links: [UUID: String]) async throws -> [SyncedReminder] {
         var found: [SyncedReminder] = []
         for (blockID, externalID) in links {
-            guard let reminder = eventStore.calendarItem(withIdentifier: externalID) as? EKReminder else {
+            guard let reminder = linkedReminder(externalID) else {
                 continue
             }
             found.append(
@@ -48,7 +55,7 @@ public final class EventKitRemindersStore: RemindersStoreProtocol, @unchecked Se
     public func upsert(_ reminder: SyncedReminder, blockID: UUID, listID: String) async throws -> String {
         let ekReminder = reminder.externalID.isEmpty
             ? nil
-            : eventStore.calendarItem(withIdentifier: reminder.externalID) as? EKReminder
+            : linkedReminder(reminder.externalID)
         let target = ekReminder ?? EKReminder(eventStore: eventStore)
         target.title = reminder.title
         target.isCompleted = reminder.isCompleted
@@ -56,16 +63,16 @@ public final class EventKitRemindersStore: RemindersStoreProtocol, @unchecked Se
         target.dueDateComponents = reminder.dueDate.map {
             Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: $0)
         }
-        if ekReminder == nil || target.calendar.calendarIdentifier != listID,
-           let list = eventStore.calendar(withIdentifier: listID) {
+        if ekReminder == nil || target.calendar.calendarIdentifier != listID {
+            guard let list = eventStore.calendar(withIdentifier: listID) else { throw RemindersSyncError.noList }
             target.calendar = list
         }
         try eventStore.save(target, commit: true)
-        return target.calendarItemExternalIdentifier ?? reminder.externalID
+        return target.calendarItemExternalIdentifier ?? target.calendarItemIdentifier
     }
 
     public func delete(externalID: String) async throws {
-        guard let reminder = eventStore.calendarItem(withIdentifier: externalID) as? EKReminder else {
+        guard let reminder = linkedReminder(externalID) else {
             return
         }
         try eventStore.remove(reminder, commit: true)

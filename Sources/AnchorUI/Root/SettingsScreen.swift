@@ -18,7 +18,8 @@ public struct SettingsScreen: View {
     private let storeKind: AnchorStore.StoreKind
     private let onShowOnboarding: (() -> Void)?
     #if os(macOS) || os(iOS)
-    private let remindersCoordinator: RemindersSyncCoordinator
+    @AppStorage(RemindersSyncCoordinator.enabledKey) private var remindersEnabled = false
+    @ObservedObject private var remindersCoordinator: RemindersSyncCoordinator
     @ObservedObject private var calendarCoordinator: CalendarSyncCoordinator
     #endif
 
@@ -81,7 +82,7 @@ public struct SettingsScreen: View {
                             case .calendar:
                                 CalendarSettings(coordinator: calendarCoordinator, inSheet: true)
                             case .reminders:
-                                Card(padding: Space.md) {
+                                Card(padding: 0) {
                                     RemindersSettings(coordinator: remindersCoordinator)
                                 }
                             case .privacy:
@@ -154,7 +155,13 @@ public struct SettingsScreen: View {
             }
             .accessibilityIdentifier("anchor.settings.calendars")
             PreferenceDivider()
-            PreferenceActionRow(systemImage: "checklist", title: Detail.reminders.rawValue, detail: "Send planned blocks to Reminders") {
+            PreferenceActionRow(
+                systemImage: "checklist",
+                title: Detail.reminders.rawValue,
+                detail: remindersCoordinator.status ?? (remindersEnabled
+                    ? "Sync on for today and the next seven days"
+                    : "Sync scheduled entries and completions")
+            ) {
                 detail = .reminders
             }
         }
