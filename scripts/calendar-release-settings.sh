@@ -21,21 +21,32 @@ archive_anchor() {
 }
 
 verify_calendar_settings() {
-  [ -n "$calendar_client_id" ] || return 0
-  python3 - "$1" "$calendar_client_id" "$calendar_callback_scheme" <<'PY'
+  python3 - "$1" "$calendar_client_id" <<'PY'
 import plistlib
+import re
 import sys
 
-path, client_id, callback_scheme = sys.argv[1:]
+path, expected_client_id = sys.argv[1:]
 with open(path, "rb") as plist:
     info = plistlib.load(plist)
+client_id = info.get("GoogleOAuthClientID", "")
 schemes = {
     scheme
     for url_type in info.get("CFBundleURLTypes", [])
     for scheme in url_type.get("CFBundleURLSchemes", [])
 }
-if info.get("GoogleOAuthClientID") != client_id or callback_scheme not in schemes:
-    sys.exit("Google Calendar client ID or callback scheme is missing from the exported app.")
-print("   Google Calendar client ID and callback scheme: ok")
+if expected_client_id and client_id != expected_client_id:
+    sys.exit("The exported app does not contain the requested Google Calendar client ID.")
+if client_id:
+    if not re.fullmatch(r"[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", client_id):
+        sys.exit("The exported app has an invalid Google Calendar client ID.")
+    callback_scheme = ".".join(reversed(client_id.split(".")))
+    if callback_scheme not in schemes:
+        sys.exit("The exported app is missing its Google Calendar callback scheme.")
+    print("   Google Calendar client ID and callback scheme: ok")
+elif any(scheme.startswith("com.googleusercontent.apps.") for scheme in schemes):
+    sys.exit("The exported app registers a Google callback scheme without a client ID.")
+else:
+    print("   Google Calendar: not configured")
 PY
 }
