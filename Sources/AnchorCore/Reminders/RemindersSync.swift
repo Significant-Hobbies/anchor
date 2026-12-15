@@ -153,12 +153,13 @@ public enum RemindersSyncPolicy {
 
         for block in blocks where isInWindow(block, window: window) {
             let linked = reminderByBlock[block.id]
-            let desired = desiredReminder(
+            var desired = desiredReminder(
                 for: block,
                 listID: listID,
                 exportDetails: exportDetails,
                 existingExternalID: linked?.externalID
             )
+            if linked?.isCompleted == true { desired.isCompleted = true }
             if needsUpsert(desired: desired, existing: linked) {
                 plan.upserts.append(RemindersUpsert(blockID: block.id, reminder: desired))
             }

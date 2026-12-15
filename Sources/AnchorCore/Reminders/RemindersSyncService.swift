@@ -32,7 +32,7 @@ public struct RemindersSyncService: Sendable {
         exportDetails: Bool,
         now: Date = Date()
     ) async throws -> RemindersSyncReport {
-        let resolvedList = if let listID { listID } else { try await store.defaultListID() }
+        let resolvedList = if let listID, !listID.isEmpty { listID } else { try await store.defaultListID() }
         guard let resolvedList else { throw RemindersSyncError.noList }
 
         let window = RemindersSyncPolicy.syncWindow(now: now, calendar: calendar)

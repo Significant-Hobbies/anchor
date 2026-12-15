@@ -398,6 +398,9 @@ public struct RootView: View {
     @Query(sort: \FocusSession.startedAt, order: .reverse) private var sessions: [FocusSession]
     @Query(sort: \ScheduleTemplate.createdAt) private var reminderTemplates: [ScheduleTemplate]
     @Query(sort: \PlanBlock.plannedStart) private var planBlocks: [PlanBlock]
+    @AppStorage(RemindersSyncCoordinator.enabledKey) private var remindersEnabled = false
+    @AppStorage(RemindersSyncCoordinator.listIDKey) private var remindersList = ""
+    @AppStorage(RemindersSyncCoordinator.exportDetailsKey) private var includeReminderDetails = false
     @StateObject private var remindersCoordinator = RemindersSyncCoordinator()
     @StateObject private var calendarCoordinator = CalendarSyncCoordinator()
     // The product tour changed materially with the schedule/habit overhaul.
@@ -462,6 +465,9 @@ public struct RootView: View {
         .onChange(of: activeSessionSignature, initial: true) {
             controller.synchronizeActiveSessionFromStore()
         }
+        .onChange(of: remindersEnabled) { if remindersEnabled { syncReminders() } }
+        .onChange(of: remindersList) { syncReminders() }
+        .onChange(of: includeReminderDetails) { syncReminders() }
         .onChange(of: planSignature) {
             syncExternal()
         }
@@ -492,6 +498,10 @@ public struct RootView: View {
         guard storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
               PlannerStartReminder.allowsSystemScheduling() else { return }
         notifier?.reconcileStartReminders(update, canRequestPermission: scenePhase == .active)
+    }
+
+    private func syncReminders() {
+        Task { await remindersCoordinator.sync(context: context, blocks: planBlocks) }
     }
 
     private func syncExternal() {

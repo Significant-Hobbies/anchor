@@ -1,5 +1,6 @@
 #if os(macOS) || os(iOS)
 import AnchorCore
+import EventKit
 import Foundation
 import SwiftData
 
@@ -18,9 +19,10 @@ public final class RemindersSyncCoordinator: ObservableObject {
 
     private var service: RemindersSyncService?
     private var store: (any RemindersStoreProtocol)?
-    private var isSyncing = false
+    @Published private(set) var isSyncing = false
 
     public init() {}
+    func clearStatus() { status = nil }
 
     /// Injectable seam for tests and previews.
     public init(store: any RemindersStoreProtocol) {
@@ -34,8 +36,7 @@ public final class RemindersSyncCoordinator: ObservableObject {
     public var selectedListID: String? { defaults.string(forKey: Self.listIDKey) }
     public var lastSyncedAt: Date? { defaults.object(forKey: Self.lastSyncKey) as? Date }
 
-    /// Called when the toggle turns on: asks permission, loads lists, runs a
-    /// first pass. Returns false when Reminders access was denied.
+    /// Called when the toggle turns on: asks permission and loads lists. Returns false when Reminders access was denied.
     @discardableResult
     public func enable() async -> Bool {
         let resolved = await resolvedService()
@@ -63,6 +64,13 @@ public final class RemindersSyncCoordinator: ObservableObject {
         defer { isSyncing = false }
         guard let resolved = await resolvedService() else { return }
 
+        if resolved.store is EventKitRemindersStore, EKEventStore.authorizationStatus(for: .reminder) != .fullAccess {
+            status = "Allow Reminders access in System Settings."
+            return
+        }
+        status = "Syncing reminders…"
+        availableLists = (try? await resolved.store.reminderLists()) ?? []
+        guard isEnabled else { return }
         let records = blocks.map { $0.snapshot() }
         do {
             let report = try await resolved.service.sync(
@@ -70,17 +78,17 @@ public final class RemindersSyncCoordinator: ObservableObject {
                 listID: selectedListID,
                 exportDetails: defaults.bool(forKey: Self.exportDetailsKey)
             )
-            apply(report: report, to: blocks, context: context)
+            try apply(report: report, to: blocks, context: context)
             defaults.set(report.syncedAt, forKey: Self.lastSyncKey)
             status = report.upserted + report.deleted == 0
                 ? "Reminders are up to date."
                 : "Synced \(report.upserted) block\(report.upserted == 1 ? "" : "s") to Reminders."
         } catch {
-            status = "Reminders sync failed; your plan is unchanged."
+            status = "Couldn’t finish syncing. Check your Reminders list."
         }
     }
 
-    private func apply(report: RemindersSyncReport, to blocks: [PlanBlock], context: ModelContext) {
+    private func apply(report: RemindersSyncReport, to blocks: [PlanBlock], context: ModelContext) throws {
         let byID = Dictionary(uniqueKeysWithValues: blocks.map { ($0.id, $0) })
         for writeback in report.writebacks {
             guard let block = byID[writeback.blockID] else { continue }
@@ -90,7 +98,7 @@ public final class RemindersSyncCoordinator: ObservableObject {
         for blockID in report.externalCompletions {
             byID[blockID]?.complete(at: report.syncedAt)
         }
-        try? context.save()
+        if !report.writebacks.isEmpty || !report.externalCompletions.isEmpty { try context.save() }
     }
 
     private func resolvedService() async -> (store: any RemindersStoreProtocol, service: RemindersSyncService)? {

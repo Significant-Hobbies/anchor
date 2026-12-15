@@ -98,6 +98,15 @@ struct RemindersSyncTests {
         #expect(report.writebacks.count == 1)
     }
 
+    @Test("Selecting Default list again resolves the empty picker value")
+    func defaultListAfterSwitching() async throws {
+        let store = MockRemindersStore()
+        _ = try await RemindersSyncService(store: store).sync(
+            blocks: [block("Write")], listID: "", exportDetails: false, now: now
+        )
+        #expect(store.reminders.values.first?.listID == "list-default")
+    }
+
     @Test("Block fields map to reminder fields and details stay private by default")
     func mapsFieldsAndKeepsDetailsPrivate() async throws {
         let record = block("Deep work", details: "secret notes")
@@ -167,6 +176,8 @@ struct RemindersSyncTests {
 
         let report = try await service.sync(blocks: [record], listID: nil, exportDetails: false, now: now)
         #expect(report.externalCompletions == [record.id])
+        #expect(store.reminders["existing-1"]?.isCompleted == true)
+        #expect(report.upserted == 0)
     }
 
     @Test("An uncompleted reminder does not reopen a completed block")

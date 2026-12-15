@@ -18,19 +18,24 @@ public struct RemindersSettings: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Toggle("Apple Reminders", isOn: enabledBinding)
-                .toggleStyle(.switch)
-                .accessibilityLabel("Sync planned blocks to Reminders")
-                .accessibilityHint("Sync today’s plan and the next seven days with Apple Reminders.")
+            PreferenceInfoRow(
+                systemImage: "checklist",
+                title: "Sync scheduled entries",
+                detail: "Today and the next seven days. Mark an entry done in either app."
+            ) {
+                Toggle("Sync planned blocks to Reminders", isOn: enabledBinding)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
 
             if enabled {
                 PreferenceDivider()
 
-                if coordinator.availableLists.count > 1 {
+                if !coordinator.availableLists.isEmpty {
                     PreferenceInfoRow(
                         systemImage: "list.bullet",
                         title: "Reminders list",
-                        detail: "Where new reminders appear"
+                        detail: "Where entries appear"
                     ) {
                         Picker("", selection: $listID) {
                             Text("Default list").tag("")
@@ -46,8 +51,8 @@ public struct RemindersSettings: View {
 
                 PreferenceInfoRow(
                     systemImage: "note.text",
-                    title: "Include block details",
-                    detail: "Off by default. Distraction and session notes are never exported."
+                    title: "Include entry details",
+                    detail: "Distraction and session notes stay out of Reminders."
                 ) {
                     Toggle("", isOn: $exportDetails)
                         .labelsHidden()
@@ -71,6 +76,8 @@ public struct RemindersSettings: View {
                     .padding(.bottom, Space.sm)
             }
         }
+        .disabled(coordinator.isSyncing)
+        .padding(.vertical, Space.sm)
     }
 
     private var enabledBinding: Binding<Bool> {
@@ -85,6 +92,7 @@ public struct RemindersSettings: View {
                     }
                 } else {
                     enabled = false
+                    coordinator.clearStatus()
                 }
             }
         )
