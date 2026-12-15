@@ -70,7 +70,7 @@ struct ThreeThingsInsights: View {
         let calendar = Calendar.current
         let now = Date()
         let unit: Calendar.Component = monthly ? .month : .day
-        let start = monthly ? bins.first?.date ?? calendar.startOfDay(for: now) : periodStart
+        let start = monthly ? bins.first?.date ?? calendar.startOfDay(for: now) : calendar.startOfDay(for: periodStart)
         let end = calendar.dateInterval(of: unit, for: now)?.end ?? now
         return min(start, end)...end
     }

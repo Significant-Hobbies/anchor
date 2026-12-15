@@ -70,7 +70,9 @@ public struct AnalyticsScreen: View {
 
     private var periodStart: Date {
         guard let days = range.days else { return .distantPast }
-        return Calendar.current.date(byAdding: .day, value: 1 - days, to: Calendar.current.startOfDay(for: Date())) ?? .distantPast
+        let calendar = Calendar.current
+        let start = calendar.date(byAdding: .day, value: 1 - days, to: calendar.startOfDay(for: Date()))
+        return start.map { calendar.startOfDay(for: $0) } ?? .distantPast
     }
 
     private var checklistChartDays: Int { range.days ?? 30 }
@@ -133,8 +135,10 @@ public struct AnalyticsScreen: View {
         .task(id: range) {
             if scenePhase != .background { loadPriorityHistory() }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { loadPriorityHistory() }
+        .onChange(of: scenePhase) { previous, phase in
+            if phase == .active || (previous == .background && phase == .inactive) {
+                loadPriorityHistory()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             if scenePhase == .active { loadPriorityHistory() }

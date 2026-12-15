@@ -98,8 +98,10 @@ struct ActivityHistoryView: View {
         }
         .accessibilityIdentifier("anchor.analysis.activity-history")
         .onAppear { if scenePhase != .background { reloadChecklist() } }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { reloadChecklist() }
+        .onChange(of: scenePhase) { previous, phase in
+            if phase == .active || (previous == .background && phase == .inactive) {
+                reloadChecklist()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in
             if scenePhase == .active { reloadChecklist() }
