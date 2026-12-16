@@ -551,7 +551,7 @@ final class AnchorMacUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.ci("iCloud sync").waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts.ci("Sync is off. Changes are saved on this device.").exists)
         keepScreenshot(app, named: "anchor-settings-icloud-status")
-        let privacy = app.buttons.ci("Privacy & diagnostics")
+        let privacy = app.buttons["anchor.settings.diagnostics"]
         privacy.click()
         XCTAssertTrue(app.staticTexts.ci("On-device intelligence").waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts.ci("Significant Hobbies Hub").exists)
