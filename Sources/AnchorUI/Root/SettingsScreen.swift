@@ -8,6 +8,8 @@ import SwiftUI
 
 /// Day-to-day preferences and sync status, with a separate page for each integration.
 public struct SettingsScreen: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
@@ -38,7 +40,7 @@ public struct SettingsScreen: View {
     }
 
     private enum Detail: String, Identifiable {
-        case calendar = "Google Calendar"
+        case calendar = "Calendars"
         case reminders = "Apple Reminders"
         case projects = "Projects & tags"
         case patterns = "Patterns & replacements"
@@ -58,13 +60,28 @@ public struct SettingsScreen: View {
                 Text("Settings").font(AnchorTypography.pageTitle)
                 #endif
                 syncStatus
-                preferencesGroup
-                connectionsGroup
-                plannerGroup
-                helpRows
+                if workspaceMaxWidth >= 880 && !typeSize.isAccessibilitySize {
+                    HStack(alignment: .top, spacing: Space.lg) {
+                        VStack(spacing: Space.lg) {
+                            preferencesGroup
+                            plannerGroup
+                        }
+                        .frame(maxWidth: .infinity)
+                        VStack(spacing: Space.lg) {
+                            connectionsGroup
+                            helpRows
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    preferencesGroup
+                    connectionsGroup
+                    plannerGroup
+                    helpRows
+                }
             }
             .padding(Space.lg)
-            .frame(maxWidth: 680)
+            .frame(maxWidth: workspaceMaxWidth)
             .frame(maxWidth: .infinity)
         }
         .background(theme.canvas)
@@ -96,6 +113,7 @@ public struct SettingsScreen: View {
                         }.padding(Space.lg).frame(maxWidth: 680)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .background(theme.canvas)
                     .navigationTitle(selected.rawValue)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
@@ -104,7 +122,7 @@ public struct SettingsScreen: View {
                     }
                 }
                 #if os(macOS)
-                .frame(minWidth: 480, idealWidth: 560, minHeight: 400, idealHeight: 530)
+                .frame(minWidth: 480, idealWidth: 560, minHeight: 440, idealHeight: 600)
                 #endif
                 .anchorTheme()
             }
@@ -182,17 +200,16 @@ public struct SettingsScreen: View {
     }
 
     private var helpRows: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Button(Detail.privacy.rawValue) { detail = .privacy }
+        PreferenceGroup("About Anchor") {
+            PreferenceActionRow(systemImage: "hand.raised", title: Detail.privacy.rawValue,
+                                detail: "Review privacy and device information") { detail = .privacy }
                 .accessibilityIdentifier("anchor.settings.diagnostics")
             if let onShowOnboarding {
-                Button("Replay onboarding", action: onShowOnboarding)
+                PreferenceDivider()
+                PreferenceActionRow(systemImage: "play.circle", title: "Replay onboarding",
+                                    detail: "Take another tour of Anchor", action: onShowOnboarding)
             }
         }
-        .buttonStyle(.plain)
-        .font(AnchorTypography.detail)
-        .foregroundStyle(theme.textSecondary)
-        .padding(.leading, Space.xs)
     }
 
     private var appearancePicker: some View {
@@ -207,11 +224,20 @@ public struct SettingsScreen: View {
     }
 
     private var calendarSummary: String {
-        if calendarCoordinator.isConnecting { return "Connecting…" }
-        if !calendarCoordinator.isConfigured { return "Unavailable in this build" }
-        if calendarCoordinator.connectionIssue != nil { return "Connection needs attention" }
-        let count = calendarCoordinator.accounts.count
-        return count == 0 ? "Show events in Today" : "\(count) connected account\(count == 1 ? "" : "s")"
+        var summaries: [String] = []
+        let count = calendarCoordinator.appleSelection?.count ?? 0
+        if count > 0 { summaries.append("Apple Calendar · \(count) selected") }
+        if calendarCoordinator.isConnecting {
+            summaries.append("Connecting to Google…")
+        } else if calendarCoordinator.connectionIssue != nil || !calendarCoordinator.reconnectAccounts.isEmpty
+                    || !calendarCoordinator.calendarListIssues.isEmpty {
+            summaries.append("Google needs attention")
+        } else if !calendarCoordinator.accounts.isEmpty {
+            let accounts = calendarCoordinator.accounts.count
+            summaries.append("Google · \(accounts) account\(accounts == 1 ? "" : "s")")
+        }
+        if !summaries.isEmpty { return summaries.joined(separator: "  •  ") }
+        return calendarCoordinator.isConfigured ? "Apple Calendar and Google Calendar" : "Import events from Apple Calendar"
     }
 
     private var privacyPreferences: some View {

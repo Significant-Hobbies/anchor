@@ -45,9 +45,10 @@ struct InterruptionLog: View {
 
     public var body: some View {
         if openItems.isEmpty && distractions.isEmpty && sessions.isEmpty {
-            Text("No interruptions in this period.")
-                .font(.subheadline)
-                .foregroundStyle(theme.textSecondary)
+            Card {
+                PlannerHint(symbol: "tray", title: "No interruptions in this period.",
+                            detail: "During Focus, use Log interruption to save a thought for later.")
+            }
         } else {
             log
         }
@@ -99,7 +100,7 @@ struct InterruptionLog: View {
     @ViewBuilder
     private func parkedList(_ items: [Distraction], emptyIsGood: Bool) -> some View {
         if items.isEmpty {
-            Text(emptyIsGood ? "No open interruptions." : "No parked interruptions in this period.")
+            Label(emptyIsGood ? "No open interruptions." : "No parked interruptions in this period.", systemImage: emptyIsGood ? "checkmark.circle" : "tray")
                 .font(.subheadline)
                 .foregroundStyle(theme.textSecondary)
         } else {

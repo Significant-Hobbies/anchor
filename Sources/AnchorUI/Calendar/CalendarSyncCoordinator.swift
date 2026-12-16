@@ -72,6 +72,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         service = CalendarSyncService(store: store)
         clientID = GoogleCalendarConfig.clientID()
         super.init()
+        loadAppleSelection()
         accounts = Self.loadAccounts()
     }
 
@@ -92,6 +93,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         self.clientID = clientID
         service = CalendarSyncService(store: calendarStore)
         super.init()
+        loadAppleSelection()
         accounts = Self.loadAccounts(defaults: defaults)
     }
 
@@ -99,6 +101,103 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
 
     public var isConfigured: Bool { !clientID.isEmpty }
     public var lastSyncedAt: Date? { defaults.object(forKey: Self.lastSyncKey) as? Date }
+
+    static let appleSelectionKey = "anchor.apple-calendar.selection"
+    @Published private(set) var appleSelection: Set<String>?
+    @Published private(set) var appleChoices: [AppleCalendarChoice] = []
+    @Published private(set) var appleStatus: String?
+    @Published private(set) var requestingAppleAccess = false
+    lazy var appleStore: any AppleCalendarReading = AppleCalendarStore()
+    private var appleRevision = UUID()
+
+    private func loadAppleSelection() {
+        guard let data = defaults.data(forKey: Self.appleSelectionKey) else { return }
+        let ids = try? JSONDecoder().decode(Set<String>.self, from: data)
+        if ids != appleSelection {
+            appleRevision = UUID()
+            appleSelection = ids
+        }
+    }
+
+    var availableSelection: Set<String>? {
+        guard let selection = appleSelection, !appleChoices.isEmpty else { return nil }
+        let available = selection.intersection(appleChoices.map(\.id))
+        return available == selection ? nil : available
+    }
+
+    func selectAppleCalendars(_ ids: Set<String>) {
+        appleRevision = UUID()
+        appleSelection = ids
+        defaults.set(try? JSONEncoder().encode(ids), forKey: Self.appleSelectionKey)
+        appleStatus = ids.isEmpty ? "Choose a calendar to import its timed events." : nil
+    }
+
+    func connectApple(context: ModelContext) async {
+        guard !requestingAppleAccess else { return }
+        requestingAppleAccess = true
+        defer { requestingAppleAccess = false }
+        do {
+            guard try await appleStore.authorize() else { throw AppleCalendarError.denied }
+            selectAppleCalendars(appleSelection ?? [])
+            await syncApple(context: context)
+        } catch AppleCalendarError.denied {
+            appleStatus = "Allow calendar access for Anchor in Settings to continue."
+        } catch {
+            appleStatus = "Apple Calendar is unavailable. Try again later."
+        }
+    }
+
+    func syncApple(context: ModelContext, window: DateInterval = CalendarSyncPolicy.syncWindow(now: Date())) async {
+        // Other windows can change this device's selection during a fetch.
+        loadAppleSelection()
+        guard let selection = appleSelection, !Task.isCancelled else { return }
+        let revision = appleRevision
+        let batch: AppleCalendarBatch
+        do {
+            batch = try await appleStore.read(selection: selection, window: window)
+        } catch {
+            guard appleRevision == revision, !Task.isCancelled else { return }
+            appleChoices = []
+            appleStatus = (error as? AppleCalendarError) == .denied
+                ? "Allow calendar access for Anchor in Settings to continue."
+                : "Couldn’t read calendars. Previous entries were kept."
+            return
+        }
+        loadAppleSelection()
+        guard appleRevision == revision, !Task.isCancelled else { return }
+        if appleChoices != batch.choices { appleChoices = batch.choices }
+        guard !batch.fetched.isEmpty else {
+            appleStatus = batch.choices.isEmpty ? "No calendars available on this device." :
+                (selection.isEmpty ? "Choose a calendar to import its timed events." : "Selected calendars are unavailable. Previous entries were kept.")
+            return
+        }
+        guard !context.hasChanges else {
+            appleStatus = "Save your planner changes before syncing."
+            return
+        }
+        do {
+            let blocks = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.externalEventKey != nil }))
+                .filter { $0.externalEventKey.flatMap(GoogleCalendarEvent.linkedCalendar)?.accountID == AppleCalendarStore.account }
+            let removed = try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>())
+            let plan = CalendarSyncPolicy.plan(
+                events: batch.events, blocks: blocks.map { $0.snapshot() }, window: window,
+                fetchedCalendars: [AppleCalendarStore.account: batch.fetched.intersection(selection)],
+                removedEventKeys: Set(removed.map(\.eventKey))
+            )
+            var report = CalendarSyncReport(syncedAt: Date())
+            report.creations = plan.creations
+            report.updates = plan.updates
+            report.deletions = plan.deletions
+            report.detachments = plan.detachments
+            try apply(report: report, to: blocks, context: context)
+            appleStatus = batch.fetched == selection
+                ? "Updated \(report.syncedAt.formatted(date: .omitted, time: .shortened))"
+                : "Some calendars are unavailable. Previous entries were kept."
+        } catch {
+            context.rollback()
+            appleStatus = "Couldn’t save Apple Calendar events. Try again."
+        }
+    }
 
     // MARK: - Connect / disconnect
 
@@ -261,6 +360,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     /// a rolling import or another window is already in flight.
     @discardableResult
     public func sync(context: ModelContext, window: DateInterval) async -> String? {
+        await syncApple(context: context, window: window)
         guard isConfigured, !accounts.isEmpty, !Task.isCancelled else { return nil }
         if isSyncing {
             await withCheckedContinuation { syncWaiters.append($0) }

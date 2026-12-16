@@ -95,7 +95,29 @@ public struct PreferenceActionRow: View {
                     .foregroundStyle(theme.textTertiary)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PreferenceActionStyle())
+    }
+}
+
+private struct PreferenceActionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        ActionContent(label: configuration.label, pressed: configuration.isPressed)
+    }
+
+    private struct ActionContent: View {
+        @Environment(\.anchorTheme) private var theme
+        @State private var hovering = false
+        let label: ButtonStyleConfiguration.Label
+        let pressed: Bool
+
+        var body: some View {
+            label
+                .background(theme.textPrimary.opacity(pressed ? 0.10 : hovering ? 0.05 : 0),
+                            in: .rect(cornerRadius: Radius.md))
+                #if os(macOS)
+                .onHover { hovering = $0 }
+                #endif
+        }
     }
 }
 

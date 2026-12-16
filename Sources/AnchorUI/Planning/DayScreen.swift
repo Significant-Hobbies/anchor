@@ -4,6 +4,9 @@ import CoreData
 import SaaSMakerUI
 import SwiftData
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct PlanScreen: View {
     @Environment(\.anchorTheme) private var theme
@@ -191,7 +194,7 @@ struct PlanScreen: View {
                     onOpenFocus: onOpenFocus,
                     onComplete: complete,
                     onEdit: { editingBlock = $0 },
-                    onRemove: { removal = CalendarEventRemoval($0) },
+                    onRemove: { removal = CalendarEventRemoval($0, context: context) },
                     onExplain: { explainingBlock = $0 },
                     onLogActual: { loggingBlock = $0 },
                     draft: visibleDraft,
@@ -230,6 +233,13 @@ struct PlanScreen: View {
                         dateNavigation
                         if Calendar.current.isDateInToday(today) { status.fixedSize(horizontal: true, vertical: false) }
                         Spacer(minLength: 0)
+                        #if os(macOS)
+                        if calendarCoordinator != nil {
+                            Button("Calendars", systemImage: "calendar.badge.clock") { showsCalendars = true }
+                                .buttonStyle(QuietButtonStyle(expands: false))
+                                .fixedSize()
+                        }
+                        #endif
                         calendarOptions(data)
                     }
                     VStack(alignment: .leading, spacing: Space.xxs) {
@@ -241,7 +251,18 @@ struct PlanScreen: View {
                         if Calendar.current.isDateInToday(today) { status }
                     }
                 }
-
+                HStack(spacing: Space.xxs) {
+                    laneAction("Scheduled", symbol: "calendar", actionLabel: "Add scheduled entry") {
+                        beginDraft(suggestedEntry)
+                    }
+                    laneAction("Recorded", symbol: "clock", actionLabel: "Add recorded entry") {
+                        beginDraft(suggestedActual(data))
+                    }
+                }
+                .font(AnchorTypography.label)
+                .foregroundStyle(theme.textSecondary)
+                .padding(.leading, DayTimetable.timeRailWidth + (timetablePrefs.showsLivedTrace ? 12 : 0))
+                .padding(.bottom, Space.xxs)
             }
                 .padding(.horizontal, Space.lg)
                 .padding(.vertical, Space.xs)
@@ -250,11 +271,25 @@ struct PlanScreen: View {
                 .background(theme.canvas)
                 .overlay(alignment: .bottom) { Rectangle().fill(theme.hairline).frame(height: 0.5) }
         }
-        // A toolbar draft can start offscreen. Its bottom edge is the editor's
-        // bottom edge, including when the software keyboard resizes the timetable.
+        // Keep the entire draft visible after the keyboard has resized the grid.
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+            if let draft = visibleDraft {
+                proxy.scrollTo(DayTimetable.hourAnchor(for: draft.start, on: today), anchor: .top)
+            }
+        }
+        #endif
         .onChange(of: visibleDraft?.id) { _, id in
             if let id, visibleDraft?.revealInGrid == true {
-                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .bottom) }
+                DispatchQueue.main.async {
+                    #if os(iOS)
+                    if let draft = visibleDraft, draft.id == id {
+                        proxy.scrollTo(DayTimetable.hourAnchor(for: draft.start, on: today), anchor: .top)
+                    }
+                    #else
+                    proxy.scrollTo(id, anchor: .bottom)
+                    #endif
+                }
             }
         }
         .task(id: gridHasViewport ? dayInterval.start : nil) {
@@ -306,7 +341,7 @@ struct PlanScreen: View {
                         }.padding(Space.lg)
                     }
                         .background(theme.canvas)
-                        .navigationTitle("Google Calendar")
+                        .navigationTitle("Calendars")
                         #if os(iOS)
                         .navigationBarTitleDisplayMode(.inline)
                         #endif
@@ -347,7 +382,7 @@ struct PlanScreen: View {
         .task(id: PeriodRequest(interval: calendarImportInterval, refresh: refreshRequest)) {
             refresh()
             periodSyncError = nil
-            guard let calendarCoordinator, !calendarCoordinator.accounts.isEmpty else {
+            guard let calendarCoordinator, calendarCoordinator.appleSelection != nil || !calendarCoordinator.accounts.isEmpty else {
                 isLoadingPeriod = false
                 return
             }
@@ -551,6 +586,27 @@ struct PlanScreen: View {
             .buttonStyle(.plain)
             .accessibilityHint("Show this event on the timetable")
         }
+    }
+
+    private func laneAction(_ title: String, symbol: String, actionLabel: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Space.xxs) {
+                ViewThatFits(in: .horizontal) {
+                    Label(title, systemImage: symbol).fixedSize()
+                    Text(title)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "plus").font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, Space.xs)
+            .frame(maxWidth: .infinity, minHeight: max(periodHitSize, 32))
+            .background(theme.surfaceRaised, in: .rect(cornerRadius: Radius.sm))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(actionLabel)
+        .help(actionLabel)
     }
 
     private var dateNavigation: some View {
@@ -1226,14 +1282,14 @@ struct PlanBlockEditor: View {
                         .background(theme.accent.opacity(0.08), in: .rect(cornerRadius: Radius.sm))
                 } else if let block, block.externalEventKey != nil {
                     VStack(alignment: .leading, spacing: Space.sm) {
-                        Label("imported from google calendar. editing makes it yours — sync won't overwrite it.", systemImage: "calendar.badge.clock")
+                        Label("imported from your calendar. editing makes it yours — sync won't overwrite it.", systemImage: "calendar.badge.clock")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(theme.textSecondary)
                         .padding(Space.sm)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(theme.accent.opacity(0.08), in: .rect(cornerRadius: Radius.sm))
                     Button("Remove from Anchor…", systemImage: "trash", role: .destructive) {
-                        removal = CalendarEventRemoval(block)
+                        removal = CalendarEventRemoval(block, context: context)
                     }
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("anchor.plan.remove-calendar-event")

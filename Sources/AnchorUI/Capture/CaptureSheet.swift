@@ -109,7 +109,7 @@ public struct CaptureSheet: View {
                         .focused($fieldFocused)
                         .onSubmit(park)
                     if fieldFocused {
-                        Button("done") { fieldFocused = false }
+                        Button("Done") { fieldFocused = false }
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(theme.accent)
                     }
@@ -117,7 +117,7 @@ public struct CaptureSheet: View {
             }
 
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("Category — optional, otherwise it's tagged on-device")
+                Text("Category (optional) · Anchor can suggest one on this device")
                     .font(AnchorTypography.label)
                     .tracking(0.8)
                     .foregroundStyle(theme.textTertiary)
@@ -191,7 +191,7 @@ public struct CaptureSheet: View {
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
-                Button("done") { fieldFocused = false }
+                Button("Done") { fieldFocused = false }
             }
         }
         .onAppear { fieldFocused = true }
@@ -242,7 +242,7 @@ public struct CaptureSheet: View {
                 .frame(maxWidth: .infinity)
             }
 
-            Button("back to work") { dismiss() }
+            Button("Back to work") { dismiss() }
                 .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.return, modifiers: [])
         }

@@ -10,6 +10,7 @@ import SaaSMakerUI
 /// character without turning the artwork itself into a control.
 public struct DoodleScene: View {
     @Environment(\.anchorTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let asset: String
     private let eyebrow: String?
     private let title: String
@@ -39,9 +40,13 @@ public struct DoodleScene: View {
             // above the fold.
             scene(horizontal: true)
             #else
-            ViewThatFits(in: .horizontal) {
+            if compact && typeSize <= .xxxLarge {
                 scene(horizontal: true)
-                scene(horizontal: false)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    scene(horizontal: true)
+                    scene(horizontal: false)
+                }
             }
             #endif
         }
@@ -55,7 +60,11 @@ public struct DoodleScene: View {
             if horizontal {
                 HStack(alignment: .center, spacing: Space.lg) {
                     copy.frame(maxWidth: .infinity, alignment: .leading)
-                    artwork.frame(width: compact ? 132 : 220)
+                    #if os(macOS)
+                    artwork.frame(width: compact ? 182 : 220)
+                    #else
+                    artwork.frame(width: compact ? 98 : 220)
+                    #endif
                 }
             } else {
                 VStack(alignment: .leading, spacing: compact ? Space.sm : Space.md) {
@@ -322,6 +331,48 @@ public struct SectionHeader<Trailing: View>: View {
     }
 }
 
+#if !os(watchOS)
+struct PlannerHint: View {
+    @Environment(\.anchorTheme) private var theme
+    let symbol: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.sm) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .frame(width: 36, height: 36)
+                .background(theme.surfaceRaised, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(title).font(AnchorTypography.control)
+                Text(detail).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, Space.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct PlannerFieldStyle: TextFieldStyle {
+    @Environment(\.anchorTheme) private var theme
+    let focused: Bool
+
+    func _body(configuration: TextField<Self._Label>) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+        configuration.textFieldStyle(.plain)
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xs)
+            .frame(minHeight: 40)
+            .background(theme.surfaceRaised, in: shape)
+            .overlay { shape.strokeBorder(focused ? theme.textSecondary : theme.hairline).allowsHitTesting(false) }
+    }
+}
+#endif
+
 // MARK: - Buttons
 
 #if !os(watchOS) && canImport(SaaSMakerUI)
@@ -381,14 +432,14 @@ private struct PlannerActionStyle: ButtonStyle {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             #if os(macOS)
-            .frame(maxWidth: expands ? .infinity : nil, minHeight: 28)
+            .frame(maxWidth: expands ? .infinity : nil, minHeight: filled ? 40 : 32)
             #else
-            .frame(maxWidth: expands ? .infinity : nil, minHeight: 34)
+            .frame(maxWidth: expands ? .infinity : nil, minHeight: filled ? 46 : 40)
             #endif
             .foregroundStyle(filled ? theme.onAccent : destructive ? theme.negative : theme.textPrimary)
             .background(filled ? tint : theme.surfaceRaised, in: shape)
             .overlay { shape.strokeBorder(filled ? .clear : theme.hairline) }
-            .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
+            .opacity(enabled ? (configuration.isPressed ? 0.76 : 1) : 0.5)
             #if !os(macOS)
             .frame(minHeight: 44)
             #endif

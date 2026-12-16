@@ -32,7 +32,7 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "38"
+    CURRENT_PROJECT_VERSION: "39"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     # Real signing: CloudKit and the shared app group are entitlements, so they
     # only work against a provisioning profile. Automatic + the fleet team.
@@ -108,6 +108,7 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         ITSAppUsesNonExemptEncryption: false
         NSHumanReadableCopyright: ""
+        NSCalendarsFullAccessUsageDescription: "Anchor reads event titles and times from calendars you choose for your schedule and alerts. Imported entries sync through private iCloud. Anchor never changes your calendars."
         NSRemindersFullAccessUsageDescription: "Anchor shows your planned blocks in Apple Reminders and marks them complete when you finish them in either place. Nothing is sent to Reminders until you turn sync on in Settings."
         # Not an agent app: Anchor has a real window as well as the menu bar.
         LSUIElement: false
@@ -158,6 +159,7 @@ targets:
               - $(GOOGLE_OAUTH_URL_SCHEME)
         GoogleOAuthClientID: $(GOOGLE_OAUTH_CLIENT_ID)
         ITSAppUsesNonExemptEncryption: false
+        NSCalendarsFullAccessUsageDescription: "Anchor reads event titles and times from calendars you choose for your schedule and alerts. Imported entries sync through private iCloud. Anchor never changes your calendars."
         NSRemindersFullAccessUsageDescription: "Anchor shows your planned blocks in Apple Reminders and marks them complete when you finish them in either place. Nothing is sent to Reminders until you turn sync on in Settings."
         NSSupportsLiveActivities: true
         UILaunchScreen:

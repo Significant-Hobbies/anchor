@@ -9,33 +9,79 @@ import SwiftUI
 struct CalendarBlockVisibility: DynamicProperty {
     @AppStorage(CalendarSyncCoordinator.accountsKey) private var accountsData = Data()
     @AppStorage(CalendarSyncCoordinator.disconnectedAccountsKey) private var disconnectedData = Data()
+    @AppStorage(CalendarSyncCoordinator.appleSelectionKey) private var appleData = Data()
     @Query private var removals: [RemovedCalendarOccurrence]
 
     var removedBlockIDs: Set<String> { Set(removals.flatMap(\.removedBlockIDs)) }
 
     func filter(_ blocks: [PlanBlock]) -> [PlanBlock] {
-        Self.filter(blocks, accountsData: accountsData, disconnectedData: disconnectedData, removed: Set(removals.map(\.eventKey)))
+        Self.filter(blocks, accountsData: accountsData, disconnectedData: disconnectedData, appleData: appleData, removed: Set(removals.map(\.eventKey)))
     }
 
-    static func filter(_ blocks: [PlanBlock], accountsData: Data, disconnectedData: Data,
-                       removed: Set<String>) -> [PlanBlock] {
+    static func filter(_ blocks: [PlanBlock], accountsData: Data, disconnectedData: Data, appleData: Data = Data(),
+                       removed: Set<String>, combine: Bool = true) -> [PlanBlock] {
         let accounts = (try? JSONDecoder().decode([ConnectedGoogleAccount].self, from: accountsData)) ?? []
         let disconnected = (try? JSONDecoder().decode(Set<String>.self, from: disconnectedData)) ?? []
-        return Self.filter(blocks, accounts: accounts, disconnected: disconnected, removed: removed)
+        return Self.filter(blocks, accounts: accounts, disconnected: disconnected, appleSelection: try? JSONDecoder().decode(Set<String>.self, from: appleData), removed: removed, combine: combine)
     }
 
     static func filter(_ blocks: [PlanBlock], accounts: [ConnectedGoogleAccount],
-                       disconnected: Set<String>, removed: Set<String>) -> [PlanBlock] {
+                       disconnected: Set<String>, appleSelection: Set<String>? = nil, removed: Set<String>, combine: Bool = true) -> [PlanBlock] {
         let selections = Dictionary(accounts.map { ($0.id, Set($0.selectedCalendarIDs)) },
                                     uniquingKeysWith: { first, _ in first })
-        return blocks.filter { block in
+        let visible = blocks.filter { block in
             guard let key = block.externalEventKey else { return true }
             if removed.contains(key) { return false }
             guard let source = GoogleCalendarEvent.linkedCalendar(key),
                   CalendarSyncPolicy.isUntouched(block.snapshot()) else { return true }
+            if source.accountID == AppleCalendarStore.account, let appleSelection {
+                return appleSelection.contains(source.calendarID)
+            }
             if let selected = selections[source.accountID] { return selected.contains(source.calendarID) }
             return !disconnected.contains(source.accountID)
         }
+        guard combine else { return visible }
+        let hidden = Set(mirrors(visible).values.map(\.id))
+        return visible.filter { !hidden.contains($0.id) }
+    }
+
+    /// Preserve both provider links so either can be deselected independently.
+    /// Match only across providers, never two entries from the same source.
+    private struct Slot: Hashable {
+        let title: String
+        let start: Date
+        let seconds: Int
+    }
+
+    static func mirrors(_ blocks: [PlanBlock]) -> [UUID: PlanBlock] {
+        var apple: [Slot: [PlanBlock]] = [:]
+        var google: [Slot: [PlanBlock]] = [:]
+        for block in blocks {
+            guard let key = block.externalEventKey, let source = GoogleCalendarEvent.linkedCalendar(key) else { continue }
+            let slot = Slot(title: block.title, start: block.plannedStart, seconds: block.plannedSeconds)
+            if source.accountID == AppleCalendarStore.account {
+                apple[slot, default: []].append(block)
+            } else {
+                google[slot, default: []].append(block)
+            }
+        }
+        func byKey(_ lhs: PlanBlock, _ rhs: PlanBlock) -> Bool {
+            (lhs.externalEventKey ?? "") < (rhs.externalEventKey ?? "")
+        }
+        var pairs = [UUID: PlanBlock]()
+        for (slot, copies) in apple {
+            guard let matches = google[slot] else { continue }
+            for (local, direct) in zip(copies.sorted(by: byKey), matches.sorted(by: byKey)) {
+                let localFree = CalendarSyncPolicy.isUntouched(local.snapshot())
+                let directFree = CalendarSyncPolicy.isUntouched(direct.snapshot())
+                if directFree && (!localFree || local.reminderExternalIdentifier != nil) {
+                    pairs[local.id] = direct
+                } else if localFree {
+                    pairs[direct.id] = local
+                }
+            }
+        }
+        return pairs
     }
 }
 #endif

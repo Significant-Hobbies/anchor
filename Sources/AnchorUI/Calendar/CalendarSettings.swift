@@ -3,7 +3,7 @@ import AnchorCore
 import SwiftData
 import SwiftUI
 
-/// The Google Calendar preference group. Accounts and calendar choices are
+/// The calendar preference group. Accounts and calendar choices are
 /// device-local; the status line always states plainly what the last sync did.
 public struct CalendarSettings: View {
     @Environment(\.anchorTheme) private var theme
@@ -11,26 +11,24 @@ public struct CalendarSettings: View {
     @Query(sort: \PlanBlock.plannedStart) private var planBlocks: [PlanBlock]
     @ObservedObject private var coordinator: CalendarSyncCoordinator
 
-    private let inSheet: Bool
     private let visibleInterval: DateInterval?
 
-    public init(coordinator: CalendarSyncCoordinator, inSheet: Bool = false, visibleInterval: DateInterval? = nil) {
+    public init(coordinator: CalendarSyncCoordinator, inSheet _: Bool = false, visibleInterval: DateInterval? = nil) {
         self.visibleInterval = visibleInterval
-        self.inSheet = inSheet
         _coordinator = ObservedObject(wrappedValue: coordinator)
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            if !inSheet {
-                Label("Google Calendar", systemImage: "calendar").font(.headline)
-            }
+            appleSettings
+            Divider()
+            Label("Google Calendar", systemImage: "calendar.badge.plus").font(AnchorTypography.sectionTitle)
             if let issue = coordinator.connectionIssue {
                 Label(issue, systemImage: "exclamationmark.triangle")
                     .font(.subheadline).foregroundStyle(theme.caution)
             }
             if !coordinator.isConfigured {
-                Text("Calendar import is unavailable in this build.")
+                Text("Use Apple Calendar above to import your Google events. Direct Google sign-in isn’t enabled in this build.")
                     .foregroundStyle(theme.textSecondary)
             } else if coordinator.accounts.isEmpty {
                 Text("Connect Google Calendar to see timed events in the day or week you open.")
@@ -40,12 +38,82 @@ public struct CalendarSettings: View {
             } else {
                 syncStatus
                 ForEach(coordinator.accounts) { account in
-                    accountSection(account)
+                    Card { accountSection(account) }
                 }
                 connectButton
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var appleSettings: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack {
+                Label("Apple Calendar", systemImage: "calendar").font(AnchorTypography.sectionTitle)
+                Spacer()
+                if coordinator.appleSelection != nil {
+                    Button { refreshApple() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Refresh Apple Calendar")
+                }
+            }
+            Text("Timed events appear in Today and Schedule. Anchor never changes your calendars.")
+                .font(.subheadline).foregroundStyle(theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if coordinator.appleChoices.isEmpty {
+                Button {
+                    Task { await coordinator.connectApple(context: context) }
+                } label: {
+                    Label(coordinator.requestingAppleAccess ? "Connecting…" : "Choose calendars", systemImage: "plus")
+                }
+                .disabled(coordinator.requestingAppleAccess)
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("anchor.calendar.apple.connect")
+            } else {
+                Card(padding: 0) {
+                    VStack(spacing: 0) {
+                        ForEach(coordinator.appleChoices) { choice in
+                            if choice.id != coordinator.appleChoices.first?.id { Divider() }
+                            Toggle(isOn: Binding(
+                                get: { coordinator.appleSelection?.contains(choice.id) == true },
+                                set: { selected in
+                                    var ids = coordinator.appleSelection ?? []
+                                    if selected { ids.insert(choice.id) } else { ids.remove(choice.id) }
+                                    coordinator.selectAppleCalendars(ids)
+                                    refreshApple()
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(choice.title).font(.body.weight(.medium))
+                                    Text(choice.source).font(.caption).foregroundStyle(theme.textSecondary)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .toggleStyle(.switch)
+                            .padding(.horizontal, Space.md).padding(.vertical, Space.sm)
+                        }
+                    }
+                }
+            }
+            if let retained = coordinator.availableSelection {
+                Button("Clear unavailable calendars") {
+                    coordinator.selectAppleCalendars(retained)
+                    refreshApple()
+                }
+                .buttonStyle(.borderless)
+            }
+            if let status = coordinator.appleStatus {
+                Text(status).font(.caption).foregroundStyle(theme.textSecondary)
+            }
+        }
+        .task { await coordinator.syncApple(context: context) }
+    }
+
+    private func refreshApple() {
+        Task {
+            await coordinator.syncApple(context: context)
+            if let visibleInterval { await coordinator.syncApple(context: context, window: visibleInterval) }
+        }
     }
 
     private var connectButton: some View {
@@ -63,7 +131,12 @@ public struct CalendarSettings: View {
 
     @ViewBuilder private var syncStatus: some View {
         if let status = coordinator.status {
-            Text(status).font(.subheadline).foregroundStyle(theme.textSecondary)
+            if coordinator.reconnectAccounts.isEmpty {
+                Text(status).font(.subheadline).foregroundStyle(theme.textSecondary)
+            } else {
+                DisclosureGroup("Sync details") { Text(status).font(.caption).textSelection(.enabled) }
+                    .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+            }
         } else if !coordinator.accounts.isEmpty, let lastSync = coordinator.lastSyncedAt {
             Text("Last synced \(lastSync.formatted(date: .omitted, time: .shortened))")
                 .font(.subheadline).foregroundStyle(theme.textSecondary)
@@ -118,16 +191,19 @@ public struct CalendarSettings: View {
                 .accessibilityLabel("More actions for \(account.displayName)")
             }
             if coordinator.reconnectAccounts.contains(account.id) {
+                Label("Sign in again to refresh this account. Existing entries are saved.", systemImage: "exclamationmark.triangle")
+                    .font(AnchorTypography.detail).foregroundStyle(theme.caution)
+                    .fixedSize(horizontal: false, vertical: true)
                 Button("Reconnect account") { reconnect(account) }
+                    .buttonStyle(QuietButtonStyle(expands: false))
                     .disabled(coordinator.isConnecting)
-            }
-            if let issue = coordinator.calendarListIssues[account.id] {
+            } else if let issue = coordinator.calendarListIssues[account.id] {
                 Text(issue).font(.subheadline).foregroundStyle(theme.caution)
             }
-            if calendars.isEmpty {
-                Text("Refresh calendars from the account menu to load the list.")
+            if calendars.isEmpty && !coordinator.reconnectAccounts.contains(account.id) {
+                Text("Choose Refresh calendars from the account menu.")
                     .font(.subheadline).foregroundStyle(theme.textSecondary)
-            } else {
+            } else if !calendars.isEmpty {
                 Text("Show in Today").font(.subheadline.weight(.medium)).foregroundStyle(theme.textSecondary)
                 VStack(spacing: 0) {
                     ForEach(ordered) { calendar in
@@ -144,6 +220,7 @@ public struct CalendarSettings: View {
                             .frame(minHeight: 40)
                             .contentShape(Rectangle())
                         }
+                        .toggleStyle(.switch)
                         .padding(.horizontal, Space.sm)
                         .accessibilityIdentifier("anchor.calendar.toggle.\(calendar.id)")
                     }

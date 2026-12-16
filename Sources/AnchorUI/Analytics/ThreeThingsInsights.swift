@@ -47,6 +47,16 @@ struct ThreeThingsInsights: View {
                     }
                     .chartForegroundStyleScale(["Done": theme.accent, "Open": theme.accentDeep])
                     .chartXScale(domain: dateRange(for: bins))
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                            AxisValueLabel(collisionResolution: .greedy) {
+                                if let date = value.as(Date.self) {
+                                    Text(date, format: monthly ? .dateTime.month(.abbreviated).year(.twoDigits) : .dateTime.month(.abbreviated).day())
+                                        .fixedSize()
+                                }
+                            }
+                        }
+                    }
                     .chartYScale(domain: 0...max(3, bins.map { $0.done + $0.open }.max() ?? 0))
                     .frame(height: 126)
                     .accessibilityLabel(monthly ? "Priorities set and completed by month" : "Priorities set and completed by day")

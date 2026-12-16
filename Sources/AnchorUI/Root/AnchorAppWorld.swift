@@ -119,6 +119,7 @@ public final class AnchorAppWorld {
         let visible = CalendarBlockVisibility.filter(
             blocks, accountsData: defaults.data(forKey: CalendarSyncCoordinator.accountsKey) ?? Data(),
             disconnectedData: defaults.data(forKey: CalendarSyncCoordinator.disconnectedAccountsKey) ?? Data(),
+            appleData: defaults.data(forKey: CalendarSyncCoordinator.appleSelectionKey) ?? Data(),
             removed: Set(removals.map(\.eventKey))
         )
         let preferences = (try? context.fetch(PlannerContinuityPreferences.descriptor)) ?? []

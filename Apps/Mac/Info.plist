@@ -42,6 +42,8 @@
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<false/>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Anchor reads event titles and times from calendars you choose for your schedule and alerts. Imported entries sync through private iCloud. Anchor never changes your calendars.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
 	<key>NSRemindersFullAccessUsageDescription</key>

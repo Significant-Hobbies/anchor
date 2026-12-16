@@ -87,9 +87,10 @@ struct ActivityHistoryView: View {
             if days.isEmpty && isLoading {
                 ProgressView().accessibilityLabel("Loading activity history")
             } else if days.isEmpty {
-                Text("No saved activity in this period.")
-                    .font(AnchorTypography.detail)
-                    .foregroundStyle(theme.textSecondary)
+                Card {
+                    PlannerHint(symbol: "calendar.badge.clock", title: "No saved activity in this period.",
+                                detail: "Try a longer date range or choose a different activity.")
+                }
             }
 
             ForEach(days) { day in
@@ -157,14 +158,39 @@ struct ActivityHistoryView: View {
                 }
                 .padding(.top, Space.sm)
             } label: {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text(day.date, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day().year())
+                HStack(spacing: Space.sm) {
+                    VStack(spacing: 0) {
+                        Text(day.date, format: .dateTime.month(.abbreviated))
+                            .font(AnchorTypography.label)
+                            .foregroundStyle(theme.textSecondary)
+                        Text(day.date, format: .dateTime.day())
+                            .font(.system(.title2, design: .rounded).weight(.semibold))
+                    }
+                    .padding(Space.xs)
+                    .frame(minWidth: 54)
+                    .background(theme.surfaceRaised, in: .rect(cornerRadius: Radius.md))
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Group {
+                            if Calendar.current.isDateInToday(day.date) {
+                                Text("Today")
+                            } else if Calendar.current.isDateInYesterday(day.date) {
+                                Text("Yesterday")
+                            } else if Calendar.current.isDate(day.date, equalTo: .now, toGranularity: .year) {
+                                Text(day.date, format: .dateTime.weekday(.wide))
+                            } else {
+                                Text(day.date, format: .dateTime.weekday(.wide).month().day().year())
+                            }
+                        }
                         .font(AnchorTypography.control)
-                    Text(summary(day))
-                        .font(AnchorTypography.label)
-                        .foregroundStyle(theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        Text(summary(day))
+                            .font(AnchorTypography.detail)
+                            .foregroundStyle(theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
             }
         }
         .accessibilityElement(children: .contain)
@@ -196,7 +222,16 @@ struct ActivityHistoryView: View {
         items("Three Things") {
             ForEach(ThreeThingsDay.slots, id: \.self) { slot in
                 if let thing = day.things[slot] {
-                    row(thing.title, detail: thing.isDone ? "Done" : "Open")
+                    HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                        Image(systemName: thing.isDone ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(thing.isDone ? theme.positive : theme.textSecondary)
+                            .accessibilityHidden(true)
+                        Text(thing.title).font(AnchorTypography.detail)
+                        Spacer()
+                        Text(thing.isDone ? "Done" : "Open").font(AnchorTypography.label)
+                            .foregroundStyle(thing.isDone ? theme.positive : theme.textSecondary)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
@@ -269,8 +304,17 @@ struct ActivityHistoryView: View {
 
     private func row(_ title: String, detail: String, text: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(title).font(AnchorTypography.detail)
-            Text(detail).font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.md) {
+                    Text(title).font(AnchorTypography.detail).fixedSize()
+                    Spacer()
+                    Text(detail).font(AnchorTypography.label).foregroundStyle(theme.textSecondary).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(title).font(AnchorTypography.detail)
+                    Text(detail).font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+                }
+            }
             if let text, !text.isEmpty {
                 Text(text).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                     .textSelection(.enabled)
