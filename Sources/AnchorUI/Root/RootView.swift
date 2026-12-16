@@ -194,6 +194,25 @@ public struct FocusScreen: View {
             HStack {
                 Label("Duration", systemImage: "timer").font(AnchorTypography.detail)
                 Spacer(minLength: Space.xs)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.xxs) {
+                        ForEach([15, 25, 45, 60], id: \.self) { duration in
+                            Button {
+                                minutes = duration
+                            } label: {
+                                Text("\(duration)").font(AnchorTypography.control.monospacedDigit())
+                                    .frame(minWidth: 44, minHeight: 40)
+                                    .foregroundStyle(minutes == duration ? theme.onAccent : theme.textPrimary)
+                                    .background(minutes == duration ? theme.accent : theme.surfaceRaised, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(duration) minutes")
+                            .accessibilityAddTraits(minutes == duration ? .isSelected : [])
+                        }
+                    }
+                    .fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
                 Picker("Duration", selection: $minutes) {
                     ForEach(Array(stride(from: 5, through: 180, by: 5)), id: \.self) { value in
                         Text("\(value) min").tag(value)

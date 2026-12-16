@@ -100,6 +100,9 @@ public struct TodayScreen: View {
                 return latest
             }
             .anchorTheme()
+            #if os(iOS)
+            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+            #endif
         }
     }
 
@@ -226,7 +229,11 @@ public struct TodayScreen: View {
             Label("Open Schedule", systemImage: "calendar")
                 .font(AnchorTypography.control)
                 .padding(.horizontal, Space.sm)
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #else
                 .frame(minHeight: 34)
+                #endif
                 .background(theme.onAccent.opacity(0.08), in: Capsule())
         }
         .buttonStyle(.plain)
@@ -239,6 +246,17 @@ public struct TodayScreen: View {
             VStack(alignment: .leading, spacing: Space.xs) {
                 sectionTitle("Three Things", progress: days[key].map { "\($0.completedCount) of 3 done" })
                 if let day = days[key] {
+                    HStack(spacing: Space.xxs) {
+                        ForEach(ThreeThingsDay.slots, id: \.self) { slot in
+                            let thing = day.things[slot]
+                            Capsule()
+                                .fill(thing?.isDone == true ? theme.positive : theme.surfaceRaised)
+                                .overlay { Capsule().strokeBorder(theme.hairline) }
+                                .frame(height: 5)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    .padding(.vertical, Space.xxs)
                     ForEach(ThreeThingsDay.slots, id: \.self) { slot in
                         if slot > 0 { Divider() }
                         if let thing = day.things[slot] {
@@ -254,7 +272,7 @@ public struct TodayScreen: View {
                             Button {
                                 editor = DayEditor(day: day, label: "Today", initialSlot: slot)
                             } label: {
-                                statusRow("Add priority \(slot + 1)", symbol: "plus.circle")
+                                statusRow("Add priority \(slot + 1)", symbol: "plus.circle", placeholder: true)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Add thing \(slot + 1)")
@@ -288,7 +306,8 @@ public struct TodayScreen: View {
                 })
                 if let checklist {
                     if checklist.items.isEmpty {
-                        Text("No checklist items yet.").font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                        PlannerHint(symbol: "checklist", title: "No checklist items yet.",
+                                    detail: "Add a daily task or a number to track, like hours slept.")
                     }
                     ForEach(checklist.items) { item in
                         if item.id != checklist.items.first?.id { Divider() }
@@ -314,7 +333,7 @@ public struct TodayScreen: View {
                     Text(checklistNotice).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                 }
                 Button("Open Checklist", action: onOpenChecklist)
-                    .buttonStyle(BriefAction())
+                    .buttonStyle(BriefAction(symbol: "chevron.right"))
                     .accessibilityIdentifier("anchor.day-brief.open-checklist")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -331,7 +350,7 @@ public struct TodayScreen: View {
                     ForEach(ThreeThingsDay.slots, id: \.self) { slot in
                         if let thing = day.things[slot] {
                             statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle",
-                                      detail: thing.isDone ? "Done" : "Open")
+                                      dimmed: thing.isDone, detail: thing.isDone ? "Done" : "Open")
                                 .accessibilityElement(children: .combine)
                         }
                     }
@@ -355,7 +374,8 @@ public struct TodayScreen: View {
             if let day {
                 ForEach(ThreeThingsDay.slots, id: \.self) { slot in
                     if let thing = day.things[slot] {
-                        Text(thing.title).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                        Label(thing.title, systemImage: "\(slot + 1).circle")
+                            .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                     }
                 }
                 Button("Plan tomorrow") { editor = DayEditor(day: day, label: "Tomorrow", initialSlot: 0) }
@@ -385,15 +405,20 @@ public struct TodayScreen: View {
 
     private struct BriefAction: ButtonStyle {
         @Environment(\.anchorTheme) private var theme
+        var symbol = "pencil"
         func makeBody(configuration: Configuration) -> some View {
             HStack(spacing: Space.xxs) {
                 configuration.label
-                Image(systemName: "arrow.up.right").font(.caption.weight(.medium)).accessibilityHidden(true)
+                Image(systemName: symbol).font(.caption.weight(.medium)).accessibilityHidden(true)
             }
             .font(AnchorTypography.control)
             .foregroundStyle(theme.textPrimary)
             .padding(.horizontal, Space.sm)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #else
             .frame(minHeight: 36)
+            #endif
             .background(configuration.isPressed ? theme.hairline : theme.surfaceRaised, in: Capsule())
             .contentShape(Capsule())
         }
@@ -403,19 +428,23 @@ public struct TodayScreen: View {
         Text(label).font(AnchorTypography.label.monospacedDigit()).foregroundStyle(theme.textSecondary)
     }
 
-    private func statusRow(_ title: String, symbol: String, dimmed: Bool = false, detail: String? = nil) -> some View {
+    private func statusRow(_ title: String, symbol: String, dimmed: Bool = false, placeholder: Bool = false, detail: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 20).accessibilityHidden(true)
                 .foregroundStyle(dimmed ? theme.positive : theme.textSecondary)
             Text(title)
                 .strikethrough(dimmed)
-                .foregroundStyle(dimmed ? theme.textSecondary : theme.textPrimary)
+                .foregroundStyle(dimmed || placeholder ? theme.textSecondary : theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if let detail { progressLabel(detail) }
         }
         .font(AnchorTypography.detail)
+        #if os(iOS)
+        .frame(minHeight: 44)
+        #else
         .frame(minHeight: 38)
+        #endif
         .contentShape(Rectangle())
     }
 
@@ -556,31 +585,51 @@ private struct ThreeThingsEditor: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section(editor.label) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    HStack {
+                        Text(editor.label).font(AnchorTypography.pageTitle)
+                        Spacer()
+                        let count = titles.values.count { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                        Text("\(count) of 3 set").font(AnchorTypography.label.monospacedDigit())
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                    Text("What would make the day feel well spent?")
+                        .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                     ForEach(ThreeThingsDay.slots, id: \.self) { slot in
-                        TextField("Thing \(slot + 1)", text: Binding(
-                            get: { titles[slot, default: ""] },
-                            set: { titles[slot] = $0 }
-                        ))
-                        .focused($focusedSlot, equals: slot)
+                        HStack(spacing: Space.sm) {
+                            let active = focusedSlot == slot
+                            Text("\(slot + 1)").font(AnchorTypography.control.monospacedDigit())
+                                .foregroundStyle(active ? theme.onAccent : theme.textSecondary)
+                                .frame(width: 30, height: 30)
+                                .background(active ? theme.accent : theme.surfaceRaised, in: Circle())
+                                .accessibilityHidden(true)
+                            TextField("Priority \(slot + 1)", text: Binding(
+                                get: { titles[slot, default: ""] },
+                                set: { titles[slot] = $0 }
+                            ))
+                            .textFieldStyle(PlannerFieldStyle(focused: active))
+                            .focused($focusedSlot, equals: slot)
+                            .accessibilityLabel("Thing \(slot + 1)")
+                            .accessibilityIdentifier("anchor.three-things.field.\(slot)")
+                        }
                         .contentShape(Rectangle())
                         .simultaneousGesture(TapGesture().onEnded { focusedSlot = slot })
-                        .accessibilityLabel("Thing \(slot + 1)")
-                        .accessibilityIdentifier("anchor.three-things.field.\(slot)")
                         if let saved = conflictingTitles[slot] {
                             Text(saved.isEmpty ? "Currently cleared on the other device." : "Currently saved: \(saved)")
                                 .font(AnchorTypography.label)
                                 .foregroundStyle(theme.textSecondary)
                         }
                     }
+                    if let message { Text(message).foregroundStyle(theme.caution) }
+                    if needsReload {
+                        Button("Review latest priorities", action: reloadForReview)
+                            .buttonStyle(QuietButtonStyle())
+                    }
                 }
-                if let message { Text(message).foregroundStyle(theme.caution) }
-                if needsReload {
-                    Button("Review latest priorities", action: reloadForReview)
-                }
+                .padding(Space.lg)
             }
-            .formStyle(.grouped)
+            .background(theme.canvas)
             .navigationTitle("Three Things")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -597,7 +646,7 @@ private struct ThreeThingsEditor: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 400, idealWidth: 460, minHeight: 250)
+        .frame(minWidth: 400, idealWidth: 480, minHeight: 360)
         #endif
         .defaultFocus($focusedSlot, editor.initialSlot)
     }

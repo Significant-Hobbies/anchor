@@ -331,6 +331,48 @@ public struct SectionHeader<Trailing: View>: View {
     }
 }
 
+#if !os(watchOS)
+struct PlannerHint: View {
+    @Environment(\.anchorTheme) private var theme
+    let symbol: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.sm) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .frame(width: 36, height: 36)
+                .background(theme.surfaceRaised, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(title).font(AnchorTypography.control)
+                Text(detail).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, Space.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct PlannerFieldStyle: TextFieldStyle {
+    @Environment(\.anchorTheme) private var theme
+    let focused: Bool
+
+    func _body(configuration: TextField<Self._Label>) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+        configuration.textFieldStyle(.plain)
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xs)
+            .frame(minHeight: 40)
+            .background(theme.surfaceRaised, in: shape)
+            .overlay { shape.strokeBorder(focused ? theme.textSecondary : theme.hairline).allowsHitTesting(false) }
+    }
+}
+#endif
+
 // MARK: - Buttons
 
 #if !os(watchOS) && canImport(SaaSMakerUI)
@@ -392,12 +434,12 @@ private struct PlannerActionStyle: ButtonStyle {
             #if os(macOS)
             .frame(maxWidth: expands ? .infinity : nil, minHeight: filled ? 40 : 32)
             #else
-            .frame(maxWidth: expands ? .infinity : nil, minHeight: 34)
+            .frame(maxWidth: expands ? .infinity : nil, minHeight: filled ? 46 : 40)
             #endif
             .foregroundStyle(filled ? theme.onAccent : destructive ? theme.negative : theme.textPrimary)
             .background(filled ? tint : theme.surfaceRaised, in: shape)
             .overlay { shape.strokeBorder(filled ? .clear : theme.hairline) }
-            .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.4)
+            .opacity(enabled ? (configuration.isPressed ? 0.76 : 1) : 0.5)
             #if !os(macOS)
             .frame(minHeight: 44)
             #endif

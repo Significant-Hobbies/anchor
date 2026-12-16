@@ -8,6 +8,7 @@ import SwiftUI
 
 /// Day-to-day preferences and sync status, with a separate page for each integration.
 public struct SettingsScreen: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
@@ -59,13 +60,28 @@ public struct SettingsScreen: View {
                 Text("Settings").font(AnchorTypography.pageTitle)
                 #endif
                 syncStatus
-                preferencesGroup
-                connectionsGroup
-                plannerGroup
-                helpRows
+                if workspaceMaxWidth >= 880 && !typeSize.isAccessibilitySize {
+                    HStack(alignment: .top, spacing: Space.lg) {
+                        VStack(spacing: Space.lg) {
+                            preferencesGroup
+                            plannerGroup
+                        }
+                        .frame(maxWidth: .infinity)
+                        VStack(spacing: Space.lg) {
+                            connectionsGroup
+                            helpRows
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    preferencesGroup
+                    connectionsGroup
+                    plannerGroup
+                    helpRows
+                }
             }
             .padding(Space.lg)
-            .frame(maxWidth: min(820, workspaceMaxWidth))
+            .frame(maxWidth: workspaceMaxWidth)
             .frame(maxWidth: .infinity)
         }
         .background(theme.canvas)
@@ -97,6 +113,7 @@ public struct SettingsScreen: View {
                         }.padding(Space.lg).frame(maxWidth: 680)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .background(theme.canvas)
                     .navigationTitle(selected.rawValue)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
@@ -105,7 +122,7 @@ public struct SettingsScreen: View {
                     }
                 }
                 #if os(macOS)
-                .frame(minWidth: 480, idealWidth: 560, minHeight: 400, idealHeight: 530)
+                .frame(minWidth: 480, idealWidth: 560, minHeight: 440, idealHeight: 600)
                 #endif
                 .anchorTheme()
             }

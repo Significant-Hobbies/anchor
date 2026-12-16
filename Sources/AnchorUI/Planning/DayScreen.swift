@@ -4,6 +4,9 @@ import CoreData
 import SaaSMakerUI
 import SwiftData
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct PlanScreen: View {
     @Environment(\.anchorTheme) private var theme
@@ -249,10 +252,12 @@ struct PlanScreen: View {
                     }
                 }
                 HStack(spacing: Space.xxs) {
-                    Label("Scheduled", systemImage: "calendar")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Label("Recorded", systemImage: "clock")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    laneAction("Scheduled", symbol: "calendar", actionLabel: "Add scheduled entry") {
+                        beginDraft(suggestedEntry)
+                    }
+                    laneAction("Recorded", symbol: "clock", actionLabel: "Add recorded entry") {
+                        beginDraft(suggestedActual(data))
+                    }
                 }
                 .font(AnchorTypography.label)
                 .foregroundStyle(theme.textSecondary)
@@ -266,11 +271,25 @@ struct PlanScreen: View {
                 .background(theme.canvas)
                 .overlay(alignment: .bottom) { Rectangle().fill(theme.hairline).frame(height: 0.5) }
         }
-        // A toolbar draft can start offscreen. Its bottom edge is the editor's
-        // bottom edge, including when the software keyboard resizes the timetable.
+        // Keep the entire draft visible after the keyboard has resized the grid.
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+            if let draft = visibleDraft {
+                proxy.scrollTo(DayTimetable.hourAnchor(for: draft.start, on: today), anchor: .top)
+            }
+        }
+        #endif
         .onChange(of: visibleDraft?.id) { _, id in
             if let id, visibleDraft?.revealInGrid == true {
-                DispatchQueue.main.async { proxy.scrollTo(id, anchor: .bottom) }
+                DispatchQueue.main.async {
+                    #if os(iOS)
+                    if let draft = visibleDraft, draft.id == id {
+                        proxy.scrollTo(DayTimetable.hourAnchor(for: draft.start, on: today), anchor: .top)
+                    }
+                    #else
+                    proxy.scrollTo(id, anchor: .bottom)
+                    #endif
+                }
             }
         }
         .task(id: gridHasViewport ? dayInterval.start : nil) {
@@ -567,6 +586,27 @@ struct PlanScreen: View {
             .buttonStyle(.plain)
             .accessibilityHint("Show this event on the timetable")
         }
+    }
+
+    private func laneAction(_ title: String, symbol: String, actionLabel: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Space.xxs) {
+                ViewThatFits(in: .horizontal) {
+                    Label(title, systemImage: symbol).fixedSize()
+                    Text(title)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "plus").font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, Space.xs)
+            .frame(maxWidth: .infinity, minHeight: max(periodHitSize, 32))
+            .background(theme.surfaceRaised, in: .rect(cornerRadius: Radius.sm))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(actionLabel)
+        .help(actionLabel)
     }
 
     private var dateNavigation: some View {

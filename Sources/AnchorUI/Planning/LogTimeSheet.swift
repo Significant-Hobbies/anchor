@@ -60,7 +60,7 @@ struct LogTimeSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
-                    Text("Write down what actually happened. Logged entries count as observed time in the day review — they never pretend to be a timed focus session.")
+                    Text("Logged time appears in Recorded. Focus totals only include timed sessions.")
                         .font(.subheadline)
                         .foregroundStyle(theme.textSecondary)
 
@@ -75,9 +75,9 @@ struct LogTimeSheet: View {
                         VStack(alignment: .leading, spacing: Space.md) {
                             if let block, !block.isUnplannedTimeLog {
                                 Text(block.title).font(.headline)
-                                Text("Edit the account of this slot in Review.").font(.caption).foregroundStyle(theme.textSecondary)
+                                Text("Open Review to edit the details of this entry.").font(.caption).foregroundStyle(theme.textSecondary)
                             } else {
-                                editorLabel("What happened", detail: "The thing you actually did")
+                                editorLabel("What happened", detail: "Describe the activity and add any notes.")
                                 TextField("What did you do?", text: $title, axis: .vertical)
                                     .textFieldStyle(.plain)
                                     .font(.system(.title2, design: .rounded).weight(.semibold))
@@ -118,9 +118,9 @@ struct LogTimeSheet: View {
 
                     Card(padding: Space.lg) {
                         VStack(alignment: .leading, spacing: Space.md) {
-                            editorLabel("When it happened", detail: "The real span, not the planned one")
+                            editorLabel("When it happened", detail: "Use the times you started and finished.")
                             VStack(alignment: .leading, spacing: Space.xxs) {
-                                Text("STARTED").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(theme.textTertiary)
+                                Text("Started").font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
                                 DatePicker("Started", selection: $start)
                                     .labelsHidden()
                                     .accessibilityIdentifier("anchor.log.start")
@@ -137,14 +137,14 @@ struct LogTimeSheet: View {
                                 }
                             if !stillHappening {
                                 VStack(alignment: .leading, spacing: Space.xxs) {
-                                    Text("ENDED").font(.caption2.weight(.semibold)).tracking(1).foregroundStyle(theme.textTertiary)
+                                    Text("Ended").font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
                                     DatePicker("Ended", selection: $end, in: ...Date())
                                         .labelsHidden()
                                         .accessibilityIdentifier("anchor.log.end")
                                 }
                             }
                             if stillHappening {
-                                Text("To finish later, open the entry in Done and turn off Still happening.")
+                                Text("To finish later, open the recorded entry and turn off Still happening.")
                                     .font(.caption)
                                     .foregroundStyle(theme.textTertiary)
                             }
@@ -158,9 +158,9 @@ struct LogTimeSheet: View {
             .background(theme.canvas)
             .navigationTitle(block == nil ? "Log time" : "Log actual time")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("log", action: save)
+                    Button("Log time", action: save)
                         .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("anchor.log.save")
                 }

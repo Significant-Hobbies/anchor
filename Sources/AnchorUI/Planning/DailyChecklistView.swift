@@ -47,6 +47,8 @@ private struct DailyChecklistView: View {
     @State private var checklist: DailyChecklist?
     @State private var yesterday = false
     @State private var isEditing = false
+    @State private var isAdding = false
+    @FocusState private var addingTitle: Bool
     @State private var canRecover = false
     @State private var textStorage: DailyChecklistStore.TextStorageStatus = .available
     @State private var title = ""
@@ -100,7 +102,10 @@ private struct DailyChecklistView: View {
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
         .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reload() }
         .onChange(of: checklist?.items.isEmpty) { _, isEmpty in
-            if isEmpty == true { isEditing = false }
+            if isEmpty == true {
+                isEditing = false
+                isAdding = false
+            }
         }
         .sheet(item: $itemToRename) { item in
             ChecklistRenameSheet(title: item.title) { name in
@@ -173,7 +178,9 @@ private struct DailyChecklistView: View {
                         .font(AnchorTypography.detail.weight(.medium).monospacedDigit())
                         .foregroundStyle(completed == items.count ? theme.positive : theme.textSecondary)
                     Spacer()
-                    Button(isEditing ? "Done" : "Edit") { isEditing.toggle() }
+                    Button(isEditing || isAdding ? "Done" : "Edit") {
+                        if isAdding { isAdding = false } else { isEditing.toggle() }
+                    }
                         .buttonStyle(.plain)
                         .font(AnchorTypography.control)
                         .padding(.leading, Space.sm)
@@ -187,8 +194,20 @@ private struct DailyChecklistView: View {
                 if item.id != items.last?.id { Divider() }
             }
 
-            if items.isEmpty || isEditing {
+            if items.isEmpty {
+                PlannerHint(symbol: "checklist", title: "Start your daily checklist",
+                            detail: "Choose Checkbox for a task or Number for a daily measurement.")
+                    .padding(.bottom, Space.sm)
+            } else if !isEditing && !isAdding {
+                Divider()
+                Button("Add item", systemImage: "plus") { isAdding = true }
+                    .buttonStyle(QuietButtonStyle(expands: false))
+                    .padding(.top, Space.sm)
+            }
+
+            if items.isEmpty || isEditing || isAdding {
                 composer
+                    .onAppear { if isAdding { addingTitle = true } }
                     .padding(.top, items.isEmpty ? 0 : Space.md)
             }
         }
@@ -228,6 +247,7 @@ private struct DailyChecklistView: View {
             TextField("New checklist item", text: $title)
                 .font(.body)
                 .textFieldStyle(.plain)
+                .focused($addingTitle)
                 .onSubmit(add)
         }
     }
@@ -414,7 +434,10 @@ private struct DailyChecklistView: View {
 
     private func add() {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if save({ try store.add(title, kind: kind) }) { title = "" }
+        if save({ try store.add(title, kind: kind) }) {
+            title = ""
+            isAdding = false
+        }
     }
 
     @discardableResult
@@ -658,7 +681,7 @@ private struct ChecklistNumberField: View {
                     }
                 ))
                 .font(.body)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(PlannerFieldStyle(focused: focused))
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .focused($focused)
@@ -735,7 +758,7 @@ private struct ChecklistTextField: View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
             TextField("Optional note", text: Binding(get: { draft ?? value ?? "" }, set: { draft = $0 }), axis: .vertical)
                 .font(.body)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(PlannerFieldStyle(focused: focus.wrappedValue == key))
                 .lineLimit(1...4)
                 .focused(focus, equals: key)
                 .accessibilityLabel("Note for \(title)")
@@ -747,8 +770,7 @@ private struct ChecklistTextField: View {
                     .foregroundStyle(theme.textSecondary)
                     .accessibilityLabel("Discard note draft for \(title)")
                 Button("Save", action: commit)
-                    .buttonStyle(.plain)
-                    .font(AnchorTypography.control)
+                    .buttonStyle(QuietButtonStyle(expands: false))
                     .accessibilityLabel("Save note for \(title)")
             }
         }

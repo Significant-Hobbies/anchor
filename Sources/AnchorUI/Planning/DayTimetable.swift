@@ -488,13 +488,13 @@ struct DayTimetable: View {
                 Circle()
                     .fill(theme.accent)
                     .frame(width: 7, height: 7)
-                    .offset(x: railWidth - 3)
                 Rectangle()
                     .fill(theme.accent.opacity(0.85))
                     .frame(height: 1.5)
             }
+            .padding(.leading, railWidth - 3)
             .frame(width: width, alignment: .topLeading)
-            .offset(y: y)
+            .offset(y: y - 3.5)
             .accessibilityHidden(true)
             .allowsHitTesting(false)
         }
