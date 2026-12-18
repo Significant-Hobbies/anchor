@@ -22,10 +22,13 @@ public struct TodayScreen: View {
     @State private var editor: DayEditor?
 
     private var calendarVisibility = CalendarBlockVisibility()
+    @State private var showAllReminders = false
+    private let reminders: [SyncedReminder]
     private let onOpenSchedule: () -> Void
     private let onOpenChecklist: () -> Void
 
-    public init(onOpenSchedule: @escaping () -> Void, onOpenChecklist: @escaping () -> Void) {
+    public init(reminders: [SyncedReminder] = [], onOpenSchedule: @escaping () -> Void, onOpenChecklist: @escaping () -> Void) {
+        self.reminders = reminders
         self.onOpenSchedule = onOpenSchedule
         self.onOpenChecklist = onOpenChecklist
     }
@@ -46,13 +49,17 @@ public struct TodayScreen: View {
                                     adjacentDays(dates)
                                 }
                                 .frame(maxWidth: .infinity)
-                                checklistCard(dates.todayKey)
-                                    .frame(maxWidth: .infinity)
+                                VStack(spacing: Space.md) {
+                                    checklistCard(dates.todayKey)
+                                    remindersCard
+                                }
+                                .frame(maxWidth: .infinity)
                             }
                         } else {
                             threeThings(dates.todayKey)
                             checklistCard(dates.todayKey)
                             adjacentDays(dates)
+                            remindersCard
                         }
                     }
                     .padding(.horizontal, wide ? Space.lg : Space.md)
@@ -293,6 +300,39 @@ public struct TodayScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private var remindersCard: some View {
+        if !reminders.isEmpty {
+            Card {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    sectionTitle("Apple Reminders", progress: "Read only")
+                    ForEach(reminders.prefix(showAllReminders ? reminders.count : 3)) { item in
+                        if item.id != reminders.first?.id { Divider() }
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            Text(item.title.isEmpty ? "Untitled reminder" : item.title)
+                                .font(AnchorTypography.detail)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let due = item.dueDate {
+                                Text(due.formatted(date: .abbreviated, time: item.hasTime ? .shortened : .omitted))
+                                    .font(.caption)
+                                    .foregroundStyle(theme.textSecondary)
+                            }
+                        }
+                        .padding(.vertical, Space.xxs)
+                        .accessibilityElement(children: .combine)
+                    }
+                    if reminders.count > 3 {
+                        Button(showAllReminders ? "Show less" : "Show all \(reminders.count)") {
+                            showAllReminders.toggle()
+                        }
+                        .buttonStyle(BriefAction(symbol: showAllReminders ? "chevron.up" : "chevron.down"))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 
     private func checklistCard(_ key: String) -> some View {
