@@ -438,7 +438,6 @@ public struct RootView: View {
     @Query(sort: \PlanBlock.plannedStart) private var planBlocks: [PlanBlock]
     @AppStorage(RemindersSyncCoordinator.enabledKey) private var remindersEnabled = false
     @AppStorage(RemindersSyncCoordinator.listIDKey) private var remindersList = ""
-    @AppStorage(RemindersSyncCoordinator.exportDetailsKey) private var includeReminderDetails = false
     @StateObject private var remindersCoordinator = RemindersSyncCoordinator()
     @StateObject private var calendarCoordinator = CalendarSyncCoordinator()
     // The product tour changed materially with the schedule/habit overhaul.
@@ -503,15 +502,15 @@ public struct RootView: View {
         .onChange(of: activeSessionSignature, initial: true) {
             controller.synchronizeActiveSessionFromStore()
         }
-        .onChange(of: remindersEnabled) { if remindersEnabled { syncReminders() } }
+        .onChange(of: remindersEnabled) { syncReminders() }
         .onChange(of: remindersList) { syncReminders() }
-        .onChange(of: includeReminderDetails) { syncReminders() }
         .onChange(of: planSignature) {
-            syncExternal()
+            syncCalendar()
         }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)
             .debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
             guard scenePhase == .active else { return }
+            syncReminders()
             Task {
                 await calendarCoordinator.syncApple(context: context)
                 if navigation.selectedTab == .schedule, !Calendar.current.isDateInToday(plannerDay),
@@ -522,6 +521,7 @@ public struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             updateCalendarDay()
+            syncReminders()
             Task { await calendarCoordinator.syncApple(context: context) }
         }
         .onChange(of: scenePhase, initial: true) {
@@ -529,7 +529,8 @@ public struct RootView: View {
             updateCalendarDay()
             if controller.isCapturing { navigation.select(.focus) }
             controller.synchronizeActiveSessionFromStore()
-            syncExternal()
+            syncReminders()
+            syncCalendar()
         }
     }
 
@@ -553,13 +554,12 @@ public struct RootView: View {
     }
 
     private func syncReminders() {
-        Task { await remindersCoordinator.sync(context: context, blocks: calendarVisibility.filter(planBlocks)) }
+        Task { await remindersCoordinator.sync(context: context) }
     }
 
-    private func syncExternal() {
+    private func syncCalendar() {
         let blocks = calendarVisibility.filter(planBlocks)
         Task {
-            await remindersCoordinator.sync(context: context, blocks: blocks)
             await calendarCoordinator.sync(context: context, blocks: blocks)
         }
     }
@@ -678,7 +678,7 @@ public struct RootView: View {
             switch tab {
             case .focus: FocusScreen(controller: controller)
             case .today:
-                TodayScreen {
+                TodayScreen(reminders: remindersCoordinator.openItems) {
                     plannerDay = Date()
                     navigation.select(.schedule)
                 } onOpenChecklist: {
