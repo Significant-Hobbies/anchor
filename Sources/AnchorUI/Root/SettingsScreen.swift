@@ -13,6 +13,7 @@ public struct SettingsScreen: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
+    @Environment(AnchorDeviceCommands.self) private var deviceCommands: AnchorDeviceCommands?
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse)
     private var preferences: [AnchorPreferences]
     @State private var detail: Detail?
@@ -182,7 +183,44 @@ public struct SettingsScreen: View {
             ) {
                 detail = .reminders
             }
+            if let deviceCommands {
+                PreferenceDivider()
+                remoteCommandsSettings(deviceCommands)
+            }
         }
+    }
+
+    private func remoteCommandsSettings(_ commands: AnchorDeviceCommands) -> some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            PreferenceInfoRow(systemImage: "arrow.left.arrow.right", title: "Remote commands",
+                              detail: commands.status)
+            Text("Allow connected Anchor assistants to change your planner and focus timer on this device while Anchor is running.")
+                .font(AnchorTypography.detail)
+                .foregroundStyle(theme.textTertiary)
+            if commands.isEnabled {
+                Text("Device: " + String(commands.deviceID.uuidString.prefix(8)))
+                    .font(AnchorTypography.detail)
+                    .foregroundStyle(theme.textTertiary)
+                if let lastSyncedAt = commands.lastSyncedAt {
+                    Text("Last connected " + lastSyncedAt.formatted(date: .omitted, time: .shortened))
+                        .font(AnchorTypography.detail)
+                        .foregroundStyle(theme.textTertiary)
+                }
+                HStack {
+                    Button("Sync now") { Task { await commands.syncNow() } }
+                        .disabled(commands.isSyncing)
+                        .accessibilityIdentifier("anchor.settings.remote-commands.sync")
+                    Button("Turn off", role: .destructive) { Task { await commands.disable() } }
+                        .accessibilityIdentifier("anchor.settings.remote-commands.disable")
+                }
+            } else {
+                Button("Enable remote commands") { Task { await commands.enable() } }
+                    .disabled(!commands.canEnable)
+                    .accessibilityIdentifier("anchor.settings.remote-commands.enable")
+            }
+        }
+        .padding(Space.md)
+        .accessibilityIdentifier("anchor.settings.remote-commands")
     }
 
     private var plannerGroup: some View {

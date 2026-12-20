@@ -25,10 +25,12 @@ public final class AnchorAppWorld {
     public let controller: FocusController
     public let storeKind: AnchorStore.StoreKind
     fileprivate let iCloudStatus: AnchorICloudSyncStatus?
+    public let deviceCommands: AnchorDeviceCommands?
     public let navigation: AnchorNavigationModel
 
     #if os(macOS)
     private let machineActivityMonitor: MachineActivityMonitor
+    @ObservationIgnored private var deviceCommandPollTask: Task<Void, Never>?
     #endif
 
     public init(persistenceMode: PersistenceMode = .automatic) {
@@ -73,12 +75,23 @@ public final class AnchorAppWorld {
         )
         #endif
         controller = focusController
+        deviceCommands = result.kind == .persistent && !CloudKitSchemaSeed.isRequested && !DemoData.isRequested
+            ? AnchorDeviceCommands(context: result.container.mainContext, controller: focusController) : nil
 
         #if os(macOS)
         machineActivityMonitor = MachineActivityMonitor(
             context: result.container.mainContext,
             controller: focusController
         )
+        if deviceCommands != nil {
+            deviceCommandPollTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    guard let commands = self?.deviceCommands else { return }
+                    await commands.syncNow()
+                    try? await Task.sleep(for: .seconds(20))
+                }
+            }
+        }
         if storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
            PlannerStartReminder.allowsSystemScheduling() {
             Task { [weak self] in
@@ -89,6 +102,17 @@ public final class AnchorAppWorld {
                 }
             }
         }
+        #endif
+    }
+
+    #if os(macOS)
+    deinit { deviceCommandPollTask?.cancel() }
+    #endif
+
+    public func suspendRemoteCommands() {
+        deviceCommands?.suspend()
+        #if os(macOS)
+        deviceCommandPollTask?.cancel()
         #endif
     }
 
@@ -149,12 +173,22 @@ public struct AnchorProductRoot: View {
         )
             .anchorAppearance()
             .environment(world.iCloudStatus)
+            .environment(world.deviceCommands)
             .task {
                 world.importPlannerData()
             }
             .task(id: scenePhase) {
                 if scenePhase == .active { await world.iCloudStatus?.refreshAccount() }
             }
+            #if os(iOS)
+            .task(id: scenePhase) {
+                guard scenePhase == .active, let commands = world.deviceCommands else { return }
+                while !Task.isCancelled {
+                    await commands.syncNow()
+                    try? await Task.sleep(for: .seconds(20))
+                }
+            }
+            #endif
 
     }
 }

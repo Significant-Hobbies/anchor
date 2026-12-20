@@ -18,6 +18,7 @@ public struct CaptureSheet: View {
     private let controller: FocusController
 
     @State private var note: String = ""
+    @State private var draftID = UUID()
     @State private var chosenKind: DistractionKind?
     @State private var selectedTagIDs: [String] = []
     @State private var parked: Parked?
@@ -57,6 +58,11 @@ public struct CaptureSheet: View {
         }
         .animation(Motion.snappy, value: parked)
         .frame(minWidth: 380, minHeight: 420)
+        .onAppear { updateDraftPresence() }
+    }
+
+    private func updateDraftPresence() {
+        controller.reportCaptureDraft(draftID, hasContent: !note.isEmpty || chosenKind != nil || !selectedTagIDs.isEmpty)
     }
 
     // MARK: Composer
@@ -99,7 +105,10 @@ public struct CaptureSheet: View {
                 VStack(alignment: .trailing, spacing: Space.xs) {
                     TextField(
                         isReturningFromPause ? "What interrupted your focus?" : "What interrupted you?",
-                        text: $note,
+                        text: Binding(get: { note }, set: { value in
+                            note = value
+                            controller.reportCaptureDraft(draftID, hasContent: !value.isEmpty || chosenKind != nil || !selectedTagIDs.isEmpty)
+                        }),
                         axis: .vertical
                     )
                         .textFieldStyle(.plain)
@@ -127,6 +136,7 @@ public struct CaptureSheet: View {
                         Button {
                             withAnimation(Motion.snappy) {
                                 chosenKind = chosenKind == kind ? nil : kind
+                                updateDraftPresence()
                             }
                         } label: {
                             Chip(
@@ -141,7 +151,10 @@ public struct CaptureSheet: View {
                 }
             }
 
-            SavedTagPicker(selectedIDs: $selectedTagIDs)
+            SavedTagPicker(selectedIDs: Binding(get: { selectedTagIDs }, set: { value in
+                selectedTagIDs = value
+                controller.reportCaptureDraft(draftID, hasContent: !note.isEmpty || chosenKind != nil || !value.isEmpty)
+            }))
 
             Spacer(minLength: 0)
 

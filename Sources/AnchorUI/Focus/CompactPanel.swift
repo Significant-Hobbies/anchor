@@ -393,6 +393,7 @@ struct CompactCapture: View {
     let controller: FocusController
 
     @State private var note = ""
+    @State private var draftID = UUID()
     @FocusState private var focused: Bool
 
     private var isReturningFromPause: Bool {
@@ -422,7 +423,10 @@ struct CompactCapture: View {
                     .foregroundStyle(theme.textSecondary)
             }
 
-            TextField("Name it in a few words", text: $note)
+            TextField("Name it in a few words", text: Binding(get: { note }, set: { value in
+                note = value
+                controller.reportCaptureDraft(draftID, hasContent: !value.isEmpty)
+            }))
                 .textFieldStyle(.plain)
                 .font(.body)
                 .foregroundStyle(theme.textPrimary)
@@ -455,7 +459,10 @@ struct CompactCapture: View {
             .buttonStyle(QuietButtonStyle(expands: false))
             .keyboardShortcut(.cancelAction)
         }
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            controller.reportCaptureDraft(draftID, hasContent: !note.isEmpty)
+        }
     }
 
     private func save() {
