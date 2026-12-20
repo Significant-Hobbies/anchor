@@ -18,6 +18,14 @@ public final class AnchorDeviceCommands {
     private static let receiptType = "AnchorAgentReceipt"
     private static let consentKey = "anchor.agent.device-consent"
 
+    private struct Heartbeat: Equatable {
+        let generation: UUID
+        let enabled: Bool
+        let sessionID: UUID?
+        let sessionState: String
+        let capturePresented: Bool
+    }
+
     private struct Input {
         let command: AnchorDeviceCommand
         let argumentsValid: Bool
@@ -40,6 +48,9 @@ public final class AnchorDeviceCommands {
     private var zoneReady = false
     private var isRevoking = false
     private var isSuspended = false
+    private var lastHeartbeat: Heartbeat?
+    private var lastHeartbeatAt: Date?
+    private var retryNotBefore: Date?
 
     public var canEnable: Bool { identityAvailable && !isEnabled && !isSyncing && !isRevoking && !isSuspended }
 
@@ -123,6 +134,7 @@ public final class AnchorDeviceCommands {
     /// that iOS background execution is available.
     public func syncNow() async {
         guard let current = consent, isEnabled, !isSyncing, !isRevoking, !isSuspended else { return }
+        if let retryNotBefore, retryNotBefore > .now { return }
         isSyncing = true
         defer { isSyncing = false }
         do {
@@ -133,28 +145,62 @@ public final class AnchorDeviceCommands {
             guard hasAuthority(current) else { return }
             try await prepareZone()
             let spool = try AnchorDeviceReceiptSpool(owner: current.owner, deviceID: deviceID)
-            try await deliverPending(spool, consent: current)
+            var receiptIssue = try await deliverPending(spool, consent: current)
             guard hasAuthority(current) else { return }
             var page = try await database.records(matching: commandQuery(), inZoneWith: zoneID, resultsLimit: 50)
             guard hasAuthority(current) else { return }
             for _ in 0..<5 {
                 for (_, result) in page.matchResults {
                     guard hasAuthority(current), !Task.isCancelled else { return }
-                    guard case let .success(record) = result else { continue }
-                    try await process(record, consent: current, spool: spool)
+                    guard case let .success(record) = result else {
+                        receiptIssue = true
+                        continue
+                    }
+                    do {
+                        let confirmed = try await process(record, consent: current, spool: spool)
+                        if !confirmed { receiptIssue = true }
+                    } catch {
+                        if let delay = retryDelay(error) {
+                            retryNotBefore = Date().addingTimeInterval(delay)
+                            throw error
+                        }
+                        receiptIssue = true
+                    }
                 }
                 guard let cursor = page.queryCursor else { break }
                 page = try await database.records(continuingMatchFrom: cursor, resultsLimit: 50)
             }
             guard hasAuthority(current) else { return }
-            try await publishDevice(generation: current.generation, enabled: true, owner: current.owner)
+            let heartbeat = currentHeartbeat(generation: current.generation, enabled: true)
+            if lastHeartbeat != heartbeat || (lastHeartbeatAt.map { Date().timeIntervalSince($0) >= 40 } ?? true) {
+                try await publishDevice(generation: current.generation, enabled: true, owner: current.owner)
+            }
             lastSyncedAt = .now
-            status = "Ready for remote commands"
+            status = receiptIssue || spool.hasQuarantinedReceipts
+                ? "Connected. Some command receipts could not be confirmed."
+                : "Ready for remote commands"
         } catch {
             guard hasAuthority(current) else { return }
             zoneReady = false
-            status = "Remote command sync is unavailable. Trying again."
+            if let delay = retryDelay(error) {
+                retryNotBefore = Date().addingTimeInterval(delay)
+                status = "iCloud is busy. Remote commands will retry."
+            } else {
+                status = "Remote command sync is unavailable. Trying again."
+            }
         }
+    }
+
+    private func retryDelay(_ error: Error) -> TimeInterval? {
+        guard let delay = (error as? CKError)?.retryAfterSeconds, delay.isFinite, delay > 0 else { return nil }
+        return max(20, delay)
+    }
+
+    private func currentHeartbeat(generation: UUID, enabled: Bool) -> Heartbeat {
+        Heartbeat(generation: generation, enabled: enabled,
+                  sessionID: enabled ? controller.session?.id : nil,
+                  sessionState: enabled ? controller.session?.state.rawValue ?? "idle" : "idle",
+                  capturePresented: enabled && controller.isCapturing)
     }
 
     private func commandQuery() -> CKQuery {
@@ -174,6 +220,9 @@ public final class AnchorDeviceCommands {
         isEnabled = false
         zoneReady = false
         lastSyncedAt = nil
+        lastHeartbeat = nil
+        lastHeartbeatAt = nil
+        retryNotBefore = nil
         self.status = status
     }
 
@@ -185,6 +234,7 @@ public final class AnchorDeviceCommands {
             do {
                 _ = try await database.save(CKRecordZone(zoneID: zoneID))
             } catch {
+                if retryDelay(error) != nil { throw error }
                 // Two explicitly enabled devices can create the shared zone
                 // concurrently. Verify that it exists before propagating.
                 _ = try await database.recordZone(for: zoneID)
@@ -229,15 +279,19 @@ public final class AnchorDeviceCommands {
         #else
         record["platform"] = "iOS"
         #endif
+        let heartbeat = currentHeartbeat(generation: generation, enabled: enabled)
+        let observedAt = Date()
         record["consentGeneration"] = generation.uuidString
-        record["observedAt"] = Date()
+        record["observedAt"] = observedAt
         record["enabled"] = Int64(enabled ? 1 : 0)
-        record["activeSessionID"] = enabled ? controller.session?.id.uuidString : nil
-        record["sessionState"] = enabled ? controller.session?.state.rawValue ?? "idle" : "idle"
-        record["capturePresented"] = Int64(enabled && controller.isCapturing ? 1 : 0)
+        record["activeSessionID"] = heartbeat.sessionID?.uuidString
+        record["sessionState"] = heartbeat.sessionState
+        record["capturePresented"] = Int64(heartbeat.capturePresented ? 1 : 0)
         let capabilities = enabled ? AnchorDeviceCommand.Action.allCases.map(\.rawValue) : []
         record["capabilitiesJSON"] = String(decoding: try JSONEncoder().encode(capabilities), as: UTF8.self)
         try await saveVersioned(record)
+        lastHeartbeat = heartbeat
+        lastHeartbeatAt = observedAt
     }
 
     private func input(_ record: CKRecord, owner: String) -> Input? {
@@ -260,28 +314,33 @@ public final class AnchorDeviceCommands {
                      argumentsValid: arguments != nil && (record["expectedSessionID"] == nil || expected != nil))
     }
 
-    private func process(_ record: CKRecord, consent current: AnchorDeviceConsent, spool: AnchorDeviceReceiptSpool) async throws {
-        guard hasAuthority(current), let input = input(record, owner: current.owner) else { return }
+    private func process(_ record: CKRecord, consent current: AnchorDeviceConsent, spool: AnchorDeviceReceiptSpool) async throws -> Bool {
+        guard hasAuthority(current), let input = input(record, owner: current.owner) else { return true }
         let command = input.command
         guard command.targetDeviceID == deviceID, command.consentGeneration == current.generation,
-              command.expiresAt > .now else { return }
-        // CKRecord's change tag makes this a single successful claim. No
-        // expired lease is reissued because an interrupted side effect could
-        // already have occurred.
-        record["status"] = "claimed"
-        record["claimedAt"] = Date()
-        do {
-            try await saveVersioned(record)
-        } catch let error as CKError where error.code == .serverRecordChanged {
-            return
-        }
-        guard hasAuthority(current), !Task.isCancelled,
-              try await currentOwner() == current.owner, hasAuthority(current), !Task.isCancelled else { return }
-        let result = try spool.withExclusiveAccess {
+              command.expiresAt > .now else { return true }
+        let result = try await spool.withExclusiveAccessAsync {
             var receipt = AnchorDeviceReceipt(command: command, controller: controller)
-            // Never perform the product action unless an unconfirmed result has
-            // been durably recorded first. Repeated delivery only uploads it.
+            // Reserve the durable unconfirmed result before claiming CloudKit.
+            // Hold the local lease across the asynchronous CAS and execution:
+            // another local process must not publish this pending marker while
+            // the claimant is still running. After an interruption it may
+            // deliver the marker, but never execute again.
             guard try spool.claim(receipt) else { return nil as AnchorDeviceReceipt? }
+            guard hasAuthority(current), !Task.isCancelled,
+                  try await currentOwner() == current.owner, hasAuthority(current), !Task.isCancelled else { return receipt }
+            record["status"] = "claimed"
+            record["claimedAt"] = Date()
+            do {
+                try await saveVersioned(record)
+            } catch {
+                // The server may have accepted the claim even if its response
+                // was lost. Do not execute or attempt to claim it again.
+                if retryDelay(error) != nil { throw error }
+                return receipt
+            }
+            guard hasAuthority(current), !Task.isCancelled,
+                  try await currentOwner() == current.owner, hasAuthority(current), !Task.isCancelled else { return receipt }
             if input.argumentsValid {
                 receipt = AnchorDeviceCommandExecutor(controller: controller, context: context)
                     .execute(command, deviceID: deviceID, generation: current.generation)
@@ -292,13 +351,35 @@ public final class AnchorDeviceCommands {
             try spool.complete(receipt)
             return receipt
         }
-        if let result { try await deliver(result, spool: spool, consent: current) }
+        guard let result else { return true }
+        return try await deliverSafely(result, spool: spool, consent: current)
     }
 
-    private func deliverPending(_ spool: AnchorDeviceReceiptSpool, consent current: AnchorDeviceConsent) async throws {
-        for receipt in try spool.pending() {
-            guard hasAuthority(current), !Task.isCancelled else { return }
+    private func deliverPending(_ spool: AnchorDeviceReceiptSpool, consent current: AnchorDeviceConsent) async throws -> Bool {
+        let batch = try spool.pending()
+        var issue = batch.hadIssue
+        for receipt in batch.receipts {
+            guard hasAuthority(current), !Task.isCancelled else { return issue }
+            let confirmed = try await deliverSafely(receipt, spool: spool, consent: current)
+            if !confirmed { issue = true }
+        }
+        return issue
+    }
+
+    private func deliverSafely(_ receipt: AnchorDeviceReceipt, spool: AnchorDeviceReceiptSpool, consent current: AnchorDeviceConsent) async throws -> Bool {
+        do {
             try await deliver(receipt, spool: spool, consent: current)
+            return true
+        } catch AnchorCommandError.stale {
+            // Retain conflicting local evidence and its replay guard. A
+            // permanently different server receipt must never be overwritten.
+            try? spool.quarantine(receipt)
+            return false
+        } catch {
+            if retryDelay(error) != nil { throw error }
+            // Transient delivery failures leave the durable marker pending and
+            // may be retried next poll without blocking unrelated commands.
+            return false
         }
     }
 
@@ -338,6 +419,7 @@ public final class AnchorDeviceCommands {
             do {
                 try await saveVersioned(record)
             } catch {
+                if retryDelay(error) != nil { throw error }
                 try verify(try await database.record(for: id))
             }
         }
@@ -401,7 +483,13 @@ private enum AnchorCommandDeviceIdentity {
 struct AnchorDeviceReceiptSpool {
     let pendingDirectory: URL
     let deliveredDirectory: URL
+    let quarantineDirectory: URL
     private let deviceID: UUID
+
+    struct PendingBatch {
+        var receipts: [AnchorDeviceReceipt] = []
+        var hadIssue = false
+    }
 
     init(owner: String, deviceID: UUID, base: URL? = nil) throws {
         self.deviceID = deviceID
@@ -411,7 +499,8 @@ struct AnchorDeviceReceiptSpool {
         let directory = root.appending(path: "AnchorDeviceReceipts").appending(path: digest).appending(path: deviceID.uuidString)
         pendingDirectory = directory.appending(path: "Pending")
         deliveredDirectory = directory.appending(path: "Delivered")
-        for path in [pendingDirectory, deliveredDirectory] {
+        quarantineDirectory = directory.appending(path: "Quarantined")
+        for path in [pendingDirectory, deliveredDirectory, quarantineDirectory] {
             try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
         }
@@ -424,13 +513,19 @@ struct AnchorDeviceReceiptSpool {
     func claim(_ receipt: AnchorDeviceReceipt) throws -> Bool {
         guard receipt.targetDeviceID == deviceID, receipt.status == .unconfirmed else { throw AnchorCommandError.stale }
         let pending = path(receipt, in: pendingDirectory)
-        guard !FileManager.default.fileExists(atPath: path(receipt, in: deliveredDirectory).path) else { return false }
-        do {
-            try JSONEncoder.sorted.encode(receipt).write(to: pending, options: .withoutOverwriting)
-        } catch let error as CocoaError where error.code == .fileWriteFileExists {
-            return false
+        guard !FileManager.default.fileExists(atPath: path(receipt, in: deliveredDirectory).path),
+              !FileManager.default.fileExists(atPath: path(receipt, in: quarantineDirectory).path) else { return false }
+        // Publish only a fully written and synchronized file. link is exclusive
+        // and cannot replace an existing marker for the same command ID.
+        let temporary = pendingDirectory.appending(path: ".claim-" + UUID().uuidString + ".tmp")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try JSONEncoder.sorted.encode(receipt).write(to: temporary, options: .withoutOverwriting)
+        try synchronize(temporary)
+        if link(temporary.path, pending.path) != 0 {
+            if errno == EEXIST { return false }
+            throw AnchorCommandError.save
         }
-        try synchronize(pending)
+        try synchronizeDirectory(pendingDirectory)
         return true
     }
 
@@ -444,28 +539,70 @@ struct AnchorDeviceReceiptSpool {
         try synchronize(pending)
     }
 
-    func withExclusiveAccess<T>(_ body: () throws -> T) throws -> T {
+    private func acquireLock() throws -> Int32 {
         let lock = pendingDirectory.appending(path: ".lock")
         let descriptor = open(lock.path, O_CREAT | O_RDWR, 0o600)
         guard descriptor >= 0 else { throw AnchorCommandError.save }
-        defer { close(descriptor) }
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { throw AnchorCommandError.save }
-        defer { flock(descriptor, LOCK_UN) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            throw AnchorCommandError.save
+        }
+        return descriptor
+    }
+
+    private func releaseLock(_ descriptor: Int32) {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
+
+    func withExclusiveAccess<T>(_ body: () throws -> T) throws -> T {
+        let descriptor = try acquireLock()
+        defer { releaseLock(descriptor) }
         return try body()
     }
 
-    func pending() throws -> [AnchorDeviceReceipt] {
+    @MainActor func withExclusiveAccessAsync<T>(_ body: @MainActor () async throws -> T) async throws -> T {
+        let descriptor = try acquireLock()
+        defer { releaseLock(descriptor) }
+        return try await body()
+    }
+
+    var hasQuarantinedReceipts: Bool {
+        (try? FileManager.default.contentsOfDirectory(at: quarantineDirectory, includingPropertiesForKeys: nil)
+            .contains { $0.pathExtension == "json" }) ?? false
+    }
+
+    func pending() throws -> PendingBatch {
         try withExclusiveAccess {
-            try FileManager.default.contentsOfDirectory(at: pendingDirectory, includingPropertiesForKeys: nil)
+            var batch = PendingBatch()
+            let files = try FileManager.default.contentsOfDirectory(at: pendingDirectory, includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-                .prefix(50).map { file in
+            for file in files.prefix(50) {
+                do {
                     let receipt = try JSONDecoder().decode(AnchorDeviceReceipt.self, from: Data(contentsOf: file))
                     guard receipt.targetDeviceID == deviceID, file.lastPathComponent == receipt.commandID.uuidString + ".json" else {
                         throw AnchorCommandError.stale
                     }
-                    return receipt
+                    batch.receipts.append(receipt)
+                } catch {
+                    batch.hadIssue = true
+                    try? quarantineFile(file)
                 }
+            }
+            return batch
         }
+    }
+
+    private func quarantineFile(_ file: URL) throws {
+        let destination = quarantineDirectory.appending(path: file.lastPathComponent)
+        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
+        try FileManager.default.moveItem(at: file, to: destination)
+        try synchronizeDirectory(quarantineDirectory)
+        try synchronizeDirectory(pendingDirectory)
+    }
+
+    func quarantine(_ receipt: AnchorDeviceReceipt) throws {
+        try withExclusiveAccess { try quarantineFile(path(receipt, in: pendingDirectory)) }
     }
 
     func delivered(_ receipt: AnchorDeviceReceipt) throws {
@@ -481,7 +618,11 @@ struct AnchorDeviceReceiptSpool {
         defer { try? file.close() }
         try file.synchronize()
         // Durably commit creation/replacement of the directory entry as well.
-        let directory = open(url.deletingLastPathComponent().path, O_RDONLY)
+        try synchronizeDirectory(url.deletingLastPathComponent())
+    }
+
+    private func synchronizeDirectory(_ url: URL) throws {
+        let directory = open(url.path, O_RDONLY)
         guard directory >= 0 else { throw AnchorCommandError.save }
         defer { close(directory) }
         guard fsync(directory) == 0 else { throw AnchorCommandError.save }

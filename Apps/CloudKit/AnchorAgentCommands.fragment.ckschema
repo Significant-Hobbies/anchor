@@ -28,7 +28,7 @@
         argsJSON                 STRING,
         status                   STRING,
         issuedAt                 TIMESTAMP,
-        expiresAt                TIMESTAMP QUERYABLE,
+        expiresAt                TIMESTAMP QUERYABLE SORTABLE,
         claimedAt                TIMESTAMP,
         "___createTime"          TIMESTAMP,
         "___createdBy"           REFERENCE,

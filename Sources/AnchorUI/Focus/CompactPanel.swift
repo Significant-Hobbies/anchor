@@ -393,8 +393,13 @@ struct CompactCapture: View {
     let controller: FocusController
 
     @State private var note = ""
-    @State private var draftID = UUID()
+    @State private var draftPresence: CaptureDraftPresence
     @FocusState private var focused: Bool
+
+    init(controller: FocusController) {
+        self.controller = controller
+        _draftPresence = State(initialValue: CaptureDraftPresence(controller: controller))
+    }
 
     private var isReturningFromPause: Bool {
         if case .returnedFromPause = controller.captureReason { return true }
@@ -425,7 +430,7 @@ struct CompactCapture: View {
 
             TextField("Name it in a few words", text: Binding(get: { note }, set: { value in
                 note = value
-                controller.reportCaptureDraft(draftID, hasContent: !value.isEmpty)
+                draftPresence.update(hasContent: !value.isEmpty)
             }))
                 .textFieldStyle(.plain)
                 .font(.body)
@@ -461,7 +466,7 @@ struct CompactCapture: View {
         }
         .onAppear {
             focused = true
-            controller.reportCaptureDraft(draftID, hasContent: !note.isEmpty)
+            draftPresence.update(hasContent: !note.isEmpty)
         }
     }
 

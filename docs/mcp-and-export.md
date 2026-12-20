@@ -74,8 +74,8 @@ revocation to iCloud.
 The gateway discovers a recently connected device and submits a command to its
 private iCloud zone. Commands target the device's UUID and current consent
 generation and expire within five minutes. The native app claims each command
-using the CloudKit change tag, writes a durable local unconfirmed receipt, and
-then invokes its existing timer or planner logic. A terminal receipt can be
+by first writing a durable local unconfirmed receipt, then using the CloudKit
+change tag, and only then invokes its existing timer or planner logic. A terminal receipt can be
 retried after a failed upload without running the command a second time. An
 interruption before durable completion leaves an unconfirmed result. Queued
 commands cannot be treated as applied until the device acknowledges them.
@@ -92,7 +92,8 @@ use CloudKit Timestamp fields, and boolean flags use Int64 values 0 or 1.
 | AnchorAgentCommand | command-UUID | String: commandID, targetDeviceID, consentGeneration, action, expectedSessionID (optional), argsJSON, status. Timestamp: issuedAt, expiresAt, claimedAt (optional). |
 | AnchorAgentReceipt | receipt-UUID | String: commandID, targetDeviceID, consentGeneration, action, status, sessionID (optional), sessionState, resultJSON (optional), errorCode (optional). Timestamp: completedAt. Int64: capturePresented. |
 
-The command index must make targetDeviceID and expiresAt queryable. Promote the
+The command indexes must make targetDeviceID queryable and expiresAt both
+queryable and sortable. Promote the
 additive record definitions to the production CloudKit schema before releasing
 the app. Export the existing development schema and merge the
 [three-type fragment](../Apps/CloudKit/AnchorAgentCommands.fragment.ckschema)
@@ -123,7 +124,7 @@ the device refuses remote dismissal while any such draft exists.
 | start_focus | intent, minutes | goalID, projectID, planBlockID, tagIDStrings |
 | pause_focus, resume_focus, capture_distraction, dismiss_capture | None | None |
 | extend_focus | minutes | None |
-| end_focus | None | reason |
+| end_focus | None | reason (endedEarly only) |
 | copy_day | sourceDay, targetDay, timeZone | entryIDs |
 | materialize_day | day, timeZone | None |
 | reconcile_template | templateID, expectedUpdatedAt, from, timeZone | None |

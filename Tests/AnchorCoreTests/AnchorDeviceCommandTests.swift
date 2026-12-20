@@ -33,6 +33,12 @@ struct AnchorDeviceCommandTests {
             try command(.start, ["intent": "Test", "minutes": 25, "notes": "Private"])
         }
         #expect(throws: (any Error).self) {
+            try command(.end, ["reason": "completed"], expectedSessionID: UUID())
+        }
+        #expect(throws: (any Error).self) {
+            try command(.end, ["reason": "abandoned"], expectedSessionID: UUID())
+        }
+        #expect(throws: (any Error).self) {
             try command(.extend, ["minutes": 0], expectedSessionID: UUID())
         }
         #expect(throws: (any Error).self) {
@@ -178,7 +184,7 @@ struct AnchorDeviceCommandTests {
         let unconfirmed = AnchorDeviceReceipt(command: command, controller: controller)
         #expect(try spool.withExclusiveAccess { try spool.claim(unconfirmed) })
         let reopened = try AnchorDeviceReceiptSpool(owner: "test-owner", deviceID: device, base: base)
-        #expect(try reopened.pending() == [unconfirmed])
+        #expect(try reopened.pending().receipts == [unconfirmed])
         #expect(try !reopened.withExclusiveAccess { try reopened.claim(unconfirmed) })
         let pendingFile = try #require(FileManager.default.contentsOfDirectory(at: reopened.pendingDirectory,
                                                                                  includingPropertiesForKeys: nil)
@@ -188,10 +194,60 @@ struct AnchorDeviceCommandTests {
         applied.status = .applied
         applied.errorCode = nil
         try reopened.withExclusiveAccess { try reopened.complete(applied) }
-        #expect(try reopened.pending() == [applied])
+        #expect(try reopened.pending().receipts == [applied])
         try reopened.delivered(applied)
-        #expect(try reopened.pending().isEmpty)
+        #expect(try reopened.pending().receipts.isEmpty)
         #expect(try !reopened.withExclusiveAccess { try reopened.claim(unconfirmed) })
+    }
+
+    @Test("A cancelled local reservation is terminal and a corrupt receipt cannot block another")
+    func cancelledReservationAndPoisonReceipt() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let controller = FocusController(context: container.mainContext)
+        let first = try command(.start, ["intent": "Cancelled", "minutes": 25])
+        let second = try command(.start, ["intent": "Other command", "minutes": 25])
+        let third = try command(.start, ["intent": "Corrupt receipt", "minutes": 25])
+        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let spool = try AnchorDeviceReceiptSpool(owner: "test-owner", deviceID: device, base: base)
+        let firstReceipt = AnchorDeviceReceipt(command: first, controller: controller)
+        let secondReceipt = AnchorDeviceReceipt(command: second, controller: controller)
+        let thirdReceipt = AnchorDeviceReceipt(command: third, controller: controller)
+        let task = Task { @MainActor in
+            try await spool.withExclusiveAccessAsync {
+                #expect(try spool.claim(firstReceipt))
+                let reopened = try AnchorDeviceReceiptSpool(owner: "test-owner", deviceID: device, base: base)
+                #expect(throws: (any Error).self) { try reopened.pending() }
+                try Task.checkCancellation()
+            }
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let corrupt = spool.pendingDirectory.appending(path: third.id.uuidString + ".json")
+        try Data("{".utf8).write(to: corrupt)
+        #expect(try spool.withExclusiveAccess { try spool.claim(secondReceipt) })
+        let batch = try spool.pending()
+        #expect(batch.hadIssue)
+        #expect(Set(batch.receipts.map(\.commandID)) == [first.id, second.id])
+        #expect(spool.hasQuarantinedReceipts)
+        #expect(try !spool.withExclusiveAccess { try spool.claim(firstReceipt) })
+        #expect(try !spool.withExclusiveAccess { try spool.claim(thirdReceipt) })
+        #expect(controller.session == nil)
+    }
+
+    @Test("Past-day materialization cannot insert historical planned blocks")
+    func refusesPastMaterialization() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let controller = FocusController(context: context)
+        context.insert(ScheduleTemplate(title: "Recurring", startMinutesFromMidnight: 540, plannedSeconds: 600))
+        try context.save()
+        let oldDay = Date().addingTimeInterval(-86_400 * 3)
+        let result = AnchorDeviceCommandExecutor(controller: controller, context: context)
+            .execute(try command(.materializeDay, ["day": timestamp(oldDay), "timeZone": "UTC"]),
+                     deviceID: device, generation: generation)
+        #expect(result.errorCode == .protected)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
     @Test("Restored preferences cannot grant consent to a different physical device")

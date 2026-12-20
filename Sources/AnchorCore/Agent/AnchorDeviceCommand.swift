@@ -134,7 +134,9 @@ struct AnchorDeviceCommand: Equatable {
                       action == .createTemplate ? day != nil : expectedUpdatedAt != nil else { throw AnchorCommandError.invalidArguments }
             case .archiveTemplate:
                 guard templateID != nil, expectedUpdatedAt != nil, validZone() else { throw AnchorCommandError.invalidArguments }
-            case .pause, .resume, .end, .capture, .dismissCapture: break
+            case .end:
+                guard reason == nil || reason == .endedEarly else { throw AnchorCommandError.invalidArguments }
+            case .pause, .resume, .capture, .dismissCapture: break
             }
         }
     }
@@ -331,6 +333,7 @@ struct AnchorDeviceCommandExecutor {
             }
             return try service.copyDay(from: args.sourceDay!, to: args.targetDay!, including: selection).map(\.id)
         case .materializeDay:
+            guard calendar.startOfDay(for: args.day!) >= calendar.startOfDay(for: now) else { throw AnchorCommandError.protected }
             let before = Set(try context.fetch(FetchDescriptor<PlanBlock>()).map(\.id))
             return try service.materialize(day: args.day!).map(\.id).filter { !before.contains($0) }
         case .createBlock, .updateBlock, .deleteBlock:

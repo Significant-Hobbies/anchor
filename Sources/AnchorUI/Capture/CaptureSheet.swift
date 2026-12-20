@@ -18,7 +18,7 @@ public struct CaptureSheet: View {
     private let controller: FocusController
 
     @State private var note: String = ""
-    @State private var draftID = UUID()
+    @State private var draftPresence: CaptureDraftPresence
     @State private var chosenKind: DistractionKind?
     @State private var selectedTagIDs: [String] = []
     @State private var parked: Parked?
@@ -26,6 +26,7 @@ public struct CaptureSheet: View {
 
     public init(controller: FocusController) {
         self.controller = controller
+        _draftPresence = State(initialValue: CaptureDraftPresence(controller: controller))
     }
 
     private struct Parked: Equatable {
@@ -62,7 +63,7 @@ public struct CaptureSheet: View {
     }
 
     private func updateDraftPresence() {
-        controller.reportCaptureDraft(draftID, hasContent: !note.isEmpty || chosenKind != nil || !selectedTagIDs.isEmpty)
+        draftPresence.update(hasContent: !note.isEmpty || chosenKind != nil || !selectedTagIDs.isEmpty)
     }
 
     // MARK: Composer
@@ -107,7 +108,7 @@ public struct CaptureSheet: View {
                         isReturningFromPause ? "What interrupted your focus?" : "What interrupted you?",
                         text: Binding(get: { note }, set: { value in
                             note = value
-                            controller.reportCaptureDraft(draftID, hasContent: !value.isEmpty || chosenKind != nil || !selectedTagIDs.isEmpty)
+                            draftPresence.update(hasContent: !value.isEmpty || chosenKind != nil || !selectedTagIDs.isEmpty)
                         }),
                         axis: .vertical
                     )
@@ -153,7 +154,7 @@ public struct CaptureSheet: View {
 
             SavedTagPicker(selectedIDs: Binding(get: { selectedTagIDs }, set: { value in
                 selectedTagIDs = value
-                controller.reportCaptureDraft(draftID, hasContent: !note.isEmpty || chosenKind != nil || !value.isEmpty)
+                draftPresence.update(hasContent: !note.isEmpty || chosenKind != nil || !value.isEmpty)
             }))
 
             Spacer(minLength: 0)
