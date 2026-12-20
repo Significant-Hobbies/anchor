@@ -124,8 +124,8 @@ public final class EventKitRemindersStore: RemindersStoreProtocol, @unchecked Se
     /// the same writable export list. Never infer deletion from unrelated or
     /// not-yet-imported planner records.
     @MainActor public func removeOwnedOrphans(blockIDs: Set<UUID>, exportListID: String,
-                                              mayRemove: (UUID) throws -> Bool) async throws -> Bool {
-        guard !blockIDs.isEmpty else { return true }
+                                              mayRemove: (UUID) throws -> Bool) async throws -> (clean: Bool, retryBlockIDs: Set<UUID>) {
+        guard !blockIDs.isEmpty else { return (true, []) }
         let list = try writableExportList(exportListID)
         let predicate = eventStore.predicateForReminders(in: [list])
         let scan = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<([(UUID, String)], Bool), any Error>) in
@@ -149,6 +149,7 @@ public final class EventKitRemindersStore: RemindersStoreProtocol, @unchecked Se
         // absence after the asynchronous list read, then resolve the precise
         // item again before removing it. No stale snapshot can delete an item.
         var hadIssue = scan.1
+        var retryBlockIDs = Set<UUID>()
         for (blockID, localID) in scan.0 {
             do {
                 guard try mayRemove(blockID) else { continue }
@@ -162,9 +163,12 @@ public final class EventKitRemindersStore: RemindersStoreProtocol, @unchecked Se
                 try eventStore.remove(reminder, commit: true)
             } catch {
                 hadIssue = true
+                // A failed native read or external commit is retryable even
+                // after the export horizon, unlike a protected conflict.
+                retryBlockIDs.insert(blockID)
             }
         }
-        return !hadIssue
+        return (!hadIssue, retryBlockIDs)
     }
 
     @MainActor public func currentExportListID(_ configuredID: String?) throws -> String {

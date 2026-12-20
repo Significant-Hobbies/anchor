@@ -193,7 +193,7 @@ public final class RemindersSyncCoordinator: ObservableObject {
                 deletedIDs.insert(id)
             }
         }
-        let clean = try await store.removeOwnedOrphans(blockIDs: deletedIDs, exportListID: listID) { id in
+        let recovery = try await store.removeOwnedOrphans(blockIDs: deletedIDs, exportListID: listID) { id in
             guard self.isEnabled, !Task.isCancelled,
                   try store.currentExportListID(self.selectedListID) == listID else { return false }
             return try ModelContext(context.container).fetchCount(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id })) == 0
@@ -203,9 +203,9 @@ public final class RemindersSyncCoordinator: ObservableObject {
         // returns. A completed/ambiguous match stays untouched and cannot
         // block the expiry or cleanup of any other exact deleted block.
         // Different lists still require their own authorized scan.
-        let retained = pending.filter { $0.listID != listID || $0.retainUntil > .now }
+        let retained = pending.filter { $0.listID != listID || $0.retainUntil > .now || recovery.retryBlockIDs.contains($0.blockID) }
         if retained.count != pending.count { try writePendingDeletions(retained) }
-        if !clean { throw RemindersSyncError.unsafeLink }
+        if !recovery.clean { throw RemindersSyncError.unsafeLink }
     }
 
     private func resolvedService() -> (store: any RemindersStoreProtocol, service: RemindersSyncService)? {
