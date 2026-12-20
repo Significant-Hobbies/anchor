@@ -124,39 +124,47 @@ public final class EventKitRemindersStore: RemindersStoreProtocol, @unchecked Se
     /// the same writable export list. Never infer deletion from unrelated or
     /// not-yet-imported planner records.
     @MainActor public func removeOwnedOrphans(blockIDs: Set<UUID>, exportListID: String,
-                                              mayRemove: (UUID) throws -> Bool) async throws {
-        guard !blockIDs.isEmpty else { return }
+                                              mayRemove: (UUID) throws -> Bool) async throws -> Bool {
+        guard !blockIDs.isEmpty else { return true }
         let list = try writableExportList(exportListID)
         let predicate = eventStore.predicateForReminders(in: [list])
-        let matches = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[(UUID, String)], any Error>) in
-            eventStore.fetchReminders(matching: predicate) { reminders in
+        let scan = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<([(UUID, String)], Bool), any Error>) in
+            // EventKit calls this completion off the main actor. Explicit
+            // Sendable isolation prevents Swift 6's dynamic actor check from
+            // trapping; only UUIDs, identifiers and a Boolean cross actors.
+            eventStore.fetchReminders(matching: predicate) { @Sendable reminders in
                 do {
                     guard let reminders else { throw RemindersSyncError.accessDenied }
-                    let owned = reminders.compactMap { reminder -> (UUID, EKReminder)? in
-                        guard let id = ReminderExportOwnership.blockID(from: reminder.url), blockIDs.contains(id) else { return nil }
-                        return (id, reminder)
+                    let owned = reminders.compactMap { reminder -> ReminderExportOwnership.RecoveryCandidate? in
+                        guard let id = ReminderExportOwnership.blockID(from: reminder.url) else { return nil }
+                        return .init(blockID: id, localID: reminder.calendarItemIdentifier,
+                                     listID: reminder.calendar.calendarIdentifier, completed: reminder.isCompleted)
                     }
-                    let byBlock = Dictionary(grouping: owned, by: \.0)
-                    guard byBlock.values.allSatisfy({ $0.count == 1 }),
-                          owned.allSatisfy({ !$0.1.isCompleted && $0.1.calendar.calendarIdentifier == exportListID }) else {
-                        throw RemindersSyncError.unsafeLink
-                    }
-                    continuation.resume(returning: owned.map { ($0.0, $0.1.calendarItemIdentifier) })
+                    let selected = ReminderExportOwnership.recoveryCandidates(owned, blockIDs: blockIDs, exportListID: exportListID)
+                    continuation.resume(returning: (selected.matches.map { ($0.blockID, $0.localID) }, selected.hadIssue))
                 } catch { continuation.resume(throwing: error) }
             }
         }
         // Recheck the current native authorization and exact local block
         // absence after the asynchronous list read, then resolve the precise
         // item again before removing it. No stale snapshot can delete an item.
-        for (blockID, localID) in matches where try mayRemove(blockID) {
-            guard let item = eventStore.calendarItem(withIdentifier: localID) else { continue }
-            guard let reminder = item as? EKReminder,
-                  ReminderExportOwnership.blockID(from: reminder.url) == blockID,
-                  !reminder.isCompleted, reminder.calendar.calendarIdentifier == exportListID else {
-                throw RemindersSyncError.unsafeLink
+        var hadIssue = scan.1
+        for (blockID, localID) in scan.0 {
+            do {
+                guard try mayRemove(blockID) else { continue }
+                guard let item = eventStore.calendarItem(withIdentifier: localID) else { continue }
+                guard let reminder = item as? EKReminder,
+                      ReminderExportOwnership.blockID(from: reminder.url) == blockID,
+                      !reminder.isCompleted, reminder.calendar.calendarIdentifier == exportListID else {
+                    hadIssue = true
+                    continue
+                }
+                try eventStore.remove(reminder, commit: true)
+            } catch {
+                hadIssue = true
             }
-            try eventStore.remove(reminder, commit: true)
         }
+        return !hadIssue
     }
 
     @MainActor public func currentExportListID(_ configuredID: String?) throws -> String {

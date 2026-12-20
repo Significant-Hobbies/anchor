@@ -866,6 +866,7 @@ extension DayPlanService {
         guard let link = block.reminderExternalIdentifier, !link.isEmpty else { return }
         guard let handler else { throw AnchorCommandError.protected }
         do { try handler(block.snapshot(), mutation) }
+        catch RemindersSyncError.busy { throw AnchorCommandError.save }
         catch is RemindersSyncError { throw AnchorCommandError.protected }
     }
 

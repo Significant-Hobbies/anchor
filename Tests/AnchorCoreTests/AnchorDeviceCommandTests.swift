@@ -175,6 +175,11 @@ struct AnchorDeviceCommandTests {
         }
         #expect(noAccess.execute(try command(.updateBlock, args), deviceID: device, generation: generation).errorCode == .protected)
         #expect(block.title == "Linked")
+        let busy = AnchorDeviceCommandExecutor(controller: controller, context: context) { _, _ in
+            throw RemindersSyncError.busy
+        }
+        #expect(busy.execute(try command(.updateBlock, args), deviceID: device, generation: generation).errorCode == .save)
+        #expect(block.title == "Linked")
         #expect(apply(try command(.updateBlock, args)).status == .applied)
         #expect(mutations == [.update])
         #expect(block.title == "Renamed" && block.reminderExternalIdentifier == "local-owned-reminder")

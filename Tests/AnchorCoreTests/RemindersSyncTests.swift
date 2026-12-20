@@ -106,6 +106,22 @@ struct RemindersSyncTests {
         #expect(ReminderExportOwnership.blockID(from: URL(string: marker.absoluteString + "?foreign=1")) == nil)
     }
 
+    @Test("Ambiguous, completed and moved orphan markers do not block a different exact owned deletion")
+    func independentRecoveryCandidates() {
+        let safe = UUID(), duplicate = UUID(), completed = UUID(), moved = UUID(), unrelated = UUID()
+        func candidate(_ id: UUID, _ local: String, list: String = "export", done: Bool = false) -> ReminderExportOwnership.RecoveryCandidate {
+            .init(blockID: id, localID: local, listID: list, completed: done)
+        }
+        let candidates = [candidate(safe, "safe"), candidate(duplicate, "duplicate-1"), candidate(duplicate, "duplicate-2"),
+                          candidate(completed, "completed", done: true), candidate(moved, "moved", list: "other"),
+                          candidate(unrelated, "unrelated")]
+        let selected = ReminderExportOwnership.recoveryCandidates(candidates,
+            blockIDs: [safe, duplicate, completed, moved], exportListID: "export")
+        #expect(selected.matches.map(\.localID) == ["safe"] && selected.hadIssue)
+        let clean = ReminderExportOwnership.recoveryCandidates(candidates, blockIDs: [safe], exportListID: "export")
+        #expect(clean.matches.map(\.localID) == ["safe"] && !clean.hadIssue)
+    }
+
     @Test("New in-window blocks create linked reminders; blocks outside the window do not")
     func createsRemindersOnlyInsideWindow() async throws {
         let inside = block("Write")

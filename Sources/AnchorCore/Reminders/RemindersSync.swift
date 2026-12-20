@@ -74,6 +74,13 @@ public typealias LinkedReminderMutationHandler = @MainActor (PlanBlockRecord, Li
 /// An exact marker on reminders created by Anchor. A legacy persisted link can
 /// be adopted only when its visible export still matches the planner block.
 enum ReminderExportOwnership {
+    struct RecoveryCandidate: Sendable, Equatable {
+        let blockID: UUID
+        let localID: String
+        let listID: String
+        let completed: Bool
+    }
+
     static func marker(for blockID: UUID) -> URL {
         URL(string: "anchor://reminder/\(blockID.uuidString)")!
     }
@@ -92,6 +99,22 @@ enum ReminderExportOwnership {
         let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: block.plannedStart)
         return title == block.title && due?.year == parts.year && due?.month == parts.month &&
             due?.day == parts.day && due?.hour == parts.hour && due?.minute == parts.minute
+    }
+
+    static func recoveryCandidates(_ candidates: [RecoveryCandidate], blockIDs: Set<UUID>,
+                                   exportListID: String) -> (matches: [RecoveryCandidate], hadIssue: Bool) {
+        let byBlock = Dictionary(grouping: candidates.filter { blockIDs.contains($0.blockID) }, by: \.blockID)
+        var matches: [RecoveryCandidate] = []
+        var hadIssue = false
+        for rows in byBlock.values {
+            guard rows.count == 1, let candidate = rows.first, !candidate.completed,
+                  candidate.listID == exportListID else {
+                hadIssue = true
+                continue
+            }
+            matches.append(candidate)
+        }
+        return (matches, hadIssue)
     }
 }
 

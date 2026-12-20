@@ -193,16 +193,19 @@ public final class RemindersSyncCoordinator: ObservableObject {
                 deletedIDs.insert(id)
             }
         }
-        try await store.removeOwnedOrphans(blockIDs: deletedIDs, exportListID: listID) { id in
+        let clean = try await store.removeOwnedOrphans(blockIDs: deletedIDs, exportListID: listID) { id in
             guard self.isEnabled, !Task.isCancelled,
                   try store.currentExportListID(self.selectedListID) == listID else { return false }
             return try ModelContext(context.container).fetchCount(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id })) == 0
         }
         guard isEnabled, !Task.isCancelled, try store.currentExportListID(selectedListID) == listID else { return }
-        // Do not discard an intent from a different list whose cleanup has
-        // not been checked. Expired entries in this list have left the window.
+        // Give an expired intent one final list scan after an offline device
+        // returns. A completed/ambiguous match stays untouched and cannot
+        // block the expiry or cleanup of any other exact deleted block.
+        // Different lists still require their own authorized scan.
         let retained = pending.filter { $0.listID != listID || $0.retainUntil > .now }
         if retained.count != pending.count { try writePendingDeletions(retained) }
+        if !clean { throw RemindersSyncError.unsafeLink }
     }
 
     private func resolvedService() -> (store: any RemindersStoreProtocol, service: RemindersSyncService)? {
