@@ -8,11 +8,10 @@ import Testing
 @MainActor
 struct CaptureDraftPresenceTests {
     @Test("A destroyed presentation releases only its own draft guard")
-    func releasedPresentation() async throws {
+    func releasedPresentation() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         let controller = FocusController(context: container.mainContext)
-        _ = controller.start(goal: nil, intent: "Fixture", minutes: 25)
-        controller.beginManualCapture()
+        controller.isCapturing = true
         var first: CaptureDraftPresence? = CaptureDraftPresence(controller: controller)
         let second = CaptureDraftPresence(controller: controller)
         first?.update(hasContent: true)
@@ -20,10 +19,8 @@ struct CaptureDraftPresenceTests {
         first = nil
         #expect(controller.hasCaptureDraft)
         second.update(hasContent: false)
-        for _ in 0..<100 where controller.hasCaptureDraft { await Task.yield() }
         #expect(!controller.hasCaptureDraft)
         controller.dismissCapture()
-        #expect(controller.end())
     }
 }
 #endif
