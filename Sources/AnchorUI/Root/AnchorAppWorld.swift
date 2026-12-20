@@ -1,7 +1,9 @@
 #if !os(watchOS)
 import AnchorCore
+import CloudKit
 import Foundation
 import Observation
+import PersonalSyncKit
 import SwiftData
 import SwiftUI
 
@@ -26,6 +28,7 @@ public final class AnchorAppWorld {
     public let storeKind: AnchorStore.StoreKind
     fileprivate let iCloudStatus: AnchorICloudSyncStatus?
     public let deviceCommands: AnchorDeviceCommands?
+    public let iCloudRenewal: ICloudDeviceRenewalController?
     public let navigation: AnchorNavigationModel
 
     #if os(macOS)
@@ -75,8 +78,10 @@ public final class AnchorAppWorld {
         )
         #endif
         controller = focusController
-        deviceCommands = result.kind == .persistent && !CloudKitSchemaSeed.isRequested && !DemoData.isRequested
+        let privateICloudAvailable = result.kind == .persistent && !CloudKitSchemaSeed.isRequested && !DemoData.isRequested
+        deviceCommands = privateICloudAvailable
             ? AnchorDeviceCommands(context: result.container.mainContext, controller: focusController) : nil
+        iCloudRenewal = privateICloudAvailable ? ICloudDeviceRenewalController(product: .anchor) : nil
 
         #if os(macOS)
         machineActivityMonitor = MachineActivityMonitor(
@@ -109,8 +114,9 @@ public final class AnchorAppWorld {
     deinit { deviceCommandPollTask?.cancel() }
     #endif
 
-    public func suspendRemoteCommands() {
+    public func suspendConnectedAccess() {
         deviceCommands?.suspend()
+        iCloudRenewal?.cancelCurrentOperation()
         #if os(macOS)
         deviceCommandPollTask?.cancel()
         #endif
@@ -158,6 +164,11 @@ public final class AnchorAppWorld {
 /// The identical product root used by the Mac and iPhone WindowGroups.
 public struct AnchorProductRoot: View {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var iCloudAccountRevision = UUID()
+    private struct RenewalTaskKey: Equatable {
+        let phase: ScenePhase
+        let accountRevision: UUID
+    }
     private let world: AnchorAppWorld
 
     public init(world: AnchorAppWorld) {
@@ -174,11 +185,33 @@ public struct AnchorProductRoot: View {
             .anchorAppearance()
             .environment(world.iCloudStatus)
             .environment(world.deviceCommands)
+            .environment(world.iCloudRenewal)
             .task {
                 world.importPlannerData()
             }
             .task(id: scenePhase) {
                 if scenePhase == .active { await world.iCloudStatus?.refreshAccount() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                world.iCloudRenewal?.cancelCurrentOperation()
+                iCloudAccountRevision = UUID()
+            }
+            .task(id: RenewalTaskKey(phase: scenePhase, accountRevision: iCloudAccountRevision)) {
+                guard let renewal = world.iCloudRenewal else { return }
+                guard scenePhase == .active else {
+                    renewal.cancelCurrentOperation()
+                    return
+                }
+                // A previously cancelled operation may still be winding down.
+                while renewal.isBusy && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+                guard !Task.isCancelled else { return }
+                await renewal.refreshStatus()
+                while !Task.isCancelled {
+                    if renewal.status.state == .enrolled || renewal.status.state == .pendingEnrollment {
+                        await renewal.renewIfNeeded(minimumInterval: 900)
+                    }
+                    try? await Task.sleep(for: .seconds(600))
+                }
             }
             #if os(iOS)
             .task(id: scenePhase) {

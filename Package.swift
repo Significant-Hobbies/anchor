@@ -18,6 +18,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/sass-maker/ui-library", exact: "0.1.36"),
+        .package(url: "https://github.com/Significant-Hobbies/significanthobbies", revision: "88eb0382a65bb7bc24108b6a211718a020597de1"),
     ],
     targets: [
         .target(
@@ -30,6 +31,7 @@ let package = Package(
                 "AnchorCore",
                 // iOS and macOS only: the watch app keeps AnchorTheme.
                 .product(name: "SaaSMakerUI", package: "ui-library", condition: .when(platforms: [.iOS, .macOS])),
+                .product(name: "PersonalSyncKit", package: "significanthobbies", condition: .when(platforms: [.iOS, .macOS])),
             ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),

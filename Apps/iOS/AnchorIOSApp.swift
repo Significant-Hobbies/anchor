@@ -39,7 +39,7 @@ struct AnchorIOSApp: App {
 
     private func reconcileWorld() {
         guard access.isUnlocked else {
-            world?.suspendRemoteCommands()
+            world?.suspendConnectedAccess()
             world = nil
             return
         }

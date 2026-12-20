@@ -41,7 +41,7 @@ struct AnchorMacApp: App {
                 if unlocked {
                     if world == nil { world = makeAnchorAppWorld() }
                 } else {
-                    world?.suspendRemoteCommands()
+                    world?.suspendConnectedAccess()
                     world = nil
                 }
             }
