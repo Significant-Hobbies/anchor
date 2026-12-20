@@ -1,6 +1,7 @@
 #if !os(watchOS)
 import AnchorCore
 import CloudKit
+import Combine
 import Foundation
 import Observation
 import PersonalSyncKit
@@ -30,6 +31,9 @@ public final class AnchorAppWorld {
     public let deviceCommands: AnchorDeviceCommands?
     public let iCloudRenewal: ICloudDeviceRenewalController?
     public let navigation: AnchorNavigationModel
+    @ObservationIgnored private var renewalPhase: ScenePhase = .background
+    @ObservationIgnored private var renewalTask: Task<Void, Never>?
+    @ObservationIgnored private var renewalAccountEvents: AnyCancellable?
 
     #if os(macOS)
     private let machineActivityMonitor: MachineActivityMonitor
@@ -108,15 +112,63 @@ public final class AnchorAppWorld {
             }
         }
         #endif
+        if iCloudRenewal != nil {
+            renewalAccountEvents = NotificationCenter.default.publisher(for: .CKAccountChanged)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.renewalAccountChanged() }
+        }
     }
 
-    #if os(macOS)
-    deinit { deviceCommandPollTask?.cancel() }
-    #endif
+    deinit {
+        renewalTask?.cancel()
+        #if os(macOS)
+        deviceCommandPollTask?.cancel()
+        #endif
+    }
+
+    /// The App passes its aggregate scene phase. One inactive iPad window
+    /// must not cancel an enrollment in another active window.
+    public func updateRenewalActivity(_ phase: ScenePhase) {
+        renewalPhase = phase
+        if phase == .background {
+            stopRenewal()
+        } else if phase == .active, renewalTask == nil {
+            startRenewal()
+        }
+    }
+
+    private func startRenewal() {
+        guard let renewal = iCloudRenewal else { return }
+        renewalTask = Task { @MainActor [weak self] in
+            // Let a cancelled operation finish writing its recovery state.
+            while renewal.isBusy && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            guard !Task.isCancelled else { return }
+            await renewal.refreshStatus()
+            while !Task.isCancelled, self != nil {
+                if self?.renewalPhase == .active,
+                   renewal.status.state == .enrolled || renewal.status.state == .pendingEnrollment {
+                    await renewal.renewIfNeeded(minimumInterval: 900)
+                }
+                try? await Task.sleep(for: .seconds(600))
+            }
+        }
+    }
+
+    private func stopRenewal() {
+        renewalTask?.cancel()
+        renewalTask = nil
+        iCloudRenewal?.cancelCurrentOperation()
+    }
+
+    private func renewalAccountChanged() {
+        stopRenewal()
+        if renewalPhase == .active { startRenewal() }
+    }
 
     public func suspendConnectedAccess() {
         deviceCommands?.suspend()
-        iCloudRenewal?.cancelCurrentOperation()
+        renewalPhase = .background
+        stopRenewal()
         #if os(macOS)
         deviceCommandPollTask?.cancel()
         #endif
@@ -164,11 +216,6 @@ public final class AnchorAppWorld {
 /// The identical product root used by the Mac and iPhone WindowGroups.
 public struct AnchorProductRoot: View {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var iCloudAccountRevision = UUID()
-    private struct RenewalTaskKey: Equatable {
-        let phase: ScenePhase
-        let accountRevision: UUID
-    }
     private let world: AnchorAppWorld
 
     public init(world: AnchorAppWorld) {
@@ -191,27 +238,6 @@ public struct AnchorProductRoot: View {
             }
             .task(id: scenePhase) {
                 if scenePhase == .active { await world.iCloudStatus?.refreshAccount() }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
-                world.iCloudRenewal?.cancelCurrentOperation()
-                iCloudAccountRevision = UUID()
-            }
-            .task(id: RenewalTaskKey(phase: scenePhase, accountRevision: iCloudAccountRevision)) {
-                guard let renewal = world.iCloudRenewal else { return }
-                guard scenePhase == .active else {
-                    renewal.cancelCurrentOperation()
-                    return
-                }
-                // A previously cancelled operation may still be winding down.
-                while renewal.isBusy && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
-                guard !Task.isCancelled else { return }
-                await renewal.refreshStatus()
-                while !Task.isCancelled {
-                    if renewal.status.state == .enrolled || renewal.status.state == .pendingEnrollment {
-                        await renewal.renewIfNeeded(minimumInterval: 900)
-                    }
-                    try? await Task.sleep(for: .seconds(600))
-                }
             }
             #if os(iOS)
             .task(id: scenePhase) {

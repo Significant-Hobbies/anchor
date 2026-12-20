@@ -7,6 +7,7 @@ struct AnchorAssistantAccessSettings: View {
     @Environment(\.anchorTheme) private var theme
     let renewal: ICloudDeviceRenewalController
     @State private var ticket = ""
+    @State private var confirmsRevocation = false
 
     private var deviceName: String {
         #if os(macOS)
@@ -54,7 +55,7 @@ struct AnchorAssistantAccessSettings: View {
                 }
 
                 Button("Turn off this device", role: .destructive) {
-                    Task { await renewal.revoke(confirmed: true) }
+                    confirmsRevocation = true
                 }
                 .accessibilityIdentifier("anchor.settings.chatgpt-access.revoke")
                 .disabled(renewal.isBusy)
@@ -84,6 +85,18 @@ struct AnchorAssistantAccessSettings: View {
         .controlSize(.large)
         #endif
         .task { await renewal.refreshStatus() }
+        .onChange(of: renewal.status.state) { _, state in
+            if state == .enrolled { ticket = "" }
+        }
+        .confirmationDialog("Turn off ChatGPT authorization renewal?", isPresented: $confirmsRevocation, titleVisibility: .visible) {
+            Button("Turn off this device", role: .destructive) {
+                ticket = ""
+                Task { await renewal.revoke(confirmed: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A new enrollment ticket will be needed to enable renewal on this device again.")
+        }
         .onDisappear { ticket = "" }
     }
 
@@ -111,8 +124,9 @@ struct AnchorAssistantAccessSettings: View {
                 .disabled(renewal.isBusy)
             Button(renewal.status.state == .pendingEnrollment ? "Retry enrollment" : "Enroll this device") {
                 let submitted = ticket
-                ticket = ""
-                Task { await renewal.enroll(ticket: submitted, name: deviceName, confirmed: true) }
+                Task {
+                    if await renewal.enroll(ticket: submitted, name: deviceName, confirmed: true) { ticket = "" }
+                }
             }
             .accessibilityIdentifier("anchor.settings.chatgpt-access.enroll")
             .disabled(renewal.isBusy || ticket.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

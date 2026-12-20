@@ -23,10 +23,6 @@ struct AnchorIOSApp: App {
                         }
                 }
             }
-            .onChange(of: access.isUnlocked) { _, _ in reconcileWorld() }
-            .onChange(of: scenePhase, initial: true) { _, _ in
-                reconcileWorld()
-            }
             .task(id: access.isUnlocked) {
                 guard !access.isUnlocked else { return }
                 for activity in Activity<FocusActivityAttributes>.activities {
@@ -35,6 +31,8 @@ struct AnchorIOSApp: App {
                 }
             }
         }
+        .onChange(of: access.isUnlocked, initial: true) { _, _ in reconcileWorld() }
+        .onChange(of: scenePhase, initial: true) { _, _ in reconcileWorld() }
     }
 
     private func reconcileWorld() {
@@ -43,13 +41,14 @@ struct AnchorIOSApp: App {
             world = nil
             return
         }
-        guard world == nil, scenePhase == .active else { return }
-
-        // Opening SwiftData can hold a SQLite lock across an immediate Home or
-        // lock-screen transition. Give the open time to finish before suspension.
-        let assertion = StoreLaunchAssertion()
-        defer { assertion.end() }
-        world = makeAnchorAppWorld()
+        if world == nil, scenePhase == .active {
+            // Opening SwiftData can hold a SQLite lock across an immediate Home or
+            // lock-screen transition. Give the open time to finish before suspension.
+            let assertion = StoreLaunchAssertion()
+            defer { assertion.end() }
+            world = makeAnchorAppWorld()
+        }
+        world?.updateRenewalActivity(scenePhase)
     }
 }
 

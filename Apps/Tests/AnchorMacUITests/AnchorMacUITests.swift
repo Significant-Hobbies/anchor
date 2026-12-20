@@ -590,7 +590,13 @@ final class AnchorMacUITests: XCTestCase {
         XCTAssertTrue(logTitle.waitForExistence(timeout: 3))
         logTitle.click()
         logTitle.typeText("In-flight entry")
-        app.checkBoxes.ci("anchor.log.still-happening").click()
+        let initialToggle = app.checkBoxes.ci("anchor.log.still-happening")
+        XCTAssertTrue(initialToggle.waitForExistence(timeout: 3))
+        let initialScroll = app.scrollViews.containing(.checkBox, identifier: "anchor.log.still-happening").firstMatch
+        scrollIntoVisibleTimetable(initialToggle, in: initialScroll)
+        if String(describing: initialToggle.value ?? "") == "0" { initialToggle.click() }
+        XCTAssertTrue(app.datePickers["anchor.log.end"].waitForNonExistence(timeout: 3))
+        XCTAssertEqual(String(describing: initialToggle.value ?? ""), "1", "The first entry must really be ongoing before saving.")
         app.buttons.ci("anchor.log.save").click()
         XCTAssertTrue(app.buttons.ci("Edit done entry In-flight entry").waitForExistence(timeout: 4))
 
@@ -601,9 +607,12 @@ final class AnchorMacUITests: XCTestCase {
         let liveToggle = app.checkBoxes.ci("anchor.log.still-happening")
         XCTAssertTrue(liveToggle.waitForExistence(timeout: 3))
         let liveScroll = app.scrollViews.containing(.checkBox, identifier: "anchor.log.still-happening").firstMatch
-        for _ in 0..<4 { liveScroll.swipeUp() }
+        scrollIntoVisibleTimetable(liveToggle, in: liveScroll)
+        XCTAssertEqual(String(describing: liveToggle.value ?? ""), "1", "The saved ongoing entry must reopen as ongoing.")
         liveToggle.click()
+        liveScroll.swipeUp()
         XCTAssertTrue(app.datePickers["anchor.log.end"].waitForExistence(timeout: 3))
+        XCTAssertEqual(String(describing: liveToggle.value ?? ""), "0")
         app.buttons.ci("anchor.log.save").click()
 
         // Retroactive log — toggling "Still happening" off records a past span.
@@ -623,11 +632,13 @@ final class AnchorMacUITests: XCTestCase {
         let sheetScroll = app.scrollViews
             .containing(.checkBox, identifier: "anchor.log.still-happening")
             .firstMatch
-        for _ in 0..<4 { sheetScroll.swipeUp() }
-        if (ongoingToggle.value as? String) == "1" { ongoingToggle.click() }
+        scrollIntoVisibleTimetable(ongoingToggle, in: sheetScroll)
+        if String(describing: ongoingToggle.value ?? "") == "1" { ongoingToggle.click() }
+        sheetScroll.swipeUp()
         // The "Ended" picker only exists once "Still happening" is off — a
         // missed click would silently save the entry as still in progress.
         XCTAssertTrue(app.datePickers["anchor.log.end"].waitForExistence(timeout: 3))
+        XCTAssertEqual(String(describing: ongoingToggle.value ?? ""), "0")
         app.buttons.ci("anchor.log.save").click()
         XCTAssertTrue(app.buttons.ci("Edit done entry Logged earlier").waitForExistence(timeout: 4))
         keepScreenshot(app, named: "anchor-timetable-logged")
