@@ -81,6 +81,47 @@ struct RemindersSyncTests {
         )
     }
 
+    @Test("Only an exact legacy export or matching Anchor ownership marker can authorize a linked mutation")
+    func linkedOwnershipValidation() {
+        let target = block("Owned", externalID: "test-link")
+        let calendar = Calendar(identifier: .gregorian)
+        let due = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: target.plannedStart)
+        let marker = ReminderExportOwnership.marker(for: target.id)
+        func validates(url: URL? = nil, title: String? = nil, dueDate: DateComponents? = nil,
+                       completed: Bool = false, listID: String = "export") -> Bool {
+            ReminderExportOwnership.validates(block: target, url: url, title: title ?? target.title,
+                due: dueDate ?? due, completed: completed, listID: listID, exportListID: "export", calendar: calendar)
+        }
+        #expect(validates())
+        #expect(!validates(title: "Another reminder"))
+        #expect(!validates(dueDate: DateComponents(year: 2040)))
+        #expect(!validates(completed: true))
+        #expect(!validates(listID: "moved"))
+        #expect(validates(url: marker, title: "Edited externally"))
+        #expect(!validates(url: marker, completed: true))
+        #expect(!validates(url: marker, listID: "moved"))
+        #expect(!validates(url: ReminderExportOwnership.marker(for: UUID())))
+        #expect(!validates(url: URL(string: "https://example.com")!))
+        #expect(ReminderExportOwnership.blockID(from: marker) == target.id)
+        #expect(ReminderExportOwnership.blockID(from: URL(string: marker.absoluteString + "?foreign=1")) == nil)
+    }
+
+    @Test("Ambiguous, completed and moved orphan markers do not block a different exact owned deletion")
+    func independentRecoveryCandidates() {
+        let safe = UUID(), duplicate = UUID(), completed = UUID(), moved = UUID(), unrelated = UUID()
+        func candidate(_ id: UUID, _ local: String, list: String = "export", done: Bool = false) -> ReminderExportOwnership.RecoveryCandidate {
+            .init(blockID: id, localID: local, listID: list, completed: done)
+        }
+        let candidates = [candidate(safe, "safe"), candidate(duplicate, "duplicate-1"), candidate(duplicate, "duplicate-2"),
+                          candidate(completed, "completed", done: true), candidate(moved, "moved", list: "other"),
+                          candidate(unrelated, "unrelated")]
+        let selected = ReminderExportOwnership.recoveryCandidates(candidates,
+            blockIDs: [safe, duplicate, completed, moved], exportListID: "export")
+        #expect(selected.matches.map(\.localID) == ["safe"] && selected.hadIssue)
+        let clean = ReminderExportOwnership.recoveryCandidates(candidates, blockIDs: [safe], exportListID: "export")
+        #expect(clean.matches.map(\.localID) == ["safe"] && !clean.hadIssue)
+    }
+
     @Test("New in-window blocks create linked reminders; blocks outside the window do not")
     func createsRemindersOnlyInsideWindow() async throws {
         let inside = block("Write")

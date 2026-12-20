@@ -139,6 +139,138 @@ struct AnchorDeviceCommandTests {
         #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
+    @Test("Linked edits validate the current block before touching the export; failed deletion remains retryable")
+    func linkedPlannerWrites() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let controller = FocusController(context: context)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let block = PlanBlock(title: "Linked", plannedStart: start, plannedSeconds: 300)
+        block.reminderExternalIdentifier = "local-owned-reminder"
+        block.reminderLastSyncedAt = .now
+        context.insert(block)
+        try context.save()
+        var mutations: [LinkedReminderMutation] = []
+        var refuseDeletion = true
+        let executor = AnchorDeviceCommandExecutor(controller: controller, context: context) { snapshot, mutation in
+            #expect(snapshot.id == block.id)
+            #expect(snapshot.reminderExternalIdentifier == "local-owned-reminder")
+            mutations.append(mutation)
+            if mutation == .delete && refuseDeletion { throw RemindersSyncError.unsafeLink }
+        }
+        func apply(_ command: AnchorDeviceCommand) -> AnchorDeviceReceipt {
+            executor.execute(command, deviceID: device, generation: generation)
+        }
+        var args: [String: Any] = ["blockID": block.id.uuidString, "title": "Renamed",
+                                  "plannedStart": timestamp(start), "plannedSeconds": 300,
+                                  "kind": "focus", "flexibility": "flexible",
+                                  "expectedUpdatedAt": timestamp(block.updatedAt.addingTimeInterval(-5))]
+        #expect(apply(try command(.updateBlock, args)).errorCode == .stale)
+        #expect(mutations.isEmpty)
+        args["expectedUpdatedAt"] = timestamp(block.updatedAt)
+        #expect(apply(try command(.updateBlock, args, consent: UUID())).errorCode == .consent)
+        #expect(mutations.isEmpty)
+        let noAccess = AnchorDeviceCommandExecutor(controller: controller, context: context) { _, _ in
+            throw RemindersSyncError.accessDenied
+        }
+        #expect(noAccess.execute(try command(.updateBlock, args), deviceID: device, generation: generation).errorCode == .protected)
+        #expect(block.title == "Linked")
+        let busy = AnchorDeviceCommandExecutor(controller: controller, context: context) { _, _ in
+            throw RemindersSyncError.busy
+        }
+        #expect(busy.execute(try command(.updateBlock, args), deviceID: device, generation: generation).errorCode == .save)
+        #expect(block.title == "Linked")
+        #expect(apply(try command(.updateBlock, args)).status == .applied)
+        #expect(mutations == [.update])
+        #expect(block.title == "Renamed" && block.reminderExternalIdentifier == "local-owned-reminder")
+        #expect(try context.fetchCount(FetchDescriptor<DivergenceEvent>()) == 0)
+
+        let deleteArgs: [String: Any] = ["blockID": block.id.uuidString, "expectedUpdatedAt": timestamp(block.updatedAt)]
+        block.externalEventKey = "calendar-import"
+        try context.save()
+        #expect(apply(try command(.deleteBlock, deleteArgs)).errorCode == .protected)
+        #expect(mutations == [.update])
+        block.externalEventKey = nil
+        try context.save()
+        #expect(apply(try command(.deleteBlock, deleteArgs)).errorCode == .protected)
+        #expect(mutations == [.update, .delete])
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 1)
+        refuseDeletion = false
+        let deleted = apply(try command(.deleteBlock, deleteArgs))
+        #expect(deleted.status == .applied && deleted.result?.affectedRecordIDs == [block.id])
+        #expect(mutations == [.update, .delete, .delete])
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+        #expect(!String(decoding: try JSONEncoder().encode(deleted), as: UTF8.self).contains("local-owned-reminder"))
+    }
+
+    @Test("External deletion can be retried after a failed native commit without losing the block")
+    func linkedDeletionCommitFailure() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "fixture.store")
+        let id = UUID()
+        let updatedAt: Date
+        do {
+            let context = ModelContext(try AnchorStore.makeContainer(kind: .localOnly, url: url))
+            let block = PlanBlock(id: id, title: "Linked", plannedStart: .now, plannedSeconds: 300)
+            block.reminderExternalIdentifier = "test-reminder"
+            context.insert(block)
+            try context.save()
+            updatedAt = block.updatedAt
+        }
+        let args: [String: Any] = ["blockID": id.uuidString, "expectedUpdatedAt": timestamp(updatedAt)]
+        var externalPresent = true
+        var attempts = 0
+        let external: LinkedReminderMutationHandler = { snapshot, mutation in
+            #expect(snapshot.id == id && mutation == .delete)
+            attempts += 1
+            externalPresent = false // A retry after ambiguous or successful removal is idempotent.
+        }
+        do {
+            let configuration = ModelConfiguration(schema: AnchorStore.schema, url: url, allowsSave: false, cloudKitDatabase: .none)
+            let context = ModelContext(try ModelContainer(for: AnchorStore.schema, configurations: configuration))
+            context.autosaveEnabled = false
+            let controller = FocusController(context: context)
+            let result = AnchorDeviceCommandExecutor(controller: controller, context: context, linkedReminderMutation: external)
+                .execute(try command(.deleteBlock, args), deviceID: device, generation: generation)
+            #expect(result.errorCode == .save)
+            #expect(!externalPresent && attempts == 1)
+            #expect(try ModelContext(context.container).fetchCount(FetchDescriptor<PlanBlock>()) == 1)
+        }
+        let context = ModelContext(try AnchorStore.makeContainer(kind: .localOnly, url: url))
+        let controller = FocusController(context: context)
+        let retry = AnchorDeviceCommandExecutor(controller: controller, context: context, linkedReminderMutation: external)
+            .execute(try command(.deleteBlock, args), deviceID: device, generation: generation)
+        #expect(retry.status == .applied && attempts == 2)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
+    @Test("A stale reminder sync timestamp without a link does not block planner deletion")
+    func staleReminderTimestamp() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let block = PlanBlock(title: "Former link", plannedStart: .now, plannedSeconds: 300)
+        let originalStart = block.plannedStart
+        block.reminderLastSyncedAt = .now
+        context.insert(block)
+        try context.save()
+        let controller = FocusController(context: context)
+        let executor = AnchorDeviceCommandExecutor(controller: controller, context: context)
+        let update = try command(.updateBlock, ["blockID": block.id.uuidString, "expectedUpdatedAt": timestamp(block.updatedAt),
+                                               "title": "Renamed former link", "plannedStart": timestamp(block.plannedStart),
+                                               "plannedSeconds": 300, "kind": "focus", "flexibility": "flexible"])
+        #expect(executor.execute(update, deviceID: device, generation: generation).status == .applied)
+        #expect(block.title == "Renamed former link" && block.reminderExternalIdentifier == nil)
+        #expect(block.plannedStart == originalStart)
+        #expect(try context.fetchCount(FetchDescriptor<DivergenceEvent>()) == 0)
+        let result = executor
+            .execute(try command(.deleteBlock, ["blockID": block.id.uuidString, "expectedUpdatedAt": timestamp(block.updatedAt)]),
+                     deviceID: device, generation: generation)
+        #expect(result.status == .applied)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
     @Test("Recurring edits reconcile future derivatives and keep personalized occurrences")
     func recurringWrites() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)

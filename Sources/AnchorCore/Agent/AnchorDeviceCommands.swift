@@ -44,6 +44,7 @@ public final class AnchorDeviceCommands {
     private let identityAvailable: Bool
     private let context: ModelContext
     private let controller: FocusController
+    private let linkedReminderMutation: LinkedReminderMutationHandler?
     private var consent: AnchorDeviceConsent?
     private var zoneReady = false
     private var isRevoking = false
@@ -62,10 +63,12 @@ public final class AnchorDeviceCommands {
         !isSuspended && consent == current
     }
 
-    public init(context: ModelContext, controller: FocusController, defaults: UserDefaults = .standard) {
+    public init(context: ModelContext, controller: FocusController, defaults: UserDefaults = .standard,
+                linkedReminderMutation: LinkedReminderMutationHandler? = nil) {
         self.context = context
         self.controller = controller
         self.defaults = defaults
+        self.linkedReminderMutation = linkedReminderMutation
         container = CKContainer(identifier: AnchorStore.cloudKitIdentifier)
         // Unlike app preferences, this identity cannot migrate to another
         // device in an iCloud backup. An unavailable keychain fails closed.
@@ -334,7 +337,7 @@ public final class AnchorDeviceCommands {
             },
             apply: {
                 if input.argumentsValid {
-                    return AnchorDeviceCommandExecutor(controller: controller, context: context)
+                    return AnchorDeviceCommandExecutor(controller: controller, context: context, linkedReminderMutation: linkedReminderMutation)
                         .execute(command, deviceID: deviceID, generation: current.generation)
                 }
                 var receipt = initial

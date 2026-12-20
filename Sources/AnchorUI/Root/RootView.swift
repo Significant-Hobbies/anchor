@@ -439,7 +439,7 @@ public struct RootView: View {
     @AppStorage(RemindersSyncCoordinator.enabledKey) private var remindersEnabled = false
     @AppStorage(RemindersSyncCoordinator.listIDKey) private var remindersList = ""
     @AppStorage(RemindersSyncCoordinator.exportDetailsKey) private var includeReminderDetails = false
-    @StateObject private var remindersCoordinator = RemindersSyncCoordinator()
+    @StateObject private var remindersCoordinator: RemindersSyncCoordinator
     @StateObject private var calendarCoordinator = CalendarSyncCoordinator()
     // The product tour changed materially with the schedule/habit overhaul.
     // A versioned key ensures existing owners see this tour once as well.
@@ -464,12 +464,14 @@ public struct RootView: View {
         controller: FocusController,
         storeKind: AnchorStore.StoreKind = .persistent,
         navigation: AnchorNavigationModel,
-        notifier: SystemSessionCompletionNotifier? = nil
+        notifier: SystemSessionCompletionNotifier? = nil,
+        remindersCoordinator: RemindersSyncCoordinator = RemindersSyncCoordinator()
     ) {
         self.notifier = notifier
         self.controller = controller
         self.storeKind = storeKind
         _navigation = Bindable(wrappedValue: navigation)
+        _remindersCoordinator = StateObject(wrappedValue: remindersCoordinator)
     }
 
     public var body: some View {
