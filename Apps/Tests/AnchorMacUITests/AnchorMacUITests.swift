@@ -69,15 +69,12 @@ final class AnchorMacUITests: XCTestCase {
 
         app.buttons.ci("End session").click()
         app.buttons.ci("Analysis").click()
-        let parkedRow = app.buttons.matching(
-            NSPredicate(format: "label BEGINSWITH[c] %@", "Synthetic interruption")
-        ).firstMatch
-        XCTAssertTrue(parkedRow.waitForExistence(timeout: 3))
+        assertVisibleParkedNote("Synthetic interruption", in: app)
 
         app.terminate()
         app.launch()
         app.buttons.ci("Analysis").click()
-        XCTAssertTrue(parkedRow.waitForExistence(timeout: 3))
+        assertVisibleParkedNote("Synthetic interruption", in: app)
         keepScreenshot(app, named: "anchor-build25-mac-interruption-reopened")
     }
 
@@ -104,8 +101,8 @@ final class AnchorMacUITests: XCTestCase {
         XCTAssertEqual(sheet.textFields["anchor.plan.editor.title"].value as? String, "Mac schedule acceptance")
         sheet.buttons["anchor.plan.editor.save"].click()
 
-        XCTAssertTrue(app.staticTexts.ci("Mac schedule acceptance").waitForExistence(timeout: 4))
-        let actions = app.descendants(matching: .any)["anchor.today.block-actions"].firstMatch
+        XCTAssertTrue(scheduledEntry("Mac schedule acceptance", in: app).waitForExistence(timeout: 4))
+        let actions = scheduledEntry("Mac schedule acceptance", in: app)
         XCTAssertTrue(actions.waitForExistence(timeout: 3))
         scrollIntoVisibleTimetable(actions, in: app.scrollViews.firstMatch)
         actions.click()
@@ -124,7 +121,7 @@ final class AnchorMacUITests: XCTestCase {
         app.terminate()
         app.launch()
         app.buttons.ci("Schedule").click()
-        XCTAssertTrue(app.staticTexts.ci("Mac schedule acceptance").waitForExistence(timeout: 4))
+        XCTAssertTrue(scheduledEntry("Mac schedule acceptance", in: app).waitForExistence(timeout: 4))
     }
 
     @MainActor
@@ -145,14 +142,14 @@ final class AnchorMacUITests: XCTestCase {
         app.descendants(matching: .any).ci("More options…").firstMatch.click()
         app.checkBoxes.ci("Repeat weekly").click()
         app.sheets.firstMatch.buttons["anchor.plan.editor.save"].click()
-        XCTAssertTrue(app.staticTexts.ci("Mac weekly planning").waitForExistence(timeout: 4))
+        XCTAssertTrue(scheduledEntry("Mac weekly planning", in: app).waitForExistence(timeout: 4))
 
         XCTAssertFalse(app.otherElements["anchor.today.daily-check-in"].exists)
 
         app.terminate()
         app.launch()
         app.buttons.ci("Schedule").click()
-        XCTAssertTrue(app.staticTexts.ci("Mac weekly planning").waitForExistence(timeout: 4))
+        XCTAssertTrue(scheduledEntry("Mac weekly planning", in: app).waitForExistence(timeout: 4))
     }
 
     @MainActor
@@ -198,14 +195,16 @@ final class AnchorMacUITests: XCTestCase {
 
         let item = app.buttons.ci("Review the plan")
         XCTAssertTrue(item.waitForExistence(timeout: 4))
+        XCTAssertEqual(item.value as? String, "Unchecked. No days checked this week")
+        let checkedValue = "Checked. Checked this week on \(Date().formatted(.dateTime.weekday(.wide)))"
         item.click()
-        XCTAssertEqual(item.value as? String, "Checked")
+        XCTAssertEqual(item.value as? String, checkedValue)
 
         app.terminate()
         app.launch()
         checklist.click()
         XCTAssertTrue(item.waitForExistence(timeout: 4))
-        XCTAssertEqual(item.value as? String, "Checked")
+        XCTAssertEqual(item.value as? String, checkedValue)
     }
 
     @MainActor
@@ -238,7 +237,10 @@ final class AnchorMacUITests: XCTestCase {
         app.descendants(matching: .any).ci("More options…").firstMatch.click()
         app.checkBoxes.ci("Repeat weekly").click()
         app.sheets.firstMatch.buttons["anchor.plan.editor.save"].click()
-        app.buttons.ci("anchor.today.tools").click()
+        let tools = app.descendants(matching: .any)["anchor.today.tools"].firstMatch
+        XCTAssertTrue(tools.waitForExistence(timeout: 4))
+        XCTAssertTrue(tools.isHittable)
+        tools.click()
         app.descendants(matching: .any).ci("anchor.today.customize").firstMatch.click()
         let usualWeek = app.buttons.ci("anchor.timetable.routines")
         XCTAssertTrue(usualWeek.waitForExistence(timeout: 4))
@@ -414,7 +416,7 @@ final class AnchorMacUITests: XCTestCase {
         title.click()
         title.typeText("Menu-bar launch review")
         app.buttons.ci("Save").click()
-        XCTAssertTrue(app.staticTexts.ci("Menu-bar launch review").waitForExistence(timeout: 4))
+        XCTAssertTrue(scheduledEntry("Menu-bar launch review", in: app).waitForExistence(timeout: 4))
 
         app.typeKey("0", modifierFlags: .command)
         let miniTimer = app.windows["Mini Timer"]
@@ -431,7 +433,7 @@ final class AnchorMacUITests: XCTestCase {
         }
         XCTAssertTrue(miniTimer.waitForNonExistence(timeout: 3), "The compact window must close before using Schedule.")
         app.buttons.ci("Schedule").click()
-        let completedActions = app.buttons.ci("Actions for Menu-bar launch review")
+        let completedActions = scheduledEntry("Menu-bar launch review", in: app)
         XCTAssertTrue(completedActions.waitForExistence(timeout: 4))
         scrollIntoVisibleTimetable(completedActions, in: app.scrollViews.firstMatch)
         completedActions.click()
@@ -491,46 +493,31 @@ final class AnchorMacUITests: XCTestCase {
         XCTAssertTrue(app.buttons.ci("Return to Anchor").exists)
     }
 
+    #if ANCHOR_LOCAL_ONLY
     @MainActor
-    func testGoogleSignInStartsAndCancelsWithoutLosingTheAccountStep() throws {
+    func testAppleAccountGatePrecedesPlannerAndOnboarding() {
         let app = XCUIApplication()
-        app.launchEnvironment["ANCHOR_ONBOARDING_DEMO"] = "1"
-        app.launchEnvironment["ANCHOR_ONBOARDING_INITIAL_STEP"] = "account"
-        app.launchEnvironment["ANCHOR_STORE_PATH"] =
-            URL(fileURLWithPath: "/tmp", isDirectory: true)
-                .appendingPathComponent("anchor-mac-google-auth-\(UUID().uuidString).store")
-                .path
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "locked-ui")
+        app.launchEnvironment["ANCHOR_TEST_APPLE_GATE"] = "1"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
 
-        #if ANCHOR_LOCAL_ONLY
-        XCTAssertTrue(
-            app.descendants(matching: .any)["anchor.hub.unavailable"]
-                .waitForExistence(timeout: 5)
-        )
-        return
-        #else
-        let google = app.buttons.ci("anchor.hub.sign-in-google")
-        XCTAssertTrue(google.waitForExistence(timeout: 5))
-        google.click()
-        XCTAssertTrue(
-            app.activityIndicators["anchor.hub.sign-in-google"]
-                .waitForExistence(timeout: 3)
-        )
-        // The AuthenticationServices sheet is remote-hosted inside Anchor's
-        // accessibility tree. Prefer its explicit Cancel action; Escape is the
-        // keyboard fallback when the host does not expose that action.
-        let cancel = app.buttons.ci("Cancel").firstMatch
-        if cancel.waitForExistence(timeout: 5) {
-            cancel.click()
-        } else {
-            app.typeKey(.escape, modifierFlags: [])
-        }
-
-        XCTAssertTrue(google.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts.ci("One account for your Significant Hobbies.").exists)
-        XCTAssertEqual(app.state, .runningForeground)
-        #endif
+        let gate = app.staticTexts["anchor.account.required"]
+        XCTAssertTrue(gate.waitForExistence(timeout: 5))
+        // DebugLocal has no Sign in with Apple entitlement, so the macOS gate
+        // uses the same iCloud-account path as the direct-distribution build.
+        XCTAssertTrue(app.buttons.ci("Open System Settings").exists)
+        XCTAssertFalse(app.buttons["anchor.mac.nav.schedule"].exists)
+        XCTAssertFalse(app.buttons.ci("Continue locally").exists)
+        XCTAssertFalse(app.buttons.ci("Continue with Google").exists)
+        let retry = app.buttons["anchor.account.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 3))
+        retry.click()
+        XCTAssertTrue(gate.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["anchor.mac.nav.schedule"].exists)
+        keepScreenshot(app, named: "anchor-mac-icloud-account-required")
     }
+    #endif
 
     @MainActor
     func testSettingsKeepsMacPreferencesHonest() throws {
@@ -574,15 +561,16 @@ final class AnchorMacUITests: XCTestCase {
         title.typeText("Timetable acceptance")
         app.buttons.ci("Save").click()
 
-        XCTAssertTrue(app.staticTexts.ci("Timetable acceptance").waitForExistence(timeout: 4))
+        XCTAssertTrue(scheduledEntry("Timetable acceptance", in: app).waitForExistence(timeout: 4))
         XCTAssertTrue(app.descendants(matching: .any)["anchor.today.timetable"].waitForExistence(timeout: 3))
         keepScreenshot(app, named: "anchor-timetable-grid")
 
         // Customize — the timetable's own options plus the door to usual week.
         let viewport = app.scrollViews.firstMatch
         let customize = app.descendants(matching: .any).ci("anchor.today.customize").firstMatch
-        let tools = app.buttons.ci("anchor.today.tools")
-        scrollIntoVisibleTimetable(tools, in: viewport)
+        let tools = app.descendants(matching: .any)["anchor.today.tools"].firstMatch
+        XCTAssertTrue(tools.waitForExistence(timeout: 3))
+        XCTAssertTrue(tools.isHittable, "The fixed-header calendar menu must be reachable.")
         tools.click()
         customize.click()
         XCTAssertTrue(app.descendants(matching: .any)["anchor.timetable.start-hour"].waitForExistence(timeout: 3))
@@ -656,6 +644,21 @@ final class AnchorMacUITests: XCTestCase {
             .appendingPathComponent("anchor-mac-\(name)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+
+    @MainActor
+    private func scheduledEntry(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Actions for \(title)")).firstMatch
+    }
+
+    @MainActor
+    private func assertVisibleParkedNote(_ note: String, in app: XCUIApplication) {
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 4))
+        let parkedRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", note)).firstMatch
+        for _ in 0..<6 where !parkedRow.exists || !parkedRow.isHittable { scroll.swipeUp() }
+        XCTAssertTrue(parkedRow.waitForExistence(timeout: 4), "The captured note must appear in the interruption log.")
+        XCTAssertTrue(parkedRow.isHittable)
     }
 
     @MainActor

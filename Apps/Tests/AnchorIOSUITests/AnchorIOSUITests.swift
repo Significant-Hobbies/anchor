@@ -59,7 +59,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.launch()
         app.tabBars.buttons.ci("Schedule").tap()
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.tap()
-        let add = app.buttons.ci("Add scheduled entry")
+        let add = app.buttons["anchor.today.add-scheduled"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
         let title = app.textFields.ci("What will you do?")
@@ -149,11 +149,11 @@ final class AnchorIOSUITests: XCTestCase {
 
         app.buttons.ci("End session").tap()
         app.tabBars.buttons.ci("Analysis").tap()
-        XCTAssertTrue(app.staticTexts.ci("Check the build status").waitForExistence(timeout: 3))
+        assertVisibleParkedNote("Check the build status", in: app)
         app.terminate()
         app.launch()
         app.tabBars.buttons.ci("Analysis").tap()
-        XCTAssertTrue(app.staticTexts.ci("Check the build status").waitForExistence(timeout: 3))
+        assertVisibleParkedNote("Check the build status", in: app)
         keepScreenshot(app, named: "anchor-focus-history-after-relaunch")
     }
 
@@ -205,7 +205,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.buttons.ci("Park it — return to focus").tap()
 
         XCTAssertTrue(app.staticTexts.ci("Thought parked.").waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts.ci("The practice interruption was discarded. Your real captures stay local and appear in Analysis.").exists)
+        XCTAssertTrue(app.staticTexts.ci("The practice interruption was discarded. Real captures appear in Analysis.").exists)
         let openFocus = app.buttons.ci("Open Today")
         XCTAssertTrue(openFocus.waitForExistence(timeout: 4))
         app.swipeUp()
@@ -235,7 +235,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.tabBars.buttons.ci("Schedule").tap()
         XCTAssertTrue(app.buttons.ci("Choose date").waitForExistence(timeout: 5), "The schedule must allow choosing a day.")
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.tap()
-        app.buttons.ci("Add scheduled entry").tap()
+        app.buttons["anchor.today.add-scheduled"].tap()
         let title = app.textFields.ci("What will you do?")
         XCTAssertTrue(title.waitForExistence(timeout: 3))
         title.tap()
@@ -266,7 +266,15 @@ final class AnchorIOSUITests: XCTestCase {
                                     testCase: "testTodayLongLabelsEmptyDayOnPhone390",
                                     copyEnabled: false)
 
-        controls[1].tap()
+        let addDone = app.buttons["anchor.today.add-done"]
+        XCTAssertTrue(addDone.waitForExistence(timeout: 3))
+        addDone.tap()
+        let actions = app.descendants(matching: .any)["anchor.plan.entry-actions"].firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        let logDetails = app.descendants(matching: .any)["anchor.today.log-time"].firstMatch
+        XCTAssertTrue(logDetails.waitForExistence(timeout: 3))
+        logDetails.tap()
         let logTitle = app.descendants(matching: .any)["anchor.log.title"]
         XCTAssertTrue(logTitle.waitForExistence(timeout: 5),
                       "The enabled Log time control must open its real editor")
@@ -286,7 +294,7 @@ final class AnchorIOSUITests: XCTestCase {
         // under pseudolocalization. No production fixture or UI hook is needed.
         launchTodayVariant(app, doublesLabels: false)
         app.descendants(matching: .any)["anchor.today.tools"].firstMatch.tap()
-        let add = app.buttons.ci("Add scheduled entry")
+        let add = app.buttons["anchor.today.add-scheduled"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
         let title = app.textFields.ci("What will you do?")
@@ -407,6 +415,15 @@ final class AnchorIOSUITests: XCTestCase {
         let schedule = app.tabBars.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Schedule")).firstMatch
         XCTAssertTrue(schedule.waitForExistence(timeout: 5))
         schedule.tap()
+    }
+
+    private func assertVisibleParkedNote(_ note: String, in app: XCUIApplication) {
+        let parkedRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", note)).firstMatch
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 4))
+        for _ in 0..<6 where !parkedRow.exists || !parkedRow.isHittable { scroll.swipeUp() }
+        XCTAssertTrue(parkedRow.waitForExistence(timeout: 4), "The captured note must appear in the interruption log.")
+        XCTAssertTrue(parkedRow.isHittable)
     }
 
     private func openDayTools(_ app: XCUIApplication) {
@@ -572,14 +589,16 @@ final class AnchorIOSUITests: XCTestCase {
 
         let item = app.buttons.ci("Review the plan")
         XCTAssertTrue(item.waitForExistence(timeout: 4))
+        XCTAssertEqual(item.value as? String, "Unchecked. No days checked this week")
+        let checkedValue = "Checked. Checked this week on \(Date().formatted(.dateTime.weekday(.wide)))"
         item.tap()
-        XCTAssertEqual(item.value as? String, "Checked")
+        XCTAssertEqual(item.value as? String, checkedValue)
 
         app.terminate()
         app.launch()
         checklist.tap()
         XCTAssertTrue(item.waitForExistence(timeout: 4))
-        XCTAssertEqual(item.value as? String, "Checked")
+        XCTAssertEqual(item.value as? String, checkedValue)
     }
 
     @MainActor
