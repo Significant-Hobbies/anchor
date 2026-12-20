@@ -1,6 +1,7 @@
 # MCP and export
 
-Two ways out of the app: files you can open, and a server an AI can query.
+Anchor can export files, expose its local read-only MCP server, and accept
+device-targeted commands from an authorized private iCloud connection.
 
 The retired Hub connection is documented in the
 [historical account qualification](hub-account-qualification-2026-09-07.md).
@@ -57,6 +58,90 @@ Reports whether Apple Intelligence is usable here, which store is in use, and ho
 a fixed set of sample notes actually get categorised. Tagging quality is otherwise
 invisible until it has already mislabelled a week of your data. Expect `8/8` and
 `4/4`; anything less means a prompt regressed.
+
+## Private iCloud remote commands
+
+Enable Remote commands in Settings → Connected apps on the Mac or iPhone
+that should execute commands. The device verifies its Apple Account, creates its
+private command zone, and publishes a heartbeat with a new consent generation.
+The device ID is stored in a ThisDeviceOnly Keychain item; restored preferences
+cannot grant consent on a different device.
+The Mac can process commands while its menu-bar process is alive. The iPhone
+polls while its scene is active. Sync now checks the queue immediately. Turning
+the feature off invalidates local consent before attempting to publish the
+revocation to iCloud.
+
+The gateway discovers a recently connected device and submits a command to its
+private iCloud zone. Commands target the device's UUID and current consent
+generation and expire within five minutes. The native app claims each command
+by first writing a durable local unconfirmed receipt, then using the CloudKit
+change tag, and only then invokes its existing timer or planner logic. A terminal receipt can be
+retried after a failed upload without running the command a second time. A
+known server rejection before execution allows the pending command to retry
+within its expiry. An interruption or ambiguous claim before durable completion
+leaves an unconfirmed result. Queued
+commands cannot be treated as applied until the device acknowledges them.
+
+### CloudKit wire contract
+
+The private zone is `AnchorAgentCommands`. All UUID fields use uppercase
+UUID strings; names are the relevant prefix followed by the UUID. Timestamps
+use CloudKit Timestamp fields, and boolean flags use Int64 values 0 or 1.
+
+| Record type | Record name | Fields |
+| --- | --- | --- |
+| AnchorAgentDevice | device-UUID | String: deviceID, platform, consentGeneration, activeSessionID (optional), sessionState, capabilitiesJSON. Timestamp: observedAt. Int64: enabled, capturePresented. |
+| AnchorAgentCommand | command-UUID | String: commandID, targetDeviceID, consentGeneration, action, expectedSessionID (optional), argsJSON, status. Timestamp: issuedAt, expiresAt, claimedAt (optional). |
+| AnchorAgentReceipt | receipt-UUID | String: commandID, targetDeviceID, consentGeneration, action, status, sessionID (optional), sessionState, resultJSON (optional), errorCode (optional). Timestamp: completedAt. Int64: capturePresented. |
+
+The command indexes must make targetDeviceID queryable and expiresAt both
+queryable and sortable. Promote the
+additive record definitions to the production CloudKit schema before releasing
+the app. Export the existing development schema and merge the
+[three-type fragment](../Apps/CloudKit/AnchorAgentCommands.fragment.ckschema)
+into that export while preserving every existing definition. Import the merged
+schema in development and verify its additions before promoting production.
+The fragment must never be imported by itself because schema import is a full
+replacement. The app verifies the private command query before registering
+consent.
+The device exposes no note text, external integration identifiers or learned
+keywords through this command zone. The receipt's resultJSON contains only
+affectedRecordIDs (up to 500 UUIDs) and affectedRecordCount for planner actions.
+Its status is applied, failed or unconfirmed. Fixed error codes describe the
+reason without sharing underlying errors.
+
+### Commands
+
+The action determines the allowed JSON keys. Dates inside argsJSON are ISO8601
+timestamps, and expectedUpdatedAt is the observed record's millisecond version.
+The expectedSessionID field is required for actions targeting an active timer;
+start and planner commands omit it. Planner commands require an idle controller
+and no pending local edits. A capture must be declined explicitly before
+another timer command. Declining an empty capture is supported; native
+presentations report only a boolean when their owner has entered a draft, and
+the device refuses remote dismissal while any such draft exists.
+
+| Action | Required arguments | Optional arguments |
+| --- | --- | --- |
+| start_focus | intent, minutes | goalID, projectID, planBlockID, tagIDStrings |
+| pause_focus, resume_focus, capture_distraction, dismiss_capture | None | None |
+| extend_focus | minutes | None |
+| end_focus | None | reason (endedEarly only) |
+| copy_day | sourceDay, targetDay, timeZone | entryIDs |
+| materialize_day | day, timeZone | None |
+| reconcile_template | templateID, expectedUpdatedAt, from, timeZone | None |
+| create_block | blockID, title, plannedStart, plannedSeconds, kind, flexibility | projectID |
+| update_block | blockID, title, plannedStart, plannedSeconds, kind, flexibility, expectedUpdatedAt | projectID |
+| delete_block | blockID, expectedUpdatedAt | None |
+| create_template | templateID, title, startMinutesFromMidnight, plannedSeconds, weekdayMask, kind, flexibility, day, timeZone | projectID |
+| update_template | templateID, title, startMinutesFromMidnight, plannedSeconds, weekdayMask, kind, flexibility, expectedUpdatedAt, timeZone | projectID |
+| archive_template | templateID, expectedUpdatedAt, timeZone | None |
+
+The editable-field update commands take a full replacement for the listed
+fields. A missing projectID clears the project. Private details and behavior
+classification remain in the native store. The native service validates
+unstarted standalone blocks, protects linked records and execution history, and
+reconciles only eligible future ordinary recurring occurrences.
 
 ## Export formats
 

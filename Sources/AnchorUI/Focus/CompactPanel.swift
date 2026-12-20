@@ -393,7 +393,13 @@ struct CompactCapture: View {
     let controller: FocusController
 
     @State private var note = ""
+    @State private var draftPresence: CaptureDraftPresence
     @FocusState private var focused: Bool
+
+    init(controller: FocusController) {
+        self.controller = controller
+        _draftPresence = State(initialValue: CaptureDraftPresence(controller: controller))
+    }
 
     private var isReturningFromPause: Bool {
         if case .returnedFromPause = controller.captureReason { return true }
@@ -422,7 +428,10 @@ struct CompactCapture: View {
                     .foregroundStyle(theme.textSecondary)
             }
 
-            TextField("Name it in a few words", text: $note)
+            TextField("Name it in a few words", text: Binding(get: { note }, set: { value in
+                note = value
+                draftPresence.update(hasContent: !value.isEmpty)
+            }))
                 .textFieldStyle(.plain)
                 .font(.body)
                 .foregroundStyle(theme.textPrimary)
@@ -455,7 +464,10 @@ struct CompactCapture: View {
             .buttonStyle(QuietButtonStyle(expands: false))
             .keyboardShortcut(.cancelAction)
         }
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            draftPresence.update(hasContent: !note.isEmpty)
+        }
     }
 
     private func save() {

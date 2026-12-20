@@ -16,7 +16,24 @@ public final class FocusController {
     public private(set) var now: Date = Date()
 
     /// Raised when a distraction is being captured. The capture sheet binds to this.
-    public var isCapturing: Bool = false
+    public var isCapturing: Bool = false {
+        didSet {
+            if !isCapturing { captureDrafts.removeAll() }
+        }
+    }
+
+    // Each native presentation reports only whether the owner entered anything.
+    // Multiple Mac surfaces can coexist, and the agent cannot read the draft.
+    @ObservationIgnored private var captureDrafts: Set<UUID> = []
+    public var hasCaptureDraft: Bool { !captureDrafts.isEmpty }
+
+    public func reportCaptureDraft(_ id: UUID, hasContent: Bool) {
+        if hasContent && isCapturing {
+            captureDrafts.insert(id)
+        } else {
+            captureDrafts.remove(id)
+        }
+    }
 
     /// Why the capture sheet is open, which changes what it asks.
     public private(set) var captureReason: CaptureReason = .manual

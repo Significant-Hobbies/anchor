@@ -800,3 +800,110 @@ public struct DayPlanService {
         if context.hasChanges { try context.save() }
     }
 }
+
+#if !os(watchOS)
+extension DayPlanService {
+    /// Compare the persisted version to the millisecond timestamp returned by
+    /// CloudKit. Never overwrite an entry that changed since the agent read it.
+    private func agentVersionMatches(_ date: Date, expected: Date?) -> Bool {
+        guard let expected else { return false }
+        return abs(date.timeIntervalSince(expected)) < 0.001
+    }
+
+    func applyAgentBlock(_ command: AnchorDeviceCommand, now: Date) throws -> [UUID] {
+        let args = command.args
+        guard let id = args.blockID else { throw AnchorCommandError.invalidArguments }
+        let matches = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        if command.action == .createBlock {
+            guard matches.isEmpty else { throw AnchorCommandError.stale }
+            let block = PlanBlock(id: id, projectID: args.projectID,
+                                  title: args.title!.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  plannedStart: args.plannedStart!, plannedSeconds: args.plannedSeconds!,
+                                  kind: args.kind!, flexibility: args.flexibility!)
+            context.insert(block)
+        } else {
+            guard matches.count == 1, let block = matches.first else { throw AnchorCommandError.reference }
+            guard agentVersionMatches(block.updatedAt, expected: args.expectedUpdatedAt) else { throw AnchorCommandError.stale }
+            guard block.stateRaw == PlanBlockState.planned.rawValue, block.sessionID == nil,
+                  block.actualStartedAt == nil, block.actualEndedAt == nil,
+                  block.templateID == nil, block.templateOccurrenceDay == nil, !block.isTemplateOverride,
+                  !block.isUnplannedTimeLog, block.externalEventKey == nil, block.reminderExternalIdentifier == nil,
+                  block.reminderLastSyncedAt == nil else { throw AnchorCommandError.protected }
+            if command.action == .deleteBlock {
+                let history = try context.fetch(FetchDescriptor<DivergenceEvent>(predicate: #Predicate { $0.blockID == id }))
+                guard history.isEmpty else { throw AnchorCommandError.protected }
+                context.delete(block)
+            } else {
+                let scheduleChanged = block.plannedStart != args.plannedStart || block.plannedSeconds != args.plannedSeconds
+                block.projectID = args.projectID
+                block.title = args.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+                block.plannedStart = args.plannedStart!
+                block.plannedSeconds = args.plannedSeconds!
+                block.kind = args.kind!
+                block.flexibility = args.flexibility!
+                block.updatedAt = now
+                if scheduleChanged {
+                    context.insert(DivergenceEvent(blockID: id, sessionID: nil, kind: .deliberateReplan,
+                                                   evidence: .scheduleChange, note: "Block time or duration edited"))
+                }
+            }
+        }
+        try context.save()
+        return [id]
+    }
+
+    func applyAgentTemplate(_ command: AnchorDeviceCommand, now: Date) throws -> [UUID] {
+        let args = command.args
+        guard let id = args.templateID else { throw AnchorCommandError.invalidArguments }
+        let matches = try context.fetch(FetchDescriptor<ScheduleTemplate>(predicate: #Predicate { $0.id == id }))
+        let blocks = try context.fetch(FetchDescriptor<PlanBlock>())
+        if command.action == .createTemplate {
+            guard matches.isEmpty else { throw AnchorCommandError.stale }
+            let template = ScheduleTemplate(
+                id: id, projectID: args.projectID,
+                title: args.title!.trimmingCharacters(in: .whitespacesAndNewlines),
+                createdAt: now, updatedAt: now,
+                startMinutesFromMidnight: args.startMinutesFromMidnight!, plannedSeconds: args.plannedSeconds!,
+                kind: args.kind!, flexibility: args.flexibility!, habitUsesSuggestedTime: false
+            )
+            template.weekdayMask = args.weekdayMask!
+            context.insert(template)
+            let before = Set(blocks.map(\.id))
+            let day = args.day!
+            guard calendar.startOfDay(for: day) >= calendar.startOfDay(for: now) else { throw AnchorCommandError.protected }
+            let newIDs = try materialize(day: day).map(\.id).filter { !before.contains($0) }
+            return [id] + newIDs
+        }
+        guard matches.count == 1, let template = matches.first else { throw AnchorCommandError.reference }
+        guard agentVersionMatches(template.updatedAt, expected: args.expectedUpdatedAt) else { throw AnchorCommandError.stale }
+        guard !template.isBehaviorHabit, !template.isArchived else { throw AnchorCommandError.protected }
+        let from = args.from ?? now
+        guard calendar.startOfDay(for: from) >= calendar.startOfDay(for: now) else { throw AnchorCommandError.protected }
+        let start = calendar.startOfDay(for: from)
+        let affected = blocks.filter {
+            $0.templateID == id && $0.state == .planned && !$0.isTemplateOverride
+                && ($0.templateOccurrenceDay ?? $0.plannedStart) >= start
+        }
+        // A derivative that is already linked to another service or execution
+        // must be resolved in the native editor before changing its routine.
+        guard affected.allSatisfy({ $0.stateRaw == PlanBlockState.planned.rawValue && $0.sessionID == nil
+            && $0.actualStartedAt == nil && $0.actualEndedAt == nil && !$0.isUnplannedTimeLog
+            && $0.externalEventKey == nil && $0.reminderExternalIdentifier == nil }) else { throw AnchorCommandError.protected }
+        if command.action == .archiveTemplate {
+            template.archivedAt = now
+            template.updatedAt = now
+        } else if command.action == .updateTemplate {
+            template.projectID = args.projectID
+            template.title = args.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            template.startMinutesFromMidnight = args.startMinutesFromMidnight!
+            template.plannedSeconds = args.plannedSeconds!
+            template.weekdayMask = args.weekdayMask!
+            template.kind = args.kind!
+            template.flexibility = args.flexibility!
+            template.updatedAt = now
+        }
+        try reconcileFutureBlocks(for: template, from: from)
+        return [id] + affected.map(\.id)
+    }
+}
+#endif

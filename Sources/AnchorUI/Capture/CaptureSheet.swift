@@ -18,6 +18,7 @@ public struct CaptureSheet: View {
     private let controller: FocusController
 
     @State private var note: String = ""
+    @State private var draftPresence: CaptureDraftPresence
     @State private var chosenKind: DistractionKind?
     @State private var selectedTagIDs: [String] = []
     @State private var parked: Parked?
@@ -25,6 +26,7 @@ public struct CaptureSheet: View {
 
     public init(controller: FocusController) {
         self.controller = controller
+        _draftPresence = State(initialValue: CaptureDraftPresence(controller: controller))
     }
 
     private struct Parked: Equatable {
@@ -57,6 +59,11 @@ public struct CaptureSheet: View {
         }
         .animation(Motion.snappy, value: parked)
         .frame(minWidth: 380, minHeight: 420)
+        .onAppear { updateDraftPresence() }
+    }
+
+    private func updateDraftPresence() {
+        draftPresence.update(hasContent: !note.isEmpty || chosenKind != nil || !selectedTagIDs.isEmpty)
     }
 
     // MARK: Composer
@@ -99,7 +106,10 @@ public struct CaptureSheet: View {
                 VStack(alignment: .trailing, spacing: Space.xs) {
                     TextField(
                         isReturningFromPause ? "What interrupted your focus?" : "What interrupted you?",
-                        text: $note,
+                        text: Binding(get: { note }, set: { value in
+                            note = value
+                            draftPresence.update(hasContent: !value.isEmpty || chosenKind != nil || !selectedTagIDs.isEmpty)
+                        }),
                         axis: .vertical
                     )
                         .textFieldStyle(.plain)
@@ -127,6 +137,7 @@ public struct CaptureSheet: View {
                         Button {
                             withAnimation(Motion.snappy) {
                                 chosenKind = chosenKind == kind ? nil : kind
+                                updateDraftPresence()
                             }
                         } label: {
                             Chip(
@@ -141,7 +152,10 @@ public struct CaptureSheet: View {
                 }
             }
 
-            SavedTagPicker(selectedIDs: $selectedTagIDs)
+            SavedTagPicker(selectedIDs: Binding(get: { selectedTagIDs }, set: { value in
+                selectedTagIDs = value
+                draftPresence.update(hasContent: !note.isEmpty || chosenKind != nil || !value.isEmpty)
+            }))
 
             Spacer(minLength: 0)
 
