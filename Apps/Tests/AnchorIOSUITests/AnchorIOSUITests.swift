@@ -421,7 +421,10 @@ final class AnchorIOSUITests: XCTestCase {
         let parkedRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", note)).firstMatch
         let scroll = app.scrollViews.firstMatch
         XCTAssertTrue(scroll.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons.ci("Open (1)").waitForExistence(timeout: 4),
+                      "Analysis must report the saved open interruption.")
         for _ in 0..<6 where !parkedRow.exists || !parkedRow.isHittable { scroll.swipeUp() }
+        for _ in 0..<3 where !parkedRow.exists || !parkedRow.isHittable { scroll.swipeDown() }
         XCTAssertTrue(parkedRow.waitForExistence(timeout: 4), "The captured note must appear in the interruption log.")
         XCTAssertTrue(parkedRow.isHittable)
     }
@@ -538,6 +541,20 @@ final class AnchorIOSUITests: XCTestCase {
             : "anchor-today-compact-phone-controls-390"
         evidence.lifetime = .keepAlways
         add(evidence)
+
+        controls[1].tap()
+        let calendars = app.navigationBars.ci("Calendars")
+        XCTAssertTrue(calendars.waitForExistence(timeout: 5), "Calendars must open its actual settings sheet.")
+        XCTAssertTrue(app.buttons["anchor.today.show-calendar-events"].exists)
+        calendars.buttons.ci("Done").tap()
+        XCTAssertTrue(calendars.waitForNonExistence(timeout: 5))
+
+        openDayTools(app)
+        controls[2].tap()
+        let startHour = app.descendants(matching: .any)["anchor.timetable.start-hour"].firstMatch
+        XCTAssertTrue(startHour.waitForExistence(timeout: 5), "Timetable settings must open its actual editor.")
+        app.buttons["anchor.timetable.options-done"].tap()
+        XCTAssertTrue(startHour.waitForNonExistence(timeout: 5))
     }
 
     func testBehaviorProfileSavesImmediatelyAndPersists() {

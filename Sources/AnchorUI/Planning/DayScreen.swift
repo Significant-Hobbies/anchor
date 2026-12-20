@@ -694,6 +694,7 @@ struct PlanScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Calendar actions")
+        .accessibilityHint("Shows calendar actions")
         .accessibilityIdentifier("anchor.today.tools")
         .popover(isPresented: $showsCalendarOptions) {
             VStack(alignment: .leading, spacing: Space.xxs) {

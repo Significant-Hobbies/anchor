@@ -656,7 +656,10 @@ final class AnchorMacUITests: XCTestCase {
         let scroll = app.scrollViews.firstMatch
         XCTAssertTrue(scroll.waitForExistence(timeout: 4))
         let parkedRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", note)).firstMatch
+        XCTAssertTrue(app.buttons.ci("Open (1)").waitForExistence(timeout: 4),
+                      "Analysis must report the saved open interruption.")
         for _ in 0..<6 where !parkedRow.exists || !parkedRow.isHittable { scroll.swipeUp() }
+        for _ in 0..<3 where !parkedRow.exists || !parkedRow.isHittable { scroll.swipeDown() }
         XCTAssertTrue(parkedRow.waitForExistence(timeout: 4), "The captured note must appear in the interruption log.")
         XCTAssertTrue(parkedRow.isHittable)
     }
