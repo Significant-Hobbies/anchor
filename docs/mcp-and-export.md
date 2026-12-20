@@ -76,8 +76,10 @@ private iCloud zone. Commands target the device's UUID and current consent
 generation and expire within five minutes. The native app claims each command
 by first writing a durable local unconfirmed receipt, then using the CloudKit
 change tag, and only then invokes its existing timer or planner logic. A terminal receipt can be
-retried after a failed upload without running the command a second time. An
-interruption before durable completion leaves an unconfirmed result. Queued
+retried after a failed upload without running the command a second time. A
+known server rejection before execution allows the pending command to retry
+within its expiry. An interruption or ambiguous claim before durable completion
+leaves an unconfirmed result. Queued
 commands cannot be treated as applied until the device acknowledges them.
 
 ### CloudKit wire contract

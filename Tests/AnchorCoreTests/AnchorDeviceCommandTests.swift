@@ -1,4 +1,5 @@
 #if !os(watchOS)
+import CloudKit
 import Foundation
 import SwiftData
 import Testing
@@ -229,10 +230,89 @@ struct AnchorDeviceCommandTests {
         let batch = try spool.pending()
         #expect(batch.hadIssue)
         #expect(Set(batch.receipts.map(\.commandID)) == [first.id, second.id])
-        #expect(spool.hasQuarantinedReceipts)
+        #expect(FileManager.default.fileExists(atPath: spool.quarantineDirectory.appending(path: third.id.uuidString + ".json").path))
         #expect(try !spool.withExclusiveAccess { try spool.claim(firstReceipt) })
         #expect(try !spool.withExclusiveAccess { try spool.claim(thirdReceipt) })
         #expect(controller.session == nil)
+    }
+
+    @Test("Only definite pre-execution rejection releases the marker for retry")
+    func definiteClaimRejectionCanRetry() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let controller = FocusController(context: context)
+        let requested = try command(.start, ["intent": "Retry fixture", "minutes": 25])
+        let initial = AnchorDeviceReceipt(command: requested, controller: controller)
+        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let spool = try AnchorDeviceReceiptSpool(owner: "test-owner", deviceID: device, base: base)
+        let executor = AnchorDeviceCommandExecutor(controller: controller, context: context)
+        var claimCount = 0
+        var executionCount = 0
+        func execute() -> AnchorDeviceReceipt {
+            executionCount += 1
+            return executor.execute(requested, deviceID: device, generation: generation)
+        }
+        let rejected = NSError(domain: CKErrorDomain, code: CKError.Code.requestRateLimited.rawValue,
+                               userInfo: [CKErrorRetryAfterKey: 30])
+        await #expect(throws: (any Error).self) {
+            try await spool.executeReserved(initial, authorize: { true }, claimRemotely: {
+                claimCount += 1
+                throw rejected
+            }, apply: execute)
+        }
+        #expect(try spool.pending().receipts.isEmpty)
+        #expect(executionCount == 0)
+        let result = try await spool.executeReserved(initial, authorize: { true }, claimRemotely: {
+            claimCount += 1
+        }, apply: execute)
+        #expect(result?.status == .applied)
+        #expect(claimCount == 2)
+        #expect(executionCount == 1)
+        #expect(try await spool.executeReserved(initial, authorize: { true }, claimRemotely: {
+            claimCount += 1
+        }, apply: execute) == nil)
+        #expect(executionCount == 1)
+        #expect(try context.fetchCount(FetchDescriptor<FocusSession>()) == 1)
+        #expect(controller.end())
+
+        let ambiguousCommand = try command(.start, ["intent": "Other fixture", "minutes": 25])
+        let ambiguous = AnchorDeviceReceipt(command: ambiguousCommand, controller: controller)
+        let lostReply = NSError(domain: CKErrorDomain, code: CKError.Code.networkFailure.rawValue)
+        await #expect(throws: (any Error).self) {
+            try await spool.executeReserved(ambiguous, authorize: { true }, claimRemotely: {
+                throw lostReply
+            }, apply: execute)
+        }
+        #expect(try spool.pending().receipts.contains(ambiguous))
+        #expect(try await spool.executeReserved(ambiguous, authorize: { true }, claimRemotely: {}, apply: execute) == nil)
+        #expect(executionCount == 1)
+
+        let preclaim = try command(.start, ["intent": "Account check fixture", "minutes": 25])
+        let preclaimReceipt = AnchorDeviceReceipt(command: preclaim, controller: controller)
+        let accountError = NSError(domain: CKErrorDomain, code: CKError.Code.notAuthenticated.rawValue)
+        await #expect(throws: (any Error).self) {
+            try await spool.executeReserved(preclaimReceipt, authorize: { throw accountError }, claimRemotely: {
+                Issue.record("An unauthorized device must never claim")
+            }, apply: execute)
+        }
+        #expect(try !spool.pending().receipts.contains(preclaimReceipt))
+        let authorizedLater = try await spool.executeReserved(preclaimReceipt, authorize: { true }, claimRemotely: {}, apply: {
+            executor.execute(preclaim, deviceID: device, generation: generation)
+        })
+        #expect(authorizedLater?.status == .applied)
+        #expect(controller.end())
+
+        let revoked = try command(.start, ["intent": "Revoked fixture", "minutes": 25])
+        let revokedReceipt = AnchorDeviceReceipt(command: revoked, controller: controller)
+        var isAuthorized = true
+        let skipped = try await spool.executeReserved(revokedReceipt, authorize: { isAuthorized }, claimRemotely: {
+            isAuthorized = false
+        }, apply: execute)
+        #expect(skipped?.status == .unconfirmed)
+        #expect(try spool.pending().receipts.contains(revokedReceipt))
+        #expect(try await spool.executeReserved(revokedReceipt, authorize: { true }, claimRemotely: {}, apply: execute) == nil)
+        #expect(executionCount == 1)
     }
 
     @Test("Past-day materialization cannot insert historical planned blocks")

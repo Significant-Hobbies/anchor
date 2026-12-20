@@ -176,7 +176,7 @@ public final class AnchorDeviceCommands {
                 try await publishDevice(generation: current.generation, enabled: true, owner: current.owner)
             }
             lastSyncedAt = .now
-            status = receiptIssue || spool.hasQuarantinedReceipts
+            status = receiptIssue
                 ? "Connected. Some command receipts could not be confirmed."
                 : "Ready for remote commands"
         } catch {
@@ -192,8 +192,9 @@ public final class AnchorDeviceCommands {
     }
 
     private func retryDelay(_ error: Error) -> TimeInterval? {
-        guard let delay = (error as? CKError)?.retryAfterSeconds, delay.isFinite, delay > 0 else { return nil }
-        return max(20, delay)
+        guard let error = error as? CKError else { return nil }
+        if let delay = error.retryAfterSeconds, delay.isFinite, delay > 0 { return max(20, delay) }
+        return [.requestRateLimited, .zoneBusy, .serviceUnavailable].contains(error.code) ? 20 : nil
     }
 
     private func currentHeartbeat(generation: UUID, enabled: Bool) -> Heartbeat {
@@ -319,38 +320,29 @@ public final class AnchorDeviceCommands {
         let command = input.command
         guard command.targetDeviceID == deviceID, command.consentGeneration == current.generation,
               command.expiresAt > .now else { return true }
-        let result = try await spool.withExclusiveAccessAsync {
-            var receipt = AnchorDeviceReceipt(command: command, controller: controller)
-            // Reserve the durable unconfirmed result before claiming CloudKit.
-            // Hold the local lease across the asynchronous CAS and execution:
-            // another local process must not publish this pending marker while
-            // the claimant is still running. After an interruption it may
-            // deliver the marker, but never execute again.
-            guard try spool.claim(receipt) else { return nil as AnchorDeviceReceipt? }
-            guard hasAuthority(current), !Task.isCancelled,
-                  try await currentOwner() == current.owner, hasAuthority(current), !Task.isCancelled else { return receipt }
-            record["status"] = "claimed"
-            record["claimedAt"] = Date()
-            do {
+        let initial = AnchorDeviceReceipt(command: command, controller: controller)
+        func stillAuthorized() async throws -> Bool {
+            guard hasAuthority(current), !Task.isCancelled else { return false }
+            return try await currentOwner() == current.owner && hasAuthority(current) && !Task.isCancelled
+        }
+        let result = try await spool.executeReserved(initial,
+            authorize: stillAuthorized,
+            claimRemotely: {
+                record["status"] = "claimed"
+                record["claimedAt"] = Date()
                 try await saveVersioned(record)
-            } catch {
-                // The server may have accepted the claim even if its response
-                // was lost. Do not execute or attempt to claim it again.
-                if retryDelay(error) != nil { throw error }
-                return receipt
-            }
-            guard hasAuthority(current), !Task.isCancelled,
-                  try await currentOwner() == current.owner, hasAuthority(current), !Task.isCancelled else { return receipt }
-            if input.argumentsValid {
-                receipt = AnchorDeviceCommandExecutor(controller: controller, context: context)
-                    .execute(command, deviceID: deviceID, generation: current.generation)
-            } else {
+            },
+            apply: {
+                if input.argumentsValid {
+                    return AnchorDeviceCommandExecutor(controller: controller, context: context)
+                        .execute(command, deviceID: deviceID, generation: current.generation)
+                }
+                var receipt = initial
                 receipt.status = .failed
                 receipt.errorCode = .invalidArguments
+                return receipt
             }
-            try spool.complete(receipt)
-            return receipt
-        }
+        )
         guard let result else { return true }
         return try await deliverSafely(result, spool: spool, consent: current)
     }
@@ -368,8 +360,7 @@ public final class AnchorDeviceCommands {
 
     private func deliverSafely(_ receipt: AnchorDeviceReceipt, spool: AnchorDeviceReceiptSpool, consent current: AnchorDeviceConsent) async throws -> Bool {
         do {
-            try await deliver(receipt, spool: spool, consent: current)
-            return true
+            return try await deliver(receipt, spool: spool, consent: current)
         } catch AnchorCommandError.stale {
             // Retain conflicting local evidence and its replay guard. A
             // permanently different server receipt must never be overwritten.
@@ -383,8 +374,8 @@ public final class AnchorDeviceCommands {
         }
     }
 
-    private func deliver(_ receipt: AnchorDeviceReceipt, spool: AnchorDeviceReceiptSpool, consent current: AnchorDeviceConsent) async throws {
-        guard hasAuthority(current), try await currentOwner() == current.owner, hasAuthority(current) else { return }
+    private func deliver(_ receipt: AnchorDeviceReceipt, spool: AnchorDeviceReceiptSpool, consent current: AnchorDeviceConsent) async throws -> Bool {
+        guard hasAuthority(current), try await currentOwner() == current.owner, hasAuthority(current), !Task.isCancelled else { return false }
         let id = recordID("receipt-", receipt.commandID)
         let record = CKRecord(recordType: Self.receiptType, recordID: id)
         record["commandID"] = receipt.commandID.uuidString
@@ -415,7 +406,7 @@ public final class AnchorDeviceCommands {
             try verify(try await database.record(for: id))
         } catch let error as CKError where error.code == .unknownItem {
             guard hasAuthority(current), try await currentOwner() == current.owner,
-                  hasAuthority(current), !Task.isCancelled else { return }
+                  hasAuthority(current), !Task.isCancelled else { return false }
             do {
                 try await saveVersioned(record)
             } catch {
@@ -424,6 +415,7 @@ public final class AnchorDeviceCommands {
             }
         }
         try spool.delivered(receipt)
+        return true
     }
 }
 
@@ -567,9 +559,57 @@ struct AnchorDeviceReceiptSpool {
         return try await body()
     }
 
-    var hasQuarantinedReceipts: Bool {
-        (try? FileManager.default.contentsOfDirectory(at: quarantineDirectory, includingPropertiesForKeys: nil)
-            .contains { $0.pathExtension == "json" }) ?? false
+    /// Reserve the durable marker before asking CloudKit to claim the command.
+    /// Only a known pre-execution rejection releases it for retry. A lost reply
+    /// could have accepted the claim, so its marker stays terminal-unconfirmed.
+    @MainActor func executeReserved(
+        _ initial: AnchorDeviceReceipt,
+        authorize: @MainActor () async throws -> Bool,
+        claimRemotely: @MainActor () async throws -> Void,
+        apply: @MainActor () -> AnchorDeviceReceipt
+    ) async throws -> AnchorDeviceReceipt? {
+        try await withExclusiveAccessAsync {
+            guard try claim(initial) else { return nil }
+            let authorized: Bool
+            do {
+                authorized = try await authorize()
+            } catch {
+                // No claim request has been made; release the still-unused marker.
+                try releaseUnstarted(initial)
+                throw error
+            }
+            guard authorized else {
+                try releaseUnstarted(initial)
+                return nil
+            }
+            do {
+                try await claimRemotely()
+            } catch {
+                // These server rejections mean the operation was declined, so
+                // the pending command can be retried after CloudKit's backoff.
+                // A network failure or lost response is ambiguous: keep its
+                // marker and never execute it on another attempt.
+                if let cloudError = error as? CKError,
+                   [.requestRateLimited, .zoneBusy, .serviceUnavailable].contains(cloudError.code) {
+                    try releaseUnstarted(initial)
+                }
+                throw error
+            }
+            // A successful claim has already happened, even if the device
+            // became unauthorized or unavailable while the reply was in flight.
+            guard try await authorize() else { return initial }
+            let receipt = apply()
+            try complete(receipt)
+            return receipt
+        }
+    }
+
+    private func releaseUnstarted(_ receipt: AnchorDeviceReceipt) throws {
+        let pending = path(receipt, in: pendingDirectory)
+        let saved = try JSONDecoder().decode(AnchorDeviceReceipt.self, from: Data(contentsOf: pending))
+        guard saved == receipt, saved.status == .unconfirmed else { throw AnchorCommandError.stale }
+        try FileManager.default.removeItem(at: pending)
+        try synchronizeDirectory(pendingDirectory)
     }
 
     func pending() throws -> PendingBatch {
