@@ -11,6 +11,7 @@ struct AnchorMacApp: App {
     @State private var access = makeAnchorAccountAccess(mode: AnchorAccountAccess.macMode)
     @State private var world: AnchorAppWorld?
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         AnchorSystemDiagnostics.start()
@@ -37,17 +38,11 @@ struct AnchorMacApp: App {
                         }
                 }
             }
-            .onChange(of: access.isUnlocked, initial: true) { _, unlocked in
-                if unlocked {
-                    if world == nil { world = makeAnchorAppWorld() }
-                } else {
-                    world?.suspendRemoteCommands()
-                    world = nil
-                }
-            }
             .frame(minWidth: 720, minHeight: 560)
         }
         .defaultSize(width: 1_000, height: 720)
+        .onChange(of: access.isUnlocked, initial: true) { _, _ in reconcileWorld() }
+        .onChange(of: scenePhase, initial: true) { _, _ in reconcileWorld() }
         .commands {
             AnchorNavigationCommands(
                 navigation: unlockedWorld?.navigation,
@@ -95,6 +90,16 @@ struct AnchorMacApp: App {
             MenuBarLabel(controller: unlockedWorld?.controller)
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private func reconcileWorld() {
+        if access.isUnlocked {
+            if world == nil { world = makeAnchorAppWorld() }
+            world?.updateRenewalActivity(scenePhase)
+        } else {
+            world?.suspendConnectedAccess()
+            world = nil
+        }
     }
 
     @ViewBuilder

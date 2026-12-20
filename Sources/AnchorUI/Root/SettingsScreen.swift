@@ -3,6 +3,7 @@
 // views in Watch/ rather than a pile of size guards in these.
 #if !os(watchOS)
 import AnchorCore
+import PersonalSyncKit
 import SwiftData
 import SwiftUI
 
@@ -14,6 +15,7 @@ public struct SettingsScreen: View {
     @Environment(\.modelContext) private var context
     @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
     @Environment(AnchorDeviceCommands.self) private var deviceCommands: AnchorDeviceCommands?
+    @Environment(ICloudDeviceRenewalController.self) private var iCloudRenewal: ICloudDeviceRenewalController?
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse)
     private var preferences: [AnchorPreferences]
     @State private var detail: Detail?
@@ -43,6 +45,7 @@ public struct SettingsScreen: View {
     private enum Detail: String, Identifiable {
         case calendar = "Calendars"
         case reminders = "Apple Reminders"
+        case assistant = "ChatGPT access"
         case projects = "Projects & tags"
         case patterns = "Patterns & replacements"
         #if os(macOS)
@@ -102,6 +105,10 @@ public struct SettingsScreen: View {
                             case .reminders:
                                 Card(padding: 0) {
                                     RemindersSettings(coordinator: remindersCoordinator)
+                                }
+                            case .assistant:
+                                if let iCloudRenewal {
+                                    AnchorAssistantAccessSettings(renewal: iCloudRenewal)
                                 }
                             case .privacy:
                                 privacyPreferences
@@ -183,10 +190,29 @@ public struct SettingsScreen: View {
             ) {
                 detail = .reminders
             }
+            if let iCloudRenewal {
+                PreferenceDivider()
+                PreferenceActionRow(systemImage: "link", title: Detail.assistant.rawValue,
+                                    detail: assistantAccessSummary(iCloudRenewal)) {
+                    detail = .assistant
+                }
+                .accessibilityIdentifier("anchor.settings.chatgpt-access")
+            }
             if let deviceCommands {
                 PreferenceDivider()
                 remoteCommandsSettings(deviceCommands)
             }
+        }
+    }
+
+    private func assistantAccessSummary(_ renewal: ICloudDeviceRenewalController) -> String {
+        if renewal.isBusy { return "Checking authorization…" }
+        if renewal.lastError == .accountMismatch { return "Apple Account needs attention" }
+        switch renewal.status.state {
+        case .notEnrolled: return "Connect this device"
+        case .pendingEnrollment: return "Finish enrollment"
+        case .enrolled: return "Authorization renewal enabled"
+        case .revocationPending: return "Revocation pending"
         }
     }
 

@@ -1,6 +1,14 @@
 {
-  "originHash" : "dca18c0588c6ab9e39d97094e56b10f4b3977d4c582a4402cf0ae20d794c42f1",
+  "originHash" : "d30a5e17f08df6854836200a32833ea1ba4e60eaffc76f03b3934574651e7a9c",
   "pins" : [
+    {
+      "identity" : "significanthobbies",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Significant-Hobbies/significanthobbies",
+      "state" : {
+        "revision" : "88eb0382a65bb7bc24108b6a211718a020597de1"
+      }
+    },
     {
       "identity" : "ui-library",
       "kind" : "remoteSourceControl",

@@ -44,6 +44,7 @@ struct PlanScreen: View {
             .flatMap { Int(exactly: $0).flatMap(TimetableStep.init(rawValue:)) } ?? localGridStep
     }
     @State private var showsCopyDay = false
+    @State private var showsCalendarOptions = false
     @State private var editorSeed: EditorSeed?
     @State private var advancedDraft: AdvancedDraft?
     @State private var draftTitle = ""
@@ -675,45 +676,70 @@ struct PlanScreen: View {
         .accessibilityLabel(direction < 0 ? "Previous day" : "Next day")
     }
 
-    private func calendarOptions(_ data: CalendarActualData) -> some View {
-        Menu {
-            Button("Add scheduled entry", systemImage: "calendar.badge.plus") { beginDraft(suggestedEntry) }
-            Button("Add done entry", systemImage: "checkmark.circle") { beginDraft(suggestedActual(data)) }
-            Divider()
-            calendarsButton
-            customizeButton
-            Divider()
-            copyDayButton
-        } label: {
+    @ViewBuilder private func calendarOptions(_ data: CalendarActualData) -> some View {
+        #if os(macOS)
+        Menu { calendarActions(data) } label: {
             Image(systemName: "ellipsis.circle").frame(minWidth: periodHitSize, minHeight: periodHitSize)
         }
-        #if os(macOS)
         .menuStyle(.borderlessButton)
-        #endif
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("Calendar actions")
         .accessibilityIdentifier("anchor.today.tools")
-    }
-
-    @ViewBuilder private var calendarsButton: some View {
-        if calendarCoordinator != nil {
-            Button("Calendars…", systemImage: "calendar") { showsCalendars = true }
-                .accessibilityIdentifier("anchor.today.calendars")
+        #else
+        Button { showsCalendarOptions = true } label: {
+            Image(systemName: "ellipsis.circle")
+                .frame(minWidth: periodHitSize, minHeight: periodHitSize)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Calendar actions")
+        .accessibilityHint("Shows calendar actions")
+        .accessibilityIdentifier("anchor.today.tools")
+        .popover(isPresented: $showsCalendarOptions) {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                calendarActions(data)
+            }
+            .buttonStyle(QuietButtonStyle(expands: true))
+            .frame(idealWidth: 260)
+            .padding(Space.sm)
+            .anchorTheme()
+            .presentationCompactAdaptation(.popover)
+        }
+        #endif
     }
 
-    private var copyDayButton: some View {
-        Button("Copy day…", systemImage: "doc.on.doc") { showsCopyDay = true }
-            .disabled(copyableBlocks.isEmpty)
-            .accessibilityIdentifier("anchor.today.copy-day")
-    }
-
-    private var customizeButton: some View {
+    @ViewBuilder private func calendarActions(_ data: CalendarActualData) -> some View {
+        Button("Add scheduled entry", systemImage: "calendar.badge.plus") {
+            showsCalendarOptions = false
+            beginDraft(suggestedEntry)
+        }
+        .accessibilityIdentifier("anchor.today.add-scheduled")
+        Button("Add done entry", systemImage: "checkmark.circle") {
+            showsCalendarOptions = false
+            beginDraft(suggestedActual(data))
+        }
+        .accessibilityIdentifier("anchor.today.add-done")
+        Divider()
+        if calendarCoordinator != nil {
+            Button("Calendars…", systemImage: "calendar") {
+                showsCalendarOptions = false
+                showsCalendars = true
+            }
+            .accessibilityIdentifier("anchor.today.calendars")
+        }
         Button("Timetable settings…", systemImage: "slider.horizontal.3") {
+            showsCalendarOptions = false
             showsCustomize = true
         }
         .accessibilityIdentifier("anchor.today.customize")
+        Divider()
+        Button("Copy day…", systemImage: "doc.on.doc") {
+            showsCalendarOptions = false
+            showsCopyDay = true
+        }
+        .disabled(copyableBlocks.isEmpty)
+        .accessibilityIdentifier("anchor.today.copy-day")
     }
 
     private var activeTemplates: [ScheduleTemplate] {
