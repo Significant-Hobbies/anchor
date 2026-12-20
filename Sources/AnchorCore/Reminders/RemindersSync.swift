@@ -58,6 +58,41 @@ public protocol RemindersStoreProtocol: Sendable {
 public enum RemindersSyncError: Error, Equatable {
     case accessDenied
     case noList
+    case unsafeLink
+    case busy
+}
+
+/// The external reminder is part of the app-owned planner mutation, but its
+/// device-local identifier never appears in an assistant command or receipt.
+public enum LinkedReminderMutation: Equatable, Sendable {
+    case update
+    case delete
+}
+
+public typealias LinkedReminderMutationHandler = @MainActor (PlanBlockRecord, LinkedReminderMutation) throws -> Void
+
+/// An exact marker on reminders created by Anchor. A legacy persisted link can
+/// be adopted only when its visible export still matches the planner block.
+enum ReminderExportOwnership {
+    static func marker(for blockID: UUID) -> URL {
+        URL(string: "anchor://reminder/\(blockID.uuidString)")!
+    }
+
+    static func blockID(from url: URL?) -> UUID? {
+        guard let url, url.scheme == "anchor", url.host == "reminder",
+              let id = UUID(uuidString: String(url.path.dropFirst())), url == marker(for: id) else { return nil }
+        return id
+    }
+
+    static func validates(block: PlanBlockRecord, url: URL?, title: String?, due: DateComponents?,
+                          completed: Bool, listID: String, exportListID: String,
+                          calendar: Calendar = .current) -> Bool {
+        guard listID == exportListID, block.state == .planned, !completed else { return false }
+        if let url { return blockID(from: url) == block.id }
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: block.plannedStart)
+        return title == block.title && due?.year == parts.year && due?.month == parts.month &&
+            due?.day == parts.day && due?.hour == parts.hour && due?.minute == parts.minute
+    }
 }
 
 public struct RemindersUpsert: Sendable, Equatable {

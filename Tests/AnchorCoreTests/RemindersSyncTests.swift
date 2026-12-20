@@ -81,6 +81,31 @@ struct RemindersSyncTests {
         )
     }
 
+    @Test("Only an exact legacy export or matching Anchor ownership marker can authorize a linked mutation")
+    func linkedOwnershipValidation() {
+        let target = block("Owned", externalID: "test-link")
+        let calendar = Calendar(identifier: .gregorian)
+        let due = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: target.plannedStart)
+        let marker = ReminderExportOwnership.marker(for: target.id)
+        func validates(url: URL? = nil, title: String? = nil, dueDate: DateComponents? = nil,
+                       completed: Bool = false, listID: String = "export") -> Bool {
+            ReminderExportOwnership.validates(block: target, url: url, title: title ?? target.title,
+                due: dueDate ?? due, completed: completed, listID: listID, exportListID: "export", calendar: calendar)
+        }
+        #expect(validates())
+        #expect(!validates(title: "Another reminder"))
+        #expect(!validates(dueDate: DateComponents(year: 2040)))
+        #expect(!validates(completed: true))
+        #expect(!validates(listID: "moved"))
+        #expect(validates(url: marker, title: "Edited externally"))
+        #expect(!validates(url: marker, completed: true))
+        #expect(!validates(url: marker, listID: "moved"))
+        #expect(!validates(url: ReminderExportOwnership.marker(for: UUID())))
+        #expect(!validates(url: URL(string: "https://example.com")!))
+        #expect(ReminderExportOwnership.blockID(from: marker) == target.id)
+        #expect(ReminderExportOwnership.blockID(from: URL(string: marker.absoluteString + "?foreign=1")) == nil)
+    }
+
     @Test("New in-window blocks create linked reminders; blocks outside the window do not")
     func createsRemindersOnlyInsideWindow() async throws {
         let inside = block("Write")

@@ -31,6 +31,7 @@ public final class AnchorAppWorld {
     public let deviceCommands: AnchorDeviceCommands?
     public let iCloudRenewal: ICloudDeviceRenewalController?
     public let navigation: AnchorNavigationModel
+    fileprivate let remindersCoordinator: RemindersSyncCoordinator
     @ObservationIgnored private var renewalPhase: ScenePhase = .background
     @ObservationIgnored private var renewalTask: Task<Void, Never>?
     @ObservationIgnored private var renewalAccountEvents: AnyCancellable?
@@ -82,9 +83,15 @@ public final class AnchorAppWorld {
         )
         #endif
         controller = focusController
+        let reminders = RemindersSyncCoordinator()
+        remindersCoordinator = reminders
         let privateICloudAvailable = result.kind == .persistent && !CloudKitSchemaSeed.isRequested && !DemoData.isRequested
         deviceCommands = privateICloudAvailable
-            ? AnchorDeviceCommands(context: result.container.mainContext, controller: focusController) : nil
+            ? AnchorDeviceCommands(context: result.container.mainContext, controller: focusController,
+                                   linkedReminderMutation: { [weak reminders] block, mutation in
+                guard let reminders else { throw RemindersSyncError.accessDenied }
+                try reminders.prepareLinkedMutation(block, mutation: mutation)
+            }) : nil
         iCloudRenewal = privateICloudAvailable ? ICloudDeviceRenewalController(product: .anchor) : nil
 
         #if os(macOS)
@@ -227,7 +234,8 @@ public struct AnchorProductRoot: View {
             controller: world.controller,
             storeKind: world.storeKind,
             navigation: world.navigation,
-            notifier: world.notifier
+            notifier: world.notifier,
+            remindersCoordinator: world.remindersCoordinator
         )
             .anchorAppearance()
             .environment(world.iCloudStatus)

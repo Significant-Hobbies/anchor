@@ -208,6 +208,7 @@ struct AnchorDeviceReceipt: Codable, Equatable {
 struct AnchorDeviceCommandExecutor {
     let controller: FocusController
     let context: ModelContext
+    var linkedReminderMutation: LinkedReminderMutationHandler? = nil
 
     func execute(_ command: AnchorDeviceCommand, deviceID: UUID, generation: UUID, now: Date = .now) -> AnchorDeviceReceipt {
         var receipt = AnchorDeviceReceipt(command: command, controller: controller)
@@ -338,7 +339,7 @@ struct AnchorDeviceCommandExecutor {
             return try service.materialize(day: args.day!).map(\.id).filter { !before.contains($0) }
         case .createBlock, .updateBlock, .deleteBlock:
             _ = try activeProject(args.projectID)
-            return try service.applyAgentBlock(command, now: now)
+            return try service.applyAgentBlock(command, now: now, linkedReminderMutation: linkedReminderMutation)
         case .createTemplate, .updateTemplate, .archiveTemplate, .reconcileTemplate:
             _ = try activeProject(args.projectID)
             return try service.applyAgentTemplate(command, now: now)

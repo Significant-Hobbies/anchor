@@ -810,7 +810,8 @@ extension DayPlanService {
         return abs(date.timeIntervalSince(expected)) < 0.001
     }
 
-    func applyAgentBlock(_ command: AnchorDeviceCommand, now: Date) throws -> [UUID] {
+    func applyAgentBlock(_ command: AnchorDeviceCommand, now: Date,
+                         linkedReminderMutation: LinkedReminderMutationHandler? = nil) throws -> [UUID] {
         let args = command.args
         guard let id = args.blockID else { throw AnchorCommandError.invalidArguments }
         let matches = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
@@ -827,17 +828,22 @@ extension DayPlanService {
             guard block.stateRaw == PlanBlockState.planned.rawValue, block.sessionID == nil,
                   block.actualStartedAt == nil, block.actualEndedAt == nil,
                   block.templateID == nil, block.templateOccurrenceDay == nil, !block.isTemplateOverride,
-                  !block.isUnplannedTimeLog, block.externalEventKey == nil, block.reminderExternalIdentifier == nil,
-                  block.reminderLastSyncedAt == nil else { throw AnchorCommandError.protected }
+                  !block.isUnplannedTimeLog, block.externalEventKey == nil else { throw AnchorCommandError.protected }
             if command.action == .deleteBlock {
                 let history = try context.fetch(FetchDescriptor<DivergenceEvent>(predicate: #Predicate { $0.blockID == id }))
                 guard history.isEmpty else { throw AnchorCommandError.protected }
+                try prepareLinkedReminder(block, mutation: .delete, handler: linkedReminderMutation)
                 context.delete(block)
             } else {
-                let scheduleChanged = block.plannedStart != args.plannedStart || block.plannedSeconds != args.plannedSeconds
+                try prepareLinkedReminder(block, mutation: .update, handler: linkedReminderMutation)
+                // CloudKit returns millisecond precision. A title-only edit
+                // must not create a replan event or round a native Date that
+                // differs only below that precision.
+                let startChanged = !agentVersionMatches(block.plannedStart, expected: args.plannedStart)
+                let scheduleChanged = startChanged || block.plannedSeconds != args.plannedSeconds
                 block.projectID = args.projectID
                 block.title = args.title!.trimmingCharacters(in: .whitespacesAndNewlines)
-                block.plannedStart = args.plannedStart!
+                if startChanged { block.plannedStart = args.plannedStart! }
                 block.plannedSeconds = args.plannedSeconds!
                 block.kind = args.kind!
                 block.flexibility = args.flexibility!
@@ -850,6 +856,17 @@ extension DayPlanService {
         }
         try context.save()
         return [id]
+    }
+
+    /// A stale sync timestamp is not an active external link. When there is a
+    /// link, the native export coordinator must resolve and validate it before
+    /// the local transaction changes any product state.
+    private func prepareLinkedReminder(_ block: PlanBlock, mutation: LinkedReminderMutation,
+                                       handler: LinkedReminderMutationHandler?) throws {
+        guard let link = block.reminderExternalIdentifier, !link.isEmpty else { return }
+        guard let handler else { throw AnchorCommandError.protected }
+        do { try handler(block.snapshot(), mutation) }
+        catch is RemindersSyncError { throw AnchorCommandError.protected }
     }
 
     func applyAgentTemplate(_ command: AnchorDeviceCommand, now: Date) throws -> [UUID] {
