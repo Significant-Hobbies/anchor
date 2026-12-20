@@ -64,7 +64,25 @@ final class AnchorIOSUITests: XCTestCase {
         add.tap()
         let title = app.textFields.ci("What will you do?")
         XCTAssertTrue(title.waitForExistence(timeout: 3))
-        // The editor can exist while its presentation is still settling.
+        // The inline editor can focus automatically. On a fresh simulator
+        // QuickPath may cover it before a deliberate tap, or appear afterward.
+        let keyboardIntroduction = app.staticTexts[
+            "Speed up your typing by sliding your finger across the letters to compose a word."
+        ]
+        func dismissKeyboardIntroduction() {
+            if keyboardIntroduction.exists {
+                app.buttons["Continue"].tap()
+                XCTAssertTrue(keyboardIntroduction.waitForNonExistence(timeout: 3))
+            }
+        }
+        let editorOrIntroduction = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in title.isHittable || keyboardIntroduction.exists }, object: nil
+        )
+        guard XCTWaiter.wait(for: [editorOrIntroduction], timeout: 5) == .completed else {
+            XCTFail("The editor or first-use keyboard introduction must appear")
+            return
+        }
+        if keyboardIntroduction.waitForExistence(timeout: 2) { dismissKeyboardIntroduction() }
         let titleReady = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in title.isHittable }, object: nil
         )
@@ -73,18 +91,18 @@ final class AnchorIOSUITests: XCTestCase {
             return
         }
         title.tap()
+        let keyboardOrIntroduction = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in app.keyboards.firstMatch.exists || keyboardIntroduction.exists }, object: nil
+        )
+        guard XCTWaiter.wait(for: [keyboardOrIntroduction], timeout: 5) == .completed else {
+            XCTFail("Focusing the title must present the keyboard or its first-use introduction")
+            return
+        }
+        // The intro can still arrive just after the keyboard is shown.
+        if keyboardIntroduction.waitForExistence(timeout: 2) { dismissKeyboardIntroduction() }
         guard app.keyboards.firstMatch.waitForExistence(timeout: 5) else {
             XCTFail("Tapping the entry title must open the keyboard before typing")
             return
-        }
-        // Fresh simulator keyboards can present Apple's QuickPath introduction
-        // over the app. Finish that system prompt before exercising entry input.
-        let keyboardIntroduction = app.staticTexts[
-            "Speed up your typing by sliding your finger across the letters to compose a word."
-        ]
-        if keyboardIntroduction.waitForExistence(timeout: 2) {
-            app.buttons["Continue"].tap()
-            XCTAssertTrue(keyboardIntroduction.waitForNonExistence(timeout: 3))
         }
         title.typeText("Read the next chapter")
         XCTAssertEqual(title.value as? String, "Read the next chapter",
