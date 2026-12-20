@@ -194,6 +194,15 @@ struct AnchorDeviceCommandTests {
         #expect(try !reopened.withExclusiveAccess { try reopened.claim(unconfirmed) })
     }
 
+    @Test("Restored preferences cannot grant consent to a different physical device")
+    func restoredConsentIsDeviceBound() throws {
+        let consent = AnchorDeviceConsent(owner: "test-owner", generation: generation, deviceID: device)
+        let data = try JSONEncoder().encode(consent)
+        #expect(AnchorDeviceConsent.restored(from: data, localID: device) == consent)
+        #expect(AnchorDeviceConsent.restored(from: data, localID: UUID()) == nil)
+        #expect(AnchorDeviceConsent.restored(from: data, localID: nil) == nil)
+    }
+
     @Test("Aggregate computer-presence writes do not block a timer command")
     func flushesAutomaticPresenceOnly() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)

@@ -64,6 +64,8 @@ invisible until it has already mislabelled a week of your data. Expect `8/8` and
 Enable Remote commands in Settings → Connected apps on the Mac or iPhone
 that should execute commands. The device verifies its Apple Account, creates its
 private command zone, and publishes a heartbeat with a new consent generation.
+The device ID is stored in a ThisDeviceOnly Keychain item; restored preferences
+cannot grant consent on a different device.
 The Mac can process commands while its menu-bar process is alive. The iPhone
 polls while its scene is active. Sync now checks the queue immediately. Turning
 the feature off invalidates local consent before attempting to publish the
@@ -92,7 +94,13 @@ use CloudKit Timestamp fields, and boolean flags use Int64 values 0 or 1.
 
 The command index must make targetDeviceID and expiresAt queryable. Promote the
 additive record definitions to the production CloudKit schema before releasing
-the app. The app verifies the private command query before registering consent.
+the app. Export the existing development schema and merge the
+[three-type fragment](../Apps/CloudKit/AnchorAgentCommands.fragment.ckschema)
+into that export while preserving every existing definition. Import the merged
+schema in development and verify its additions before promoting production.
+The fragment must never be imported by itself because schema import is a full
+replacement. The app verifies the private command query before registering
+consent.
 The device exposes no note text, external integration identifiers or learned
 keywords through this command zone. The receipt's resultJSON contains only
 affectedRecordIDs (up to 500 UUIDs) and affectedRecordCount for planner actions.

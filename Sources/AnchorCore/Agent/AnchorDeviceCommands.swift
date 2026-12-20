@@ -4,6 +4,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import Observation
+import Security
 import SwiftData
 
 /// Agent execution uses a separate, explicit CloudKit zone. SwiftData still
@@ -15,13 +16,7 @@ public final class AnchorDeviceCommands {
     private static let deviceType = "AnchorAgentDevice"
     private static let commandType = "AnchorAgentCommand"
     private static let receiptType = "AnchorAgentReceipt"
-    private static let deviceKey = "anchor.agent.device-id"
     private static let consentKey = "anchor.agent.device-consent"
-
-    private struct Consent: Codable, Equatable {
-        var owner: String
-        var generation: UUID
-    }
 
     private struct Input {
         let command: AnchorDeviceCommand
@@ -38,20 +33,21 @@ public final class AnchorDeviceCommands {
     private var database: CKDatabase { container.privateCloudDatabase }
     private let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
     private let defaults: UserDefaults
+    private let identityAvailable: Bool
     private let context: ModelContext
     private let controller: FocusController
-    private var consent: Consent?
+    private var consent: AnchorDeviceConsent?
     private var zoneReady = false
     private var isRevoking = false
     private var isSuspended = false
 
-    public var canEnable: Bool { !isEnabled && !isSyncing && !isRevoking && !isSuspended }
+    public var canEnable: Bool { identityAvailable && !isEnabled && !isSyncing && !isRevoking && !isSuspended }
 
     /// Account gate teardown invalidates this process's authority immediately.
     /// A later unlocked app world can use the stored consent after owner check.
     public func suspend() { isSuspended = true }
 
-    private func hasAuthority(_ current: Consent) -> Bool {
+    private func hasAuthority(_ current: AnchorDeviceConsent) -> Bool {
         !isSuspended && consent == current
     }
 
@@ -60,12 +56,20 @@ public final class AnchorDeviceCommands {
         self.controller = controller
         self.defaults = defaults
         container = CKContainer(identifier: AnchorStore.cloudKitIdentifier)
-        deviceID = defaults.string(forKey: Self.deviceKey).flatMap(UUID.init(uuidString:)) ?? UUID()
-        defaults.set(deviceID.uuidString, forKey: Self.deviceKey)
-        let storedConsent = defaults.data(forKey: Self.consentKey).flatMap { try? JSONDecoder().decode(Consent.self, from: $0) }
-        consent = storedConsent
-        isEnabled = storedConsent != nil
-        status = storedConsent != nil ? "Waiting to connect to iCloud" : "Remote commands are off"
+        // Unlike app preferences, this identity cannot migrate to another
+        // device in an iCloud backup. An unavailable keychain fails closed.
+        let localID = try? AnchorCommandDeviceIdentity.loadOrCreate()
+        identityAvailable = localID != nil
+        deviceID = localID ?? UUID()
+        let validConsent = AnchorDeviceConsent.restored(from: defaults.data(forKey: Self.consentKey), localID: localID)
+        if localID != nil && validConsent == nil { defaults.removeObject(forKey: Self.consentKey) }
+        consent = validConsent
+        isEnabled = validConsent != nil
+        if localID == nil {
+            status = "Device identity is unavailable. Reopen Anchor after unlocking this device."
+        } else {
+            status = validConsent != nil ? "Waiting to connect to iCloud" : "Remote commands are off"
+        }
     }
 
     /// Each opt-in binds a new generation to this device and the verified Apple
@@ -81,7 +85,7 @@ public final class AnchorDeviceCommands {
             // A private zone alone is insufficient; production must have the
             // command type and its query indexes before the device registers.
             _ = try await database.records(matching: commandQuery(), inZoneWith: zoneID, resultsLimit: 1)
-            let new = Consent(owner: owner, generation: UUID())
+            let new = AnchorDeviceConsent(owner: owner, generation: UUID(), deviceID: deviceID)
             // Publish first. A device without locally persisted consent never
             // claims commands even if its last heartbeat has not expired.
             try await publishDevice(generation: new.generation, enabled: true, owner: owner, provisioning: true)
@@ -133,7 +137,6 @@ public final class AnchorDeviceCommands {
             guard hasAuthority(current) else { return }
             var page = try await database.records(matching: commandQuery(), inZoneWith: zoneID, resultsLimit: 50)
             guard hasAuthority(current) else { return }
-            try await publishDevice(generation: current.generation, enabled: true, owner: current.owner)
             for _ in 0..<5 {
                 for (_, result) in page.matchResults {
                     guard hasAuthority(current), !Task.isCancelled else { return }
@@ -179,7 +182,13 @@ public final class AnchorDeviceCommands {
         do {
             _ = try await database.recordZone(for: zoneID)
         } catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
-            _ = try await database.save(CKRecordZone(zoneID: zoneID))
+            do {
+                _ = try await database.save(CKRecordZone(zoneID: zoneID))
+            } catch {
+                // Two explicitly enabled devices can create the shared zone
+                // concurrently. Verify that it exists before propagating.
+                _ = try await database.recordZone(for: zoneID)
+            }
         }
         zoneReady = true
     }
@@ -190,7 +199,10 @@ public final class AnchorDeviceCommands {
 
     private func saveVersioned(_ record: CKRecord) async throws {
         let result = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true)
-        guard let saved = result.saveResults[record.recordID] else { throw AnchorCommandError.save }
+        guard result.saveResults.count == 1, let (id, saved) = result.saveResults.first,
+              id.recordName == record.recordID.recordName, id.zoneID.zoneName == zoneID.zoneName else {
+            throw AnchorCommandError.save
+        }
         _ = try saved.get()
     }
 
@@ -228,11 +240,13 @@ public final class AnchorDeviceCommands {
         try await saveVersioned(record)
     }
 
-    private func input(_ record: CKRecord) -> Input? {
+    private func input(_ record: CKRecord, owner: String) -> Input? {
         guard record.recordType == Self.commandType,
               record["status"] as? String == "pending",
               let id = (record["commandID"] as? String).flatMap(UUID.init(uuidString:)),
-              record.recordID == recordID("command-", id),
+              record.recordID.recordName == "command-" + id.uuidString,
+              record.recordID.zoneID.zoneName == Self.zoneName,
+              [CKCurrentUserDefaultName, owner].contains(record.recordID.zoneID.ownerName),
               let target = (record["targetDeviceID"] as? String).flatMap(UUID.init(uuidString:)),
               let generation = (record["consentGeneration"] as? String).flatMap(UUID.init(uuidString:)),
               let action = (record["action"] as? String).flatMap(AnchorDeviceCommand.Action.init(rawValue:)),
@@ -246,8 +260,8 @@ public final class AnchorDeviceCommands {
                      argumentsValid: arguments != nil && (record["expectedSessionID"] == nil || expected != nil))
     }
 
-    private func process(_ record: CKRecord, consent current: Consent, spool: AnchorDeviceReceiptSpool) async throws {
-        guard hasAuthority(current), let input = input(record) else { return }
+    private func process(_ record: CKRecord, consent current: AnchorDeviceConsent, spool: AnchorDeviceReceiptSpool) async throws {
+        guard hasAuthority(current), let input = input(record, owner: current.owner) else { return }
         let command = input.command
         guard command.targetDeviceID == deviceID, command.consentGeneration == current.generation,
               command.expiresAt > .now else { return }
@@ -281,14 +295,14 @@ public final class AnchorDeviceCommands {
         if let result { try await deliver(result, spool: spool, consent: current) }
     }
 
-    private func deliverPending(_ spool: AnchorDeviceReceiptSpool, consent current: Consent) async throws {
+    private func deliverPending(_ spool: AnchorDeviceReceiptSpool, consent current: AnchorDeviceConsent) async throws {
         for receipt in try spool.pending() {
             guard hasAuthority(current), !Task.isCancelled else { return }
             try await deliver(receipt, spool: spool, consent: current)
         }
     }
 
-    private func deliver(_ receipt: AnchorDeviceReceipt, spool: AnchorDeviceReceiptSpool, consent current: Consent) async throws {
+    private func deliver(_ receipt: AnchorDeviceReceipt, spool: AnchorDeviceReceiptSpool, consent current: AnchorDeviceConsent) async throws {
         guard hasAuthority(current), try await currentOwner() == current.owner, hasAuthority(current) else { return }
         let id = recordID("receipt-", receipt.commandID)
         let record = CKRecord(recordType: Self.receiptType, recordID: id)
@@ -328,6 +342,57 @@ public final class AnchorDeviceCommands {
             }
         }
         try spool.delivered(receipt)
+    }
+}
+
+struct AnchorDeviceConsent: Codable, Equatable {
+    var owner: String
+    var generation: UUID
+    var deviceID: UUID
+
+    static func restored(from data: Data?, localID: UUID?) -> Self? {
+        guard let localID, let data, let consent = try? JSONDecoder().decode(Self.self, from: data),
+              consent.deviceID == localID else { return nil }
+        return consent
+    }
+}
+
+/// A device-local identifier must never travel with restored app preferences.
+private enum AnchorCommandDeviceIdentity {
+    private static var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.significanthobbies.anchor.remote-commands",
+            kSecAttrAccount as String: "device-id",
+            kSecAttrSynchronizable as String: false,
+            kSecUseDataProtectionKeychain as String: true
+        ]
+    }
+
+    static func loadOrCreate() throws -> UUID {
+        if let saved = try read() { return saved }
+        let id = UUID()
+        var item = query
+        item[kSecValueData as String] = Data(id.uuidString.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem, let saved = try read() { return saved }
+        guard status == errSecSuccess else { throw AnchorCommandError.consent }
+        return id
+    }
+
+    private static func read() throws -> UUID? {
+        var options = query
+        options[kSecReturnData as String] = true
+        options[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(options as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data,
+              let value = String(data: data, encoding: .utf8), let id = UUID(uuidString: value) else {
+            throw AnchorCommandError.consent
+        }
+        return id
     }
 }
 
@@ -372,7 +437,7 @@ struct AnchorDeviceReceiptSpool {
     func complete(_ receipt: AnchorDeviceReceipt) throws {
         let pending = path(receipt, in: pendingDirectory)
         let prior = try JSONDecoder().decode(AnchorDeviceReceipt.self, from: Data(contentsOf: pending))
-        guard prior.targetDeviceID == deviceID, prior.commandID == receipt.commandID,
+        guard prior.targetDeviceID == deviceID, receipt.targetDeviceID == deviceID, prior.commandID == receipt.commandID,
               prior.consentGeneration == receipt.consentGeneration, prior.action == receipt.action,
               prior.status == .unconfirmed else { throw AnchorCommandError.stale }
         try JSONEncoder.sorted.encode(receipt).write(to: pending, options: .atomic)
@@ -395,7 +460,7 @@ struct AnchorDeviceReceiptSpool {
                 .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
                 .prefix(50).map { file in
                     let receipt = try JSONDecoder().decode(AnchorDeviceReceipt.self, from: Data(contentsOf: file))
-                    guard receipt.targetDeviceID == deviceID, file == path(receipt, in: pendingDirectory) else {
+                    guard receipt.targetDeviceID == deviceID, file.lastPathComponent == receipt.commandID.uuidString + ".json" else {
                         throw AnchorCommandError.stale
                     }
                     return receipt
