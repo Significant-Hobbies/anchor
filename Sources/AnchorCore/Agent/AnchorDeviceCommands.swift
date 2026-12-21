@@ -59,6 +59,14 @@ public final class AnchorDeviceCommands {
     /// A later unlocked app world can use the stored consent after owner check.
     public func suspend() { isSuspended = true }
 
+    /// Bind the already-open persistent world to the current native Apple
+    /// owner. Only the opaque hash is used locally by the fallback lifecycle.
+    public func fallbackOwnerFingerprint() async -> String? {
+        guard !isSuspended, identityAvailable, AnchorNativeExecutionAdapter.mayUseStore(context.container),
+              let owner = try? await currentOwner(), !isSuspended, !Task.isCancelled else { return nil }
+        return AnchorDeviceReceiptSpool.ownerFingerprint(owner)
+    }
+
     /// The independently enrolled device-execution transport uses the same
     /// native executor and device identity as the private CloudKit queue.
     /// Its caller has already verified the enrolled Apple owner and reserved

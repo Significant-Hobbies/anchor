@@ -176,7 +176,7 @@ public final class AnchorAppWorld {
     }
 
     private func renewalAccountChanged() {
-        deviceExecution?.suspend()
+        deviceExecution?.accountChanged()
         stopRenewal()
         if renewalPhase == .active { startRenewal() }
     }

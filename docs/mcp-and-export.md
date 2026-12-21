@@ -151,6 +151,9 @@ enrolled device can receive signed requests if the direct iCloud route is
 unavailable. The enrolled Apple owner, current app access and persistent store
 must be valid before an operation runs. Turning it off stops local claims
 immediately; revocation can be retried if connectivity is interrupted.
+An Apple Account change invalidates outstanding requests. An open world can
+resume only after a fresh check matches the owner already bound to it;
+otherwise quit and reopen Anchor before enabling execution again.
 
 The fallback supports `anchor_get_native_state`, `anchor_get_native_plan_block`
 by exact UUID, and `anchor_execute_command` using the preceding action and

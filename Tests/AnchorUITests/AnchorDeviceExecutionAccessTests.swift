@@ -80,6 +80,11 @@ struct AnchorDeviceExecutionAccessTests {
         #expect(controller.refreshes > 0)
     }
 
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<100 where !condition() { await Task.yield() }
+        #expect(condition())
+    }
+
     @Test("No native claims before consent, and inactive or replaced device state cannot authorize a job")
     func consentAndReachability() async throws {
         let suite = "AnchorExecutionAccessTests-" + UUID().uuidString
@@ -87,7 +92,8 @@ struct AnchorDeviceExecutionAccessTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let controller = Controller()
         var executions = 0
-        let access = AnchorDeviceExecutionAccess(controller: controller, defaults: defaults) { _, _, authorized in
+        let access = AnchorDeviceExecutionAccess(controller: controller, defaults: defaults,
+                                                  ownerFingerprint: { String(repeating: "d", count: 64) }) { _, _, authorized in
             #expect(authorized())
             executions += 1
             return .read("{}")
@@ -109,6 +115,12 @@ struct AnchorDeviceExecutionAccessTests {
 
         controller.nextJob = ICloudExecutionJob(jobId: job.jobId, claimId: job.claimId, tool: job.tool,
                                              argsJSON: job.argsJSON, expiresAt: job.expiresAt)
+        #expect(await access.pollNow())
+        #expect(executions == 1 && controller.lastOutcome?.errorCode == "consent_changed")
+
+        controller.nextJob = ICloudExecutionJob(jobId: job.jobId, claimId: job.claimId, tool: job.tool,
+                                             argsJSON: job.argsJSON, expiresAt: job.expiresAt,
+                                             verifiedOwnerFingerprint: String(repeating: "e", count: 64))
         #expect(await access.pollNow())
         #expect(executions == 1 && controller.lastOutcome?.errorCode == "consent_changed")
 
@@ -141,7 +153,8 @@ struct AnchorDeviceExecutionAccessTests {
         initial.executionState = .enrolled
         initial.executionDeviceID = String(repeating: "a", count: 64)
         initial.revokeSucceeds = false
-        let access = AnchorDeviceExecutionAccess(controller: initial, defaults: defaults) { _, _, _ in
+        let access = AnchorDeviceExecutionAccess(controller: initial, defaults: defaults,
+                                                  ownerFingerprint: { String(repeating: "d", count: 64) }) { _, _, _ in
             Issue.record("Revoked execution called native mutation")
             return .indeterminate("unexpected")
         }
@@ -157,7 +170,8 @@ struct AnchorDeviceExecutionAccessTests {
         let reopened = Controller()
         reopened.executionState = .enrolled
         reopened.executionDeviceID = initial.executionDeviceID
-        let restored = AnchorDeviceExecutionAccess(controller: reopened, defaults: defaults) { _, _, _ in
+        let restored = AnchorDeviceExecutionAccess(controller: reopened, defaults: defaults,
+                                                    ownerFingerprint: { String(repeating: "d", count: 64) }) { _, _, _ in
             Issue.record("Restored revocation intent allowed native execution")
             return .indeterminate("unexpected")
         }
@@ -168,6 +182,103 @@ struct AnchorDeviceExecutionAccessTests {
         #expect(!(await restored.pollNow()) && reopened.polls == 0)
         #expect(await restored.revoke(confirmed: true))
         #expect(!restored.revocationRequested && restored.state == .notEnrolled)
+    }
+
+    @Test("Only a freshly revalidated same Apple owner can resume an already-bound world")
+    func accountRevalidation() async throws {
+        let suite = "AnchorExecutionOwnerTests-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = Controller()
+        var currentOwner: String? = String(repeating: "d", count: 64)
+        var lookups = 0
+        var executions = 0
+        let access = AnchorDeviceExecutionAccess(controller: controller, defaults: defaults, ownerFingerprint: {
+            lookups += 1
+            return currentOwner
+        }) { _, _, authorized in
+            #expect(authorized())
+            executions += 1
+            return .read("{}")
+        }
+        defer { access.suspend() }
+        access.updateReachability(true)
+        await awaitRefresh(controller)
+        #expect(lookups == 0)
+        #expect(await access.enroll(ticket: "fixture", name: "Fixture", confirmed: true))
+        #expect(lookups == 1)
+
+        access.accountChanged()
+        #expect(access.isSuspended && access.isRevalidatingAccount)
+        #expect(!(await access.pollNow()))
+        await waitFor { !access.isRevalidatingAccount }
+        #expect(lookups == 2 && !access.isSuspended && access.isReachable)
+        controller.nextJob = job
+        _ = await access.pollNow()
+        await waitFor { executions == 1 }
+
+        currentOwner = String(repeating: "e", count: 64)
+        access.accountChanged()
+        await waitFor { !access.isRevalidatingAccount }
+        #expect(lookups == 3 && access.isSuspended && !access.isReachable)
+        access.updateReachability(true)
+        #expect(!(await access.pollNow()))
+        #expect(!access.canEnroll && executions == 1)
+    }
+
+    @Test("Unknown, unavailable or canceled account revalidation stays suspended")
+    func failedAccountRevalidation() async throws {
+        let suite = "AnchorExecutionUnknownOwnerTests-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = Controller()
+        var lookups = 0
+        var waiting: CheckedContinuation<String?, Never>?
+        let initialOwner = String(repeating: "d", count: 64)
+        let access = AnchorDeviceExecutionAccess(controller: controller, defaults: defaults, ownerFingerprint: {
+            lookups += 1
+            if lookups == 1 { return initialOwner }
+            return await withCheckedContinuation { waiting = $0 }
+        }) { _, _, _ in
+            Issue.record("Suspended account authorized native execution")
+            return .indeterminate("unexpected")
+        }
+        defer { access.suspend() }
+        access.updateReachability(true)
+        await awaitRefresh(controller)
+        #expect(await access.enroll(ticket: "fixture", name: "Fixture", confirmed: true))
+        access.accountChanged()
+        await waitFor { waiting != nil }
+        access.updateReachability(false)
+        waiting?.resume(returning: initialOwner)
+        waiting = nil
+        await Task.yield()
+        access.updateReachability(true)
+        #expect(access.isSuspended && !access.isRevalidatingAccount && !access.isReachable)
+        #expect(!(await access.pollNow()))
+
+        let unbound = AnchorDeviceExecutionAccess(controller: Controller(), defaults: defaults, ownerFingerprint: {
+            Issue.record("Unbound world should require reopening instead of assuming an account")
+            return nil
+        }) { _, _, _ in .indeterminate("unexpected") }
+        defer { unbound.suspend() }
+        unbound.updateReachability(true)
+        unbound.accountChanged()
+        #expect(unbound.isSuspended && !unbound.isRevalidatingAccount)
+
+        let unavailable = Controller()
+        var owner: String? = initialOwner
+        let inaccessible = AnchorDeviceExecutionAccess(controller: unavailable, defaults: defaults, ownerFingerprint: { owner }) { _, _, _ in
+            .indeterminate("unexpected")
+        }
+        defer { inaccessible.suspend() }
+        inaccessible.updateReachability(true)
+        await awaitRefresh(unavailable)
+        #expect(await inaccessible.enroll(ticket: "fixture", name: "Fixture", confirmed: true))
+        owner = nil
+        inaccessible.accountChanged()
+        await waitFor { !inaccessible.isRevalidatingAccount }
+        #expect(inaccessible.isSuspended && !inaccessible.isReachable)
     }
 }
 #endif

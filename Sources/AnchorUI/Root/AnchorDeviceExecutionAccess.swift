@@ -32,42 +32,55 @@ final class AnchorDeviceExecutionAccess {
     typealias NativeExecutor = @MainActor (ICloudExecutionJob, String, @MainActor () -> Bool) async -> AnchorNativeExecutionResult
     private let controller: any AnchorExecutionControlling
     private let executeNative: NativeExecutor
+    private let readOwnerFingerprint: @MainActor () async -> String?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var accountRevalidationTask: Task<Void, Never>?
     @ObservationIgnored private var authorityGeneration = UUID()
+    @ObservationIgnored private var worldOwnerFingerprint: String?
+    @ObservationIgnored private var requestedReachability = false
     private static let revocationKey = "anchor.native-execution.revocation-requested"
 
     private(set) var isReachable = false
     private(set) var isSuspended = false
     private(set) var revocationRequested: Bool
     private(set) var isRevoking = false
+    private(set) var isRevalidatingAccount = false
+    private var ownerVerificationFailed = false
 
     convenience init(commands: AnchorDeviceCommands, defaults: UserDefaults = .standard) {
-        self.init(controller: ICloudDeviceExecutionController(product: .anchor), defaults: defaults) { job, enrollment, authorized in
+        self.init(controller: ICloudDeviceExecutionController(product: .anchor), defaults: defaults,
+                  ownerFingerprint: { await commands.fallbackOwnerFingerprint() }) { job, enrollment, authorized in
             await commands.executeFallback(tool: job.tool, argsJSON: job.argsJSON, expiresAt: job.expiresAt,
                                            enrollmentID: enrollment, verifiedOwnerFingerprint: job.verifiedOwnerFingerprint,
                                            authorized: authorized)
         }
     }
 
-    init(controller: any AnchorExecutionControlling, defaults: UserDefaults, execute: @escaping NativeExecutor) {
+    init(controller: any AnchorExecutionControlling, defaults: UserDefaults,
+         ownerFingerprint: @escaping @MainActor () async -> String?, execute: @escaping NativeExecutor) {
         self.defaults = defaults
         self.controller = controller
+        readOwnerFingerprint = ownerFingerprint
         executeNative = execute
         revocationRequested = defaults.bool(forKey: Self.revocationKey)
     }
 
-    deinit { pollTask?.cancel() }
+    deinit {
+        pollTask?.cancel()
+        accountRevalidationTask?.cancel()
+    }
 
     var state: ICloudRenewalState { controller.executionState }
     var deviceID: String? { controller.executionDeviceID }
     var lastConnectedAt: Date? { controller.lastExecutionCheck }
     var isBusy: Bool { controller.isBusy }
-    var lastError: ICloudRenewalError? { controller.lastError }
+    var lastError: ICloudRenewalError? { controller.lastError ?? (ownerVerificationFailed ? .appleAccountUnavailable : nil) }
 
     var stateLabel: String {
         if revocationRequested || state == .revocationPending { return "Off · finish revocation" }
-        if isSuspended { return "Reopen Anchor to verify Apple Account" }
+        if isRevalidatingAccount { return "Checking Apple Account…" }
+        if isSuspended { return "Quit and reopen Anchor to verify Apple Account" }
         if lastError == .accountMismatch { return "Apple Account needs attention" }
         switch state {
         case .notEnrolled: return isBusy ? "Checking device access…" : "Connect this device"
@@ -85,6 +98,11 @@ final class AnchorDeviceExecutionAccess {
     }
 
     func updateReachability(_ reachable: Bool) {
+        requestedReachability = reachable
+        if !reachable, isRevalidatingAccount {
+            authorityGeneration = UUID()
+            cancelAccountRevalidation()
+        }
         guard !isSuspended, reachable != isReachable else { return }
         authorityGeneration = UUID()
         isReachable = reachable
@@ -111,9 +129,46 @@ final class AnchorDeviceExecutionAccess {
     /// account changes. A reopened Anchor world checks the enrollment again.
     func suspend() {
         authorityGeneration = UUID()
+        requestedReachability = false
+        isSuspended = true
+        isReachable = false
+        cancelAccountRevalidation()
+        stopPolling()
+    }
+
+    /// An account event invalidates all outstanding callbacks. Resume an
+    /// already-open world only when the owner bound before the event can be
+    /// proven unchanged. A different or unavailable owner requires reopening
+    /// the native store; a fresh enrollment alone cannot authorize stale data.
+    func accountChanged() {
+        let previousOwner = worldOwnerFingerprint
+        let mayRevalidate = isReachable && !isSuspended && !revocationRequested && !isRevoking
+        authorityGeneration = UUID()
+        let generation = authorityGeneration
         isSuspended = true
         isReachable = false
         stopPolling()
+        cancelAccountRevalidation()
+        guard mayRevalidate, let previousOwner else { return }
+        isRevalidatingAccount = true
+        accountRevalidationTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let observed = await self.readOwnerFingerprint()
+            guard self.authorityGeneration == generation, !Task.isCancelled else { return }
+            self.isRevalidatingAccount = false
+            self.accountRevalidationTask = nil
+            guard observed == previousOwner, self.worldOwnerFingerprint == previousOwner,
+                  self.requestedReachability, !self.revocationRequested, !self.isRevoking else { return }
+            self.ownerVerificationFailed = false
+            self.isSuspended = false
+            self.updateReachability(true)
+        }
+    }
+
+    private func cancelAccountRevalidation() {
+        accountRevalidationTask?.cancel()
+        accountRevalidationTask = nil
+        isRevalidatingAccount = false
     }
 
     private func stopPolling() {
@@ -133,6 +188,9 @@ final class AnchorDeviceExecutionAccess {
     @discardableResult
     func enroll(ticket: String, name: String, confirmed: Bool) async -> Bool {
         guard canEnroll, confirmed else { return false }
+        let generation = authorityGeneration
+        guard await bindWorldOwner(generation: generation) != nil,
+              canEnroll, generation == authorityGeneration else { return false }
         return await controller.enroll(ticket: ticket, name: name, confirmed: true)
     }
 
@@ -140,8 +198,10 @@ final class AnchorDeviceExecutionAccess {
     func pollNow() async -> Bool {
         guard canPoll, !controller.isBusy, let enrollmentID = deviceID else { return false }
         let generation = authorityGeneration
+        guard let owner = await bindWorldOwner(generation: generation),
+              authorized(enrollmentID: enrollmentID, generation: generation), !controller.isBusy else { return false }
         return await controller.poll(capabilities: AnchorDeviceCommands.fallbackCapabilities) { [weak self] job in
-            guard let self, job.verifiedOwnerFingerprint != nil, self.authorized(enrollmentID: enrollmentID, generation: generation) else {
+            guard let self, job.verifiedOwnerFingerprint == owner, self.authorized(enrollmentID: enrollmentID, generation: generation) else {
                 return ICloudExecutionOutcome(state: .rejected, errorCode: "consent_changed")
             }
             let result = await self.executeNative(job, enrollmentID, { self.authorized(enrollmentID: enrollmentID, generation: generation) })
@@ -152,6 +212,20 @@ final class AnchorDeviceExecutionAccess {
             case .indeterminate(let code): return ICloudExecutionOutcome(state: .indeterminate, errorCode: code)
             }
         }
+    }
+
+    private func bindWorldOwner(generation: UUID) async -> String? {
+        if let worldOwnerFingerprint { return worldOwnerFingerprint }
+        let observed = await readOwnerFingerprint()
+        guard authorityGeneration == generation, !Task.isCancelled, isReachable,
+              !isSuspended, !revocationRequested else { return nil }
+        guard let observed, worldOwnerFingerprint == nil || worldOwnerFingerprint == observed else {
+            ownerVerificationFailed = true
+            return nil
+        }
+        worldOwnerFingerprint = observed
+        ownerVerificationFailed = false
+        return observed
     }
 
     private func authorized(enrollmentID: String, generation: UUID) -> Bool {
@@ -166,6 +240,7 @@ final class AnchorDeviceExecutionAccess {
         // Disable new claims synchronously and across process restarts even if
         // a cancelled poll takes time to hand its durable receipt to the SDK.
         authorityGeneration = UUID()
+        cancelAccountRevalidation()
         revocationRequested = true
         defaults.set(true, forKey: Self.revocationKey)
         controller.cancelCurrentOperation()
