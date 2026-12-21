@@ -163,7 +163,14 @@ struct AnchorNativeExecutionAdapterTests {
             issuedAt: .now, expiresAt: .now.addingTimeInterval(100), expectedSessionID: nil,
             args: try AnchorDeviceCommand.Arguments.decode(try json(body), action: .createBlock))
         let initial = AnchorDeviceReceipt(command: direct, controller: fixture.controller)
-        #expect(try fixture.spool.withExclusiveAccess { try fixture.spool.claim(initial) })
+        try fixture.spool.withExclusiveAccess {
+            let reserved = try fixture.spool.claim(initial)
+            let fallback = try command(.createBlock, id: blockedCommandID, args: body)
+            let count = try fixture.container.mainContext.fetchCount(FetchDescriptor<PlanBlock>())
+            #expect(reserved)
+            #expect(call(fixture, fallback) == .indeterminate("execution_unconfirmed"))
+            #expect(count == 0)
+        }
         #expect(call(fixture, try command(.createBlock, id: blockedCommandID, args: body)) == .indeterminate("execution_unconfirmed"))
         #expect(try fixture.container.mainContext.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
         let created = try applied(call(fixture, try command(.createBlock, args: body)))

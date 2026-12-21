@@ -179,8 +179,11 @@ struct AnchorNativeExecutionAdapter {
             }
         } catch {
             // The mutation may have committed before terminal receipt storage
-            // or serialization failed. Never signal definite rejection then.
-            return executionStarted ? .indeterminate(AnchorCommandError.interrupted.rawValue)
+            // or serialization failed. A contended shared lock could also
+            // belong to an in-flight direct command with this same UUID.
+            // Never signal definite rejection in either case.
+            return executionStarted || error is AnchorDeviceReceiptSpool.LockFailure
+                ? .indeterminate(AnchorCommandError.interrupted.rawValue)
                 : .rejected((error as? AnchorCommandError ?? .save).rawValue)
         }
     }

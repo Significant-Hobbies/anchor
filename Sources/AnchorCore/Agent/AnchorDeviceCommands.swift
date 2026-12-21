@@ -517,6 +517,8 @@ struct AnchorDeviceReceiptSpool {
         var hadIssue = false
     }
 
+    enum LockFailure: Error { case busy }
+
     static func ownerFingerprint(_ owner: String) -> String {
         SHA256.hash(data: Data(owner.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -603,7 +605,9 @@ struct AnchorDeviceReceiptSpool {
         let descriptor = open(lock.path, O_CREAT | O_RDWR, 0o600)
         guard descriptor >= 0 else { throw AnchorCommandError.save }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let failure = errno
             close(descriptor)
+            if failure == EWOULDBLOCK || failure == EAGAIN { throw LockFailure.busy }
             throw AnchorCommandError.save
         }
         return descriptor

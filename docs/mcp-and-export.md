@@ -159,7 +159,8 @@ argument contracts. A native block read returns the committed millisecond
 planner metadata as direct iCloud, without private details or integration IDs.
 The native executor, version checks, empty-capture protection and linked
 reminder handling are shared with the direct command path. A stable command
-UUID cannot execute twice across the two transports. Large planner receipts
+UUID cannot execute twice on the same device across the two transports. A
+contended receipt lock reports an unconfirmed result. Large planner receipts
 return at most 250 affected UUIDs and retain the complete affected count.
 Direct iCloud remains the journal's source and ordinary cloud reads are
 unchanged; the fallback currently supports exact native block and device-state
