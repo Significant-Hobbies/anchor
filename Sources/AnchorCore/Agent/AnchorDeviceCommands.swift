@@ -59,6 +59,44 @@ public final class AnchorDeviceCommands {
     /// A later unlocked app world can use the stored consent after owner check.
     public func suspend() { isSuspended = true }
 
+    /// Bind the already-open persistent world to the current native Apple
+    /// owner. Only the opaque hash is used locally by the fallback lifecycle.
+    public func fallbackOwnerFingerprint() async -> String? {
+        guard !isSuspended, identityAvailable, AnchorNativeExecutionAdapter.mayUseStore(context.container),
+              let owner = try? await currentOwner(), !isSuspended, !Task.isCancelled else { return nil }
+        return AnchorDeviceReceiptSpool.ownerFingerprint(owner)
+    }
+
+    /// The independently enrolled device-execution transport uses the same
+    /// native executor and device identity as the private CloudKit queue.
+    /// Its caller has already verified the enrolled Apple owner and reserved
+    /// the server job. Recheck local authority after the native account lookup.
+    public func executeFallback(tool: String, argsJSON: String, expiresAt: Date,
+                                enrollmentID: String, verifiedOwnerFingerprint: String?,
+                                authorized: @MainActor () -> Bool) async -> AnchorNativeExecutionResult {
+        guard !isSuspended, identityAvailable, authorized(), !Task.isCancelled,
+              AnchorNativeExecutionAdapter.mayUseStore(context.container),
+              let generation = AnchorNativeExecutionAdapter.generation(for: enrollmentID),
+              let verifiedOwnerFingerprint else {
+            return .rejected(AnchorCommandError.consent.rawValue)
+        }
+        guard let owner = try? await currentOwner(), !isSuspended, !Task.isCancelled, authorized(),
+              AnchorDeviceReceiptSpool.ownerFingerprint(owner) == verifiedOwnerFingerprint,
+              consent == nil || consent?.owner == owner else {
+            return .rejected(AnchorCommandError.consent.rawValue)
+        }
+        do {
+            let spool = try AnchorDeviceReceiptSpool(owner: owner, deviceID: deviceID)
+            return AnchorNativeExecutionAdapter(context: context, controller: controller,
+                deviceID: deviceID, generation: generation, spool: spool, linkedReminderMutation: linkedReminderMutation)
+                .execute(tool: tool, argsJSON: argsJSON, expiresAt: expiresAt) {
+                    !isSuspended && !Task.isCancelled && authorized()
+                }
+        } catch {
+            return .rejected(AnchorCommandError.save.rawValue)
+        }
+    }
+
     private func hasAuthority(_ current: AnchorDeviceConsent) -> Bool {
         !isSuspended && consent == current
     }
@@ -479,6 +517,7 @@ struct AnchorDeviceReceiptSpool {
     let pendingDirectory: URL
     let deliveredDirectory: URL
     let quarantineDirectory: URL
+    let fallbackDirectory: URL
     private let deviceID: UUID
 
     struct PendingBatch {
@@ -486,16 +525,23 @@ struct AnchorDeviceReceiptSpool {
         var hadIssue = false
     }
 
+    enum LockFailure: Error { case busy }
+
+    static func ownerFingerprint(_ owner: String) -> String {
+        SHA256.hash(data: Data(owner.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     init(owner: String, deviceID: UUID, base: URL? = nil) throws {
         self.deviceID = deviceID
         let root = try base ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                        appropriateFor: nil, create: true)
-        let digest = SHA256.hash(data: Data(owner.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = Self.ownerFingerprint(owner)
         let directory = root.appending(path: "AnchorDeviceReceipts").appending(path: digest).appending(path: deviceID.uuidString)
         pendingDirectory = directory.appending(path: "Pending")
         deliveredDirectory = directory.appending(path: "Delivered")
         quarantineDirectory = directory.appending(path: "Quarantined")
-        for path in [pendingDirectory, deliveredDirectory, quarantineDirectory] {
+        fallbackDirectory = directory.appending(path: "Fallback")
+        for path in [pendingDirectory, deliveredDirectory, quarantineDirectory, fallbackDirectory] {
             try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
         }
@@ -506,22 +552,50 @@ struct AnchorDeviceReceiptSpool {
     }
 
     func claim(_ receipt: AnchorDeviceReceipt) throws -> Bool {
+        try reserve(receipt, in: pendingDirectory)
+    }
+
+    private func reserve(_ receipt: AnchorDeviceReceipt, in directory: URL) throws -> Bool {
         guard receipt.targetDeviceID == deviceID, receipt.status == .unconfirmed else { throw AnchorCommandError.stale }
-        let pending = path(receipt, in: pendingDirectory)
-        guard !FileManager.default.fileExists(atPath: path(receipt, in: deliveredDirectory).path),
-              !FileManager.default.fileExists(atPath: path(receipt, in: quarantineDirectory).path) else { return false }
+        let reserved = path(receipt, in: directory)
+        guard ![pendingDirectory, deliveredDirectory, quarantineDirectory, fallbackDirectory].contains(where: {
+            FileManager.default.fileExists(atPath: path(receipt, in: $0).path)
+        }) else { return false }
         // Publish only a fully written and synchronized file. link is exclusive
         // and cannot replace an existing marker for the same command ID.
-        let temporary = pendingDirectory.appending(path: ".claim-" + UUID().uuidString + ".tmp")
+        let temporary = directory.appending(path: ".claim-" + UUID().uuidString + ".tmp")
         defer { try? FileManager.default.removeItem(at: temporary) }
         try JSONEncoder.sorted.encode(receipt).write(to: temporary, options: .withoutOverwriting)
         try synchronize(temporary)
-        if link(temporary.path, pending.path) != 0 {
+        if link(temporary.path, reserved.path) != 0 {
             if errno == EEXIST { return false }
             throw AnchorCommandError.save
         }
-        try synchronizeDirectory(pendingDirectory)
+        try synchronizeDirectory(directory)
         return true
+    }
+
+    /// The server claim already belongs to this device. A second local marker
+    /// coordinates command identity across both transports but must never be
+    /// delivered as a CloudKit queue receipt. The shared lock prevents both
+    /// transports from reserving one command concurrently.
+    @MainActor func executeFallbackReserved(_ initial: AnchorDeviceReceipt,
+                                            authorize: () -> Bool,
+                                            apply: () -> AnchorDeviceReceipt) throws -> AnchorDeviceReceipt? {
+        try withExclusiveAccess {
+            guard authorize() else { throw AnchorCommandError.consent }
+            guard try reserve(initial, in: fallbackDirectory) else { return nil }
+            guard authorize() else { throw AnchorCommandError.consent }
+            let receipt = apply()
+            let file = path(receipt, in: fallbackDirectory)
+            guard receipt.commandID == initial.commandID, receipt.targetDeviceID == initial.targetDeviceID,
+                  receipt.consentGeneration == initial.consentGeneration, receipt.action == initial.action else {
+                throw AnchorCommandError.stale
+            }
+            try JSONEncoder.sorted.encode(receipt).write(to: file, options: .atomic)
+            try synchronize(file)
+            return receipt
+        }
     }
 
     func complete(_ receipt: AnchorDeviceReceipt) throws {
@@ -539,7 +613,9 @@ struct AnchorDeviceReceiptSpool {
         let descriptor = open(lock.path, O_CREAT | O_RDWR, 0o600)
         guard descriptor >= 0 else { throw AnchorCommandError.save }
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let failure = errno
             close(descriptor)
+            if failure == EWOULDBLOCK || failure == EAGAIN { throw LockFailure.busy }
             throw AnchorCommandError.save
         }
         return descriptor

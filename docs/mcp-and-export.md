@@ -143,6 +143,34 @@ classification remain in the native store. The native service validates
 unstarted standalone blocks, protects linked records and execution history, and
 reconciles only eligible future ordinary recurring occurrences.
 
+### Device execution fallback
+
+Settings → Connected apps → Device execution is a separate, explicit device
+enrollment. While the Mac process is running, or the iPhone/iPad is active, an
+enrolled device can receive signed requests if the direct iCloud route is
+unavailable. The enrolled Apple owner, current app access and persistent store
+must be valid before an operation runs. Turning it off stops local claims
+immediately; revocation can be retried if connectivity is interrupted.
+An Apple Account change invalidates outstanding requests. An open world can
+resume only after a fresh check matches the owner already bound to it;
+an inactive device defers this check until it is active. If the owner differs,
+is unknown or cannot be verified, quit and reopen Anchor before enabling
+execution again.
+
+The fallback supports `anchor_get_native_state`, `anchor_get_native_plan_block`
+by exact UUID, and `anchor_execute_command` using the preceding action and
+argument contracts. A native block read returns the committed millisecond
+`updatedAt` value as `expectedUpdatedAt` for later edits. It exposes the same
+planner metadata as direct iCloud, without private details or integration IDs.
+The native executor, version checks, empty-capture protection and linked
+reminder handling are shared with the direct command path. A stable command
+UUID cannot execute twice on the same device across the two transports. A
+contended receipt lock reports an unconfirmed result. Large planner receipts
+return at most 250 affected UUIDs and retain the complete affected count.
+Direct iCloud remains the journal's source and ordinary cloud reads are
+unchanged; the fallback currently supports exact native block and device-state
+reads plus the listed native planner and timer commands.
+
 ## Export formats
 
 `.xlsx`, sessions CSV, distractions CSV, day-plan CSV, schedule-change CSV, and
