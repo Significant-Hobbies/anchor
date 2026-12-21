@@ -73,7 +73,12 @@ struct AnchorDeviceExecutionSettings: View {
                 }
             }
 
-            if let error = access.lastError {
+            if access.ownerVerificationFailed {
+                Text("Anchor could not verify this device’s private iCloud store and Apple Account. Check iCloud and try again.")
+                    .font(AnchorTypography.detail)
+                    .foregroundStyle(theme.negative)
+                    .accessibilityIdentifier("anchor.settings.device-execution.owner-error")
+            } else if let error = access.lastError {
                 Text(error == .enrollmentRequired ? "Enroll this device to enable device execution." : error.localizedDescription)
                     .font(AnchorTypography.detail)
                     .foregroundStyle(theme.negative)

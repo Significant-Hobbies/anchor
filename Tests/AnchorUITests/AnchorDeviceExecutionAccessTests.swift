@@ -226,7 +226,7 @@ struct AnchorDeviceExecutionAccessTests {
         #expect(!access.canEnroll && executions == 1)
     }
 
-    @Test("Unknown, unavailable or canceled account revalidation stays suspended")
+    @Test("Unknown, unavailable or torn-down account revalidation stays suspended")
     func failedAccountRevalidation() async throws {
         let suite = "AnchorExecutionUnknownOwnerTests-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -249,7 +249,7 @@ struct AnchorDeviceExecutionAccessTests {
         #expect(await access.enroll(ticket: "fixture", name: "Fixture", confirmed: true))
         access.accountChanged()
         await waitFor { waiting != nil }
-        access.updateReachability(false)
+        access.suspend()
         waiting?.resume(returning: initialOwner)
         waiting = nil
         await Task.yield()
@@ -279,6 +279,62 @@ struct AnchorDeviceExecutionAccessTests {
         inaccessible.accountChanged()
         await waitFor { !inaccessible.isRevalidatingAccount }
         #expect(inaccessible.isSuspended && !inaccessible.isReachable)
+    }
+
+    @Test("Inactive or repeated account events defer and supersede proof without claiming on stale authority")
+    func deferredAccountRevalidation() async throws {
+        let suite = "AnchorExecutionDeferredOwnerTests-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = Controller()
+        let owner = String(repeating: "d", count: 64)
+        var lookups = 0
+        var pending: [CheckedContinuation<String?, Never>] = []
+        let access = AnchorDeviceExecutionAccess(controller: controller, defaults: defaults, ownerFingerprint: {
+            lookups += 1
+            if lookups == 1 { return owner }
+            return await withCheckedContinuation { pending.append($0) }
+        }) { _, _, _ in
+            Issue.record("A pending account proof authorized a job")
+            return .indeterminate("unexpected")
+        }
+        defer {
+            access.suspend()
+            for continuation in pending { continuation.resume(returning: nil) }
+        }
+        access.updateReachability(true)
+        await awaitRefresh(controller)
+        #expect(await access.enroll(ticket: "fixture", name: "Fixture", confirmed: true))
+        access.updateReachability(false)
+        access.accountChanged()
+        #expect(access.isSuspended && !access.isRevalidatingAccount && lookups == 1)
+        #expect(!(await access.pollNow()))
+
+        access.updateReachability(true)
+        await waitFor { pending.count == 1 }
+        #expect(access.isSuspended && access.isRevalidatingAccount)
+        access.accountChanged()
+        await waitFor { pending.count == 2 }
+        let superseded = try #require(pending.first)
+        pending.removeFirst()
+        superseded.resume(returning: String(repeating: "e", count: 64))
+        await Task.yield()
+        #expect(access.isSuspended && access.isRevalidatingAccount)
+
+        access.updateReachability(false)
+        #expect(access.isSuspended && !access.isRevalidatingAccount)
+        let inactive = try #require(pending.first)
+        pending.removeFirst()
+        inactive.resume(returning: owner)
+        await Task.yield()
+        access.updateReachability(true)
+        await waitFor { pending.count == 1 }
+        #expect(!(await access.pollNow()))
+        let active = try #require(pending.first)
+        pending.removeFirst()
+        active.resume(returning: owner)
+        await waitFor { !access.isRevalidatingAccount }
+        #expect(lookups == 4 && !access.isSuspended && access.isReachable)
     }
 }
 #endif

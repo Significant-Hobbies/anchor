@@ -46,7 +46,8 @@ final class AnchorDeviceExecutionAccess {
     private(set) var revocationRequested: Bool
     private(set) var isRevoking = false
     private(set) var isRevalidatingAccount = false
-    private var ownerVerificationFailed = false
+    private var accountRevalidationPending = false
+    private(set) var ownerVerificationFailed = false
 
     convenience init(commands: AnchorDeviceCommands, defaults: UserDefaults = .standard) {
         self.init(controller: ICloudDeviceExecutionController(product: .anchor), defaults: defaults,
@@ -75,12 +76,13 @@ final class AnchorDeviceExecutionAccess {
     var deviceID: String? { controller.executionDeviceID }
     var lastConnectedAt: Date? { controller.lastExecutionCheck }
     var isBusy: Bool { controller.isBusy }
-    var lastError: ICloudRenewalError? { controller.lastError ?? (ownerVerificationFailed ? .appleAccountUnavailable : nil) }
+    var lastError: ICloudRenewalError? { controller.lastError }
 
     var stateLabel: String {
         if revocationRequested || state == .revocationPending { return "Off · finish revocation" }
-        if isRevalidatingAccount { return "Checking Apple Account…" }
+        if isRevalidatingAccount || accountRevalidationPending { return "Checking Apple Account…" }
         if isSuspended { return "Quit and reopen Anchor to verify Apple Account" }
+        if ownerVerificationFailed { return "Device access needs attention" }
         if lastError == .accountMismatch { return "Apple Account needs attention" }
         switch state {
         case .notEnrolled: return isBusy ? "Checking device access…" : "Connect this device"
@@ -103,7 +105,11 @@ final class AnchorDeviceExecutionAccess {
             authorityGeneration = UUID()
             cancelAccountRevalidation()
         }
-        guard !isSuspended, reachable != isReachable else { return }
+        if isSuspended {
+            if reachable { startAccountRevalidation() }
+            return
+        }
+        guard reachable != isReachable else { return }
         authorityGeneration = UUID()
         isReachable = reachable
         if reachable {
@@ -132,6 +138,7 @@ final class AnchorDeviceExecutionAccess {
         requestedReachability = false
         isSuspended = true
         isReachable = false
+        accountRevalidationPending = false
         cancelAccountRevalidation()
         stopPolling()
     }
@@ -141,22 +148,32 @@ final class AnchorDeviceExecutionAccess {
     /// proven unchanged. A different or unavailable owner requires reopening
     /// the native store; a fresh enrollment alone cannot authorize stale data.
     func accountChanged() {
-        let previousOwner = worldOwnerFingerprint
-        let mayRevalidate = isReachable && !isSuspended && !revocationRequested && !isRevoking
+        // A superseding notification or a later active scene may verify a
+        // known owner afresh. Once an actual lookup mismatches or fails, this
+        // world remains suspended and cannot attempt to bind a different owner.
+        let mayRevalidate = worldOwnerFingerprint != nil && (!isSuspended || accountRevalidationPending) &&
+            !revocationRequested && !isRevoking
         authorityGeneration = UUID()
-        let generation = authorityGeneration
         isSuspended = true
         isReachable = false
         stopPolling()
         cancelAccountRevalidation()
-        guard mayRevalidate, let previousOwner else { return }
+        accountRevalidationPending = mayRevalidate
+        startAccountRevalidation()
+    }
+
+    private func startAccountRevalidation() {
+        guard accountRevalidationPending, !isRevalidatingAccount, requestedReachability,
+              !revocationRequested, !isRevoking, let previousOwner = worldOwnerFingerprint else { return }
+        let generation = authorityGeneration
+        let lookup = readOwnerFingerprint
         isRevalidatingAccount = true
         accountRevalidationTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let observed = await self.readOwnerFingerprint()
-            guard self.authorityGeneration == generation, !Task.isCancelled else { return }
+            let observed = await lookup()
+            guard let self, self.authorityGeneration == generation, !Task.isCancelled else { return }
             self.isRevalidatingAccount = false
             self.accountRevalidationTask = nil
+            self.accountRevalidationPending = false
             guard observed == previousOwner, self.worldOwnerFingerprint == previousOwner,
                   self.requestedReachability, !self.revocationRequested, !self.isRevoking else { return }
             self.ownerVerificationFailed = false
@@ -240,6 +257,7 @@ final class AnchorDeviceExecutionAccess {
         // Disable new claims synchronously and across process restarts even if
         // a cancelled poll takes time to hand its durable receipt to the SDK.
         authorityGeneration = UUID()
+        accountRevalidationPending = false
         cancelAccountRevalidation()
         revocationRequested = true
         defaults.set(true, forKey: Self.revocationKey)
