@@ -253,10 +253,13 @@ struct AnchorDeviceCommandExecutor {
     /// unsaved user edit, including a pending deletion.
     private func ensureSavedContext() throws {
         guard context.hasChanges else { return }
-        let changed = context.changedModelsArray + context.insertedModelsArray
-        guard !changed.isEmpty, changed.allSatisfy({ $0 is MachineActivityDay }),
-              context.deletedModelsArray.isEmpty else { throw AnchorCommandError.unsaved }
+        guard Self.hasOnlyAutomaticPresenceChanges(in: context) else { throw AnchorCommandError.unsaved }
         do { try context.save() } catch { throw AnchorCommandError.unsaved }
+    }
+
+    static func hasOnlyAutomaticPresenceChanges(in context: ModelContext) -> Bool {
+        let changed = context.changedModelsArray + context.insertedModelsArray
+        return !changed.isEmpty && changed.allSatisfy { $0 is MachineActivityDay } && context.deletedModelsArray.isEmpty
     }
 
     private func executeFocus(_ command: AnchorDeviceCommand) throws {

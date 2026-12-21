@@ -16,6 +16,7 @@ public struct SettingsScreen: View {
     @Environment(AnchorICloudSyncStatus.self) private var iCloudStatus: AnchorICloudSyncStatus?
     @Environment(AnchorDeviceCommands.self) private var deviceCommands: AnchorDeviceCommands?
     @Environment(ICloudDeviceRenewalController.self) private var iCloudRenewal: ICloudDeviceRenewalController?
+    @Environment(AnchorDeviceExecutionAccess.self) private var deviceExecution: AnchorDeviceExecutionAccess?
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse)
     private var preferences: [AnchorPreferences]
     @State private var detail: Detail?
@@ -46,6 +47,7 @@ public struct SettingsScreen: View {
         case calendar = "Calendars"
         case reminders = "Apple Reminders"
         case assistant = "ChatGPT access"
+        case deviceExecution = "Device execution"
         case projects = "Projects & tags"
         case patterns = "Patterns & replacements"
         #if os(macOS)
@@ -109,6 +111,10 @@ public struct SettingsScreen: View {
                             case .assistant:
                                 if let iCloudRenewal {
                                     AnchorAssistantAccessSettings(renewal: iCloudRenewal)
+                                }
+                            case .deviceExecution:
+                                if let deviceExecution {
+                                    AnchorDeviceExecutionSettings(access: deviceExecution)
                                 }
                             case .privacy:
                                 privacyPreferences
@@ -197,6 +203,14 @@ public struct SettingsScreen: View {
                     detail = .assistant
                 }
                 .accessibilityIdentifier("anchor.settings.chatgpt-access")
+            }
+            if let deviceExecution {
+                PreferenceDivider()
+                PreferenceActionRow(systemImage: "desktopcomputer", title: Detail.deviceExecution.rawValue,
+                                    detail: deviceExecution.stateLabel) {
+                    detail = .deviceExecution
+                }
+                .accessibilityIdentifier("anchor.settings.device-execution")
             }
             if let deviceCommands {
                 PreferenceDivider()

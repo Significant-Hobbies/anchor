@@ -30,6 +30,7 @@ public final class AnchorAppWorld {
     fileprivate let iCloudStatus: AnchorICloudSyncStatus?
     public let deviceCommands: AnchorDeviceCommands?
     public let iCloudRenewal: ICloudDeviceRenewalController?
+    let deviceExecution: AnchorDeviceExecutionAccess?
     public let navigation: AnchorNavigationModel
     fileprivate let remindersCoordinator: RemindersSyncCoordinator
     @ObservationIgnored private var renewalPhase: ScenePhase = .background
@@ -86,13 +87,15 @@ public final class AnchorAppWorld {
         let reminders = RemindersSyncCoordinator()
         remindersCoordinator = reminders
         let privateICloudAvailable = result.kind == .persistent && !CloudKitSchemaSeed.isRequested && !DemoData.isRequested
-        deviceCommands = privateICloudAvailable
+        let commands = privateICloudAvailable
             ? AnchorDeviceCommands(context: result.container.mainContext, controller: focusController,
                                    linkedReminderMutation: { [weak reminders] block, mutation in
                 guard let reminders else { throw RemindersSyncError.accessDenied }
                 try reminders.prepareLinkedMutation(block, mutation: mutation)
             }) : nil
+        deviceCommands = commands
         iCloudRenewal = privateICloudAvailable ? ICloudDeviceRenewalController(product: .anchor) : nil
+        deviceExecution = commands.map { AnchorDeviceExecutionAccess(commands: $0) }
 
         #if os(macOS)
         machineActivityMonitor = MachineActivityMonitor(
@@ -137,6 +140,11 @@ public final class AnchorAppWorld {
     /// must not cancel an enrollment in another active window.
     public func updateRenewalActivity(_ phase: ScenePhase) {
         renewalPhase = phase
+        #if os(macOS)
+        deviceExecution?.updateReachability(true)
+        #else
+        deviceExecution?.updateReachability(phase == .active)
+        #endif
         if phase == .background {
             stopRenewal()
         } else if phase == .active, renewalTask == nil {
@@ -168,12 +176,14 @@ public final class AnchorAppWorld {
     }
 
     private func renewalAccountChanged() {
+        deviceExecution?.suspend()
         stopRenewal()
         if renewalPhase == .active { startRenewal() }
     }
 
     public func suspendConnectedAccess() {
         deviceCommands?.suspend()
+        deviceExecution?.suspend()
         renewalPhase = .background
         stopRenewal()
         #if os(macOS)
@@ -241,6 +251,7 @@ public struct AnchorProductRoot: View {
             .environment(world.iCloudStatus)
             .environment(world.deviceCommands)
             .environment(world.iCloudRenewal)
+            .environment(world.deviceExecution)
             .task {
                 world.importPlannerData()
             }
