@@ -34,10 +34,6 @@ extension ModelContext {
     }
 }
 
-extension Notification.Name {
-    static let plannerCheckInsChanged = Notification.Name("anchor.planner.check-ins.changed")
-}
-
 extension PlannerCheckIn {
     init(block: PlanBlock) {
         self.init(id: block.id, title: block.title, plannedStart: block.plannedStart,

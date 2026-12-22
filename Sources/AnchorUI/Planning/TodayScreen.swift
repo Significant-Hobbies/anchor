@@ -74,6 +74,12 @@ public struct TodayScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in
             if scenePhase == .active { loadChecklist() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .threeThingsChanged)) { _ in
+            if scenePhase == .active { loadPriorities() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .actualEntriesChanged)) { _ in
+            if scenePhase == .active { loadRecordedSchedule() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in
             guard scenePhase == .active else { return }
             loadChecklist()

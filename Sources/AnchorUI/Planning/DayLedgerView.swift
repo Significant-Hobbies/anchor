@@ -4,10 +4,6 @@ import CoreData
 import SwiftData
 import SwiftUI
 
-extension Notification.Name {
-    static let actualEntriesChanged = Notification.Name("anchor.actual-entries.changed")
-}
-
 struct DayLedgerView: View {
     let day: Date
     let blocks: [PlanBlock]

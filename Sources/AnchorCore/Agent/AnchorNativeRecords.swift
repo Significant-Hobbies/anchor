@@ -9,12 +9,12 @@ import SwiftData
 struct AnchorNativeRecords {
     enum Kind: String, Codable, CaseIterable {
         case savedTag, project, goal, planBlock, scheduleTemplate, focusSession, distraction
-        case habitCompletion, dayPlanConfirmation, preferences, machineActivityDay, divergenceEvent
+        case habitCompletion, dayPlanConfirmation, preferences, machineActivityDay, divergenceEvent, actualEntry, plannerCheckIn
 
         var isDated: Bool {
             switch self {
             case .planBlock, .focusSession, .distraction, .habitCompletion, .dayPlanConfirmation,
-                 .machineActivityDay, .divergenceEvent: true
+                 .machineActivityDay, .divergenceEvent, .actualEntry, .plannerCheckIn: true
             default: false
             }
         }
@@ -160,6 +160,12 @@ struct AnchorNativeRecords {
                 rows = try fetch(FetchDescriptor<DivergenceEvent>(predicate: #Predicate { $0.occurredAt >= start && $0.occurredAt < end },
                     sortBy: [SortDescriptor(\.occurredAt, order: .reverse), SortDescriptor(\.id)]), query: query, project: Self.row)
             }
+        case .actualEntry:
+            guard let url = Self.plannerStoreURL(context.container) else { throw AnchorCommandError.protected }
+            rows = try DayLedgerStore(storeURL: url, container: context.container).agentRows(query: query, interval: interval)
+        case .plannerCheckIn:
+            guard let url = Self.plannerStoreURL(context.container) else { throw AnchorCommandError.protected }
+            rows = try PlannerCheckInStore(storeURL: url, container: context.container).agentRows(query: query, interval: interval)
         }
         if query.id != nil {
             guard rows.count == 1 else { throw AnchorCommandError.reference }
@@ -223,19 +229,19 @@ struct AnchorNativeRecords {
         return DailyChecklist.date(forKey: key, calendar: calendar) == nil ? nil : key
     }
 
-    private static func row(id: UUID, fields: [String: Any]) throws -> [String: Any] {
+    static func row(id: UUID, fields: [String: Any]) throws -> [String: Any] {
         let snapshot: [String: Any] = ["id": id.uuidString, "data": fields]
         return ["id": id.uuidString, "version": try version(snapshot), "data": fields]
     }
 
-    private static func date(_ value: Date?) -> Any {
+    static func date(_ value: Date?) -> Any {
         guard let value else { return NSNull() }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: value)
     }
 
-    private static func uuid(_ value: UUID?) -> Any { value?.uuidString as Any? ?? NSNull() }
+    static func uuid(_ value: UUID?) -> Any { value?.uuidString as Any? ?? NSNull() }
 
     private static func tagIDs(_ values: [String]) -> [String] {
         values.compactMap { UUID(uuidString: $0)?.uuidString }

@@ -230,15 +230,7 @@ struct LogTimeSheet: View {
             if block == nil || notesChanged { target.recordedNotes = details }
             target.kind = kind
         }
-        target.actualStartedAt = start
-        if stillHappening {
-            target.actualEndedAt = nil
-            target.state = .inProgress
-        } else {
-            target.actualEndedAt = end
-            target.state = .completed
-        }
-        target.updatedAt = now
+        target.recordManualTime(start: start, end: stillHappening ? nil : end, updatedAt: now)
         do {
             try context.save()
             // A recorded span edited on the timetable also updates an existing

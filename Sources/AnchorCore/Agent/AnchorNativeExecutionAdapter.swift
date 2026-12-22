@@ -14,7 +14,7 @@ public enum AnchorNativeExecutionResult: Equatable, Sendable {
 @MainActor
 struct AnchorNativeExecutionAdapter {
     static let capabilities = ["anchor_get_native_state", "anchor_get_native_plan_block", "anchor_get_native_records",
-                               "anchor_get_three_things", "anchor_get_checklist", "anchor_execute_command"]
+                               "anchor_get_three_things", "anchor_get_checklist", "anchor_get_planner_day", "anchor_execute_command"]
 
     let context: ModelContext
     let controller: FocusController
@@ -109,6 +109,17 @@ struct AnchorNativeExecutionAdapter {
             } catch {
                 return .rejected((error as? AnchorCommandError ?? .save).rawValue)
             }
+        case "anchor_get_planner_day":
+            guard Set(object.keys).isSubset(of: ["day", "timeZone", "habitID"]), let day = object["day"] as? String,
+                  let zone = object["timeZone"] as? String, let query = try? JSONDecoder().decode(PlannerDayQuery.self, from: data),
+                  !object.keys.contains("habitID") || query.habitID != nil else { return .rejected(AnchorCommandError.invalidArguments.rawValue) }
+            guard canReadCommittedState else { return .rejected(AnchorCommandError.unsaved.rawValue) }
+            do {
+                let commands = try AnchorPlannerDayCommands.make(context: ModelContext(context.container), dayKey: day, timeZone: zone)
+                return .read(try Self.encode(commands.read(habitID: query.habitID)))
+            } catch {
+                return .rejected((error as? AnchorCommandError ?? .save).rawValue)
+            }
         case "anchor_execute_command":
             let command: AnchorDeviceCommand
             do {
@@ -121,6 +132,10 @@ struct AnchorNativeExecutionAdapter {
         default:
             return .rejected(AnchorCommandError.invalidArguments.rawValue)
         }
+    }
+
+    private struct PlannerDayQuery: Decodable {
+        let habitID: UUID?
     }
 
     private struct ChecklistQuery: Decodable {

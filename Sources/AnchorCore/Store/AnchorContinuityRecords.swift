@@ -121,8 +121,9 @@ struct AnchorContinuityRecords {
         return (records, Transaction(latest: latest, migrated: migrated))
     }
 
-    func transaction<T>(in domain: Domain, keys: [String]? = nil, _ edit: (inout Transaction) throws -> T) throws -> T {
-        let context = ModelContext(container)
+    func transaction<T>(in domain: Domain, keys: [String]? = nil, context suppliedContext: ModelContext? = nil,
+                        save: Bool = true, _ edit: (inout Transaction) throws -> T) throws -> T {
+        let context = suppliedContext ?? ModelContext(container)
         let (records, initial) = try snapshot(in: domain, keys: keys, context: context)
         var transaction = initial
         let name = domain.rawValue
@@ -140,7 +141,7 @@ struct AnchorContinuityRecords {
         for record in records where record.payload != nil && transaction.latest[record.key]?.payload == nil {
             context.delete(record)
         }
-        if context.hasChanges { try context.save() }
+        if save, context.hasChanges { try context.save() }
         return result
     }
 

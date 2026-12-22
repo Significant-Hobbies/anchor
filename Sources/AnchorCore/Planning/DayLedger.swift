@@ -163,6 +163,106 @@ public struct DayLedgerStore {
         }
     }
 
+    #if !os(watchOS)
+    @MainActor func agentRows(query: AnchorNativeRecords.Query, interval: DateInterval?) throws -> [[String: Any]] {
+        guard let continuity else { throw AnchorCommandError.protected }
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorCommandError.save }
+        let entries = try continuity.inspect(in: .actuals) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.entries), retainConflicts: true)
+            return try transaction.payloads.values.map { try JSONDecoder().decode(DayLedgerEntry.self, from: $0) }
+        }
+        let matches: [DayLedgerEntry]
+        if let id = query.id {
+            matches = entries.filter { $0.id == id }
+        } else {
+            guard let interval else { throw AnchorCommandError.invalidArguments }
+            matches = entries.filter { $0.end > interval.start && $0.start < interval.end }.sorted {
+                if $0.start != $1.start { return $0.start > $1.start }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+        }
+        return try matches.dropFirst(query.offset ?? 0).prefix(query.id == nil ? (query.limit ?? 10) + 1 : 2).map(Self.agentRow)
+    }
+
+    @MainActor private static func agentRow(_ entry: DayLedgerEntry) throws -> [String: Any] {
+        try AnchorNativeRecords.row(id: entry.id, fields: ["title": entry.title,
+            "start": AnchorNativeRecords.date(entry.start), "end": AnchorNativeRecords.date(entry.end),
+            "sourcePlanID": AnchorNativeRecords.uuid(entry.sourcePlanID)])
+    }
+
+    @MainActor func applyAgent(_ command: AnchorDeviceCommand) throws -> [UUID] {
+        guard let continuity, let id = command.args.entryID else { throw AnchorCommandError.protected }
+        let args = command.args
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorCommandError.save }
+        return try continuity.transaction(in: .actuals) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.entries), retainConflicts: true)
+            let key = id.uuidString
+            let current = try transaction.payloads[key].map { try JSONDecoder().decode(DayLedgerEntry.self, from: $0) }
+            if try transaction.legacyAlternates.contains(where: { try JSONDecoder().decode(DayLedgerEntry.self, from: $0).id == id }) {
+                throw AnchorCommandError.protected
+            }
+            if command.action == .createActualEntry {
+                guard !transaction.containsVersion(for: key) else { throw AnchorCommandError.stale }
+                let entry = DayLedgerEntry(id: id, title: args.title!.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           start: args.startedAt!, end: args.endedAt!)
+                transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
+                return [id]
+            }
+            guard let current else { throw AnchorCommandError.reference }
+            guard try Self.agentRow(current)["version"] as? String == args.expectedVersion else { throw AnchorCommandError.stale }
+            if command.action == .deleteActualEntry {
+                // Deleting an unseen reflection from ChatGPT would discard
+                // private content the safe projection cannot describe.
+                guard current.notes.isEmpty else { throw AnchorCommandError.protected }
+                transaction.put(nil, for: key)
+                return [id]
+            }
+            var updated = current
+            updated.title = args.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            updated.start = args.startedAt!
+            updated.end = args.endedAt!
+            guard updated != current else { return [] }
+            transaction.put(try AnchorContinuityRecords.encode(updated), for: key)
+            return [id]
+        }
+    }
+
+    @MainActor func hasActualIdentity(_ id: UUID) throws -> Bool {
+        guard let continuity else { throw AnchorCommandError.protected }
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorCommandError.save }
+        let key = id.uuidString
+        return try continuity.inspect(in: .actuals, keys: [key]) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.entries.filter { $0.id == id }), retainConflicts: true)
+            return transaction.containsVersion(for: key)
+        }
+    }
+
+    /// Stage an existing independent Review copy in the same local save as
+    /// an edited timetable log. Never create an unsolicited reflection copy.
+    @MainActor func stageLinkedTimeLog(id: UUID, title: String, titleChanged: Bool, start: Date, end: Date,
+                                       context: ModelContext) throws {
+        guard let continuity else { throw AnchorCommandError.protected }
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorCommandError.save }
+        let key = id.uuidString
+        try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.entries.filter { $0.id == id }), retainConflicts: true)
+            guard let payload = transaction.payloads[key] else { return }
+            if try transaction.legacyAlternates.contains(where: { try JSONDecoder().decode(DayLedgerEntry.self, from: $0).id == id }) {
+                throw AnchorCommandError.protected
+            }
+            var entry = try JSONDecoder().decode(DayLedgerEntry.self, from: payload)
+            if titleChanged { entry.title = title }
+            entry.start = start
+            entry.end = end
+            transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
+        }
+    }
+    #endif
+
     private func legacyPayloads(_ entries: [DayLedgerEntry]) throws -> [String: Data] {
         try Dictionary(entries.map { ($0.id.uuidString, try AnchorContinuityRecords.encode($0)) },
                        uniquingKeysWith: { first, _ in first })
