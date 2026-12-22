@@ -156,7 +156,10 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
       const page = await store.scanPage(owner, after, kinds);
       if (!page.length) break;
       for (const row of page) {
-        if (row.payload === null) continue;
+        if (row.payload === null) {
+          if (!anchorPolicy.canDelete(row.kind)) invalid();
+          continue;
+        }
         liveKeys.add(`${row.kind}/${row.id}`);
         switch (row.kind) {
           case 'focusSession':
@@ -208,6 +211,16 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
         if (prior?.data.sessionID !== (next?.sessionID ?? undefined) && (prior?.data.sessionID || next?.sessionID)) {
           throw new HostedJournalError('protected_record', 'A timer-linked block cannot be reassigned.');
         }
+        if (prior?.data.sessionID && next && (prior.data.actualStartedAt !== next.actualStartedAt || prior.data.actualEndedAt !== next.actualEndedAt || prior.data.stateRaw !== next.stateRaw)) {
+          throw new HostedJournalError('protected_record', 'Use the logical timer operation for timer-linked history.');
+        }
+        if (prior && next) {
+          const before = prior.data.integrationProtection, after = next.integrationProtection;
+          if ((before === 'calendar' && !['calendar','both'].includes(after)) ||
+              (before === 'reminder' && !['reminder','both'].includes(after)) || (before === 'both' && after !== 'both')) {
+            throw new HostedJournalError('protected_record', 'Native integration protection cannot be silently removed.');
+          }
+        }
         if (next === null && prior && (prior.data.sessionID !== null || prior.data.integrationProtection !== 'none')) {
           throw new HostedJournalError('protected_record', 'A linked block requires a semantic native operation.');
         }
@@ -219,6 +232,11 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
         const {kindRaw: _kind, kindConfidence: _confidence, kindIsUserSet: _lock, handledAt: _handled, tagIDStrings: _tags, ...before} = prior.data;
         const {kindRaw: _newKind, kindConfidence: _newConfidence, kindIsUserSet: _newLock, handledAt: _newHandled, tagIDStrings: _newTags, ...after} = next;
         if (JSON.stringify(before) !== JSON.stringify(after) || (prior.data.kindIsUserSet && !next.kindIsUserSet)) invalid();
+      }
+      if (record.kind === 'checklistItem') {
+        const prior = await live(owner, store, 'checklistItem', record.id);
+        const next = parsePayload({...record,kind:'checklistItem'});
+        if (prior && (!next || prior.data.kind !== next.kind || (prior.data.archived && !next.archived))) invalid();
       }
       if (record.kind === 'checklistCheck' || record.kind === 'checklistNumber') {
         if (record.payload === null) continue;

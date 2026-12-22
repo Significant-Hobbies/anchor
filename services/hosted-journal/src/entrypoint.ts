@@ -18,6 +18,7 @@ export class AnchorHostedJournalEntrypoint extends WorkerEntrypoint<AnchorHosted
   erase(principal:HostedPrincipal,input:unknown){return this.#service().erase(principal,input);}
   authorizeMcp(principal:HostedPrincipal,input:unknown){return this.#service().authorizeMcp(principal,input);}
   revokeMcp(principal:HostedPrincipal,input:unknown){return this.#service().revokeMcp(principal,input);}
+  revokeReplicaMcp(principal:HostedPrincipal,input:unknown){return this.#service().revokeReplicaMcp(principal,input);}
   tool(principal:HostedPrincipal,input:unknown){return this.#service().tool(principal,input);}
 }
 export default {fetch(){return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});}};

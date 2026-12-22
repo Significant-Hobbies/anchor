@@ -27,9 +27,9 @@ const activate=z.strictObject({grant,epoch,count:z.number().int().min(1).max(20_
 const commit=z.strictObject({grant,epoch,requestId:z.uuid(),mutations:z.array(z.strictObject({...nativeRecord,expectedVersion:z.uuid().nullable()})).min(1).max(20)});
 const changes=z.strictObject({grant,epoch,cursor:z.number().int().safe().nonnegative(),limit:z.number().int().min(1).max(20)});
 const semantic=z.strictObject({grant,epoch,name:z.enum(['anchor_hosted_execute','anchor_hosted_timer_command']),arguments:z.record(z.string(),z.unknown())});
-const terminal=z.strictObject({grant,epoch});
-const authorizeMcp=z.strictObject({grant,epoch,expectedConsentRevision:revision});
-const erase=z.strictObject({grant,epoch,sequence:z.number().int().safe().nonnegative(),count:z.number().int().min(0).max(20_000),digest:key});
+const terminal=z.strictObject({grant,epoch,confirm:z.literal(true)});
+const authorizeMcp=z.strictObject({grant,epoch,expectedConsentRevision:revision,confirm:z.literal(true)});
+const erase=z.strictObject({grant,epoch,confirm:z.literal(true),sequence:z.number().int().safe().nonnegative(),count:z.number().int().min(0).max(20_000),digest:key});
 const bearer=z.string().min(1).max(16_384);
 const tool=z.strictObject({epoch,consentRevision:revision,authorization:bearer,name:z.enum([
   'anchor_hosted_get_record','anchor_hosted_list_records','anchor_hosted_execute','anchor_hosted_timer_status','anchor_hosted_timer_command',
@@ -175,10 +175,21 @@ export class AnchorHostedRuntime {
       if(!(await verifyAnchorGrant(principal,input.authorization,this.env,this.testKeys))?.write)throw new HostedJournalError('insufficient_scope',messages.insufficient_scope!);
       const owner=await journal.store.authority(principal);
       this.fence(owner,input.epoch);
-      if(owner.mcp_allowed===0){await journal.store.assertUnchanged(owner);return authorityResult(owner);}
+      if(owner.mcp_allowed===0){
+        if(owner.consent_revision!==input.expectedConsentRevision+1)throw new HostedJournalError('conflict',messages.conflict!);
+        await journal.store.assertUnchanged(owner);return authorityResult(owner);
+      }
       if(owner.consent_revision!==input.expectedConsentRevision)throw new HostedJournalError('conflict',messages.conflict!);
       await journal.store.revoke(owner,'mcp');
       return authorityResult(await journal.store.authority(principal));
+    });
+  }
+  revokeReplicaMcp(principal:HostedPrincipal,raw:unknown) {
+    return this.run(principal,true,async journal=>{
+      const input=parse(z.strictObject({authorization:bearer,epoch,requestId:key,deviceId:key,expectedNativeRevision:revision}),raw);
+      if(!(await verifyAnchorGrant(principal,input.authorization,this.env,this.testKeys))?.write)throw new HostedJournalError('insufficient_scope',messages.insufficient_scope!);
+      const {authorization:_authorization,...change}=input;
+      return journal.grants.change(principal,{...change,operation:'revoke'},()=>{});
     });
   }
   tool(principal:HostedPrincipal,raw:unknown) {
