@@ -1,0 +1,21 @@
+{
+  "name": "anchor-hosted-journal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit && vitest run",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "significant-hobbies-hub": "git+https://github.com/Significant-Hobbies/significanthobbies.git#c31ed6b456f4d5e5f672560788225e5ecb05757b",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261019.1",
+    "miniflare": "5.20261019.2-beta",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  },
+  "engines": { "node": ">=22" }
+}
