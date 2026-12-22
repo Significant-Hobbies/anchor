@@ -448,8 +448,25 @@ import SwiftData
         var applied = false
         await perform(allowRejectedAction: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
+            var wireArguments = arguments
+            if name == "anchor_hosted_execute", let action = arguments["action"] as? String {
+                if action == "save_time_log", let privateNote, !privateNote.isEmpty {
+                    wireArguments["privateDeletionProtected"] = true
+                }
+                if [
+                    "delete_plan_block", "delete_time_log", "delete_actual_entry", "save_schedule_template",
+                    "archive_schedule_template", "reconcile_schedule_template",
+                ].contains(action), arguments["preservePrivate"] as? Bool == true {
+                    guard let privateSync else { throw WorkspaceError.missingDraft }
+                    // The explicit native action is allowed to remove safe
+                    // parents only after the private annotation copy is durable
+                    // and its owner-bound encrypted iCloud sync has succeeded.
+                    try await privateSync.sync(captureLocalEdits: true)
+                    try Task.checkCancellation()
+                }
+            }
             _ = try await replication.semantic(
-                name: name, arguments: arguments, confirmed: true, privateNote: privateNote)
+                name: name, arguments: wireArguments, confirmed: true, privateNote: privateNote)
             applied = true
             try await synchronizeActive(initial: false)
         }
@@ -547,20 +564,12 @@ import SwiftData
         guard confirmed, !isBusy, status == .ready else { return }
         await perform(allowRejectedAction: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
-            var remaining = true
-            var batches = 0
-            while remaining {
-                try Task.checkCancellation()
-                let receipt = try await replication.semantic(
-                    name: "anchor_hosted_execute",
-                    arguments: [
-                        "action": "materialize_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
-                        "day": day, "timeZone": timeZone,
-                    ], confirmed: true)
-                remaining = receipt.records.count == 20
-                batches += 1
-                guard batches <= 1000 else { throw AnchorHostedReplicaLedger.LedgerError.batchLimit }
-            }
+            _ = try await replication.semantic(
+                name: "anchor_hosted_execute",
+                arguments: [
+                    "action": "materialize_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                    "day": day, "timeZone": timeZone,
+                ], confirmed: true)
             try await synchronizeActive(initial: false)
         }
     }
@@ -619,6 +628,9 @@ import SwiftData
         public let capturePending: Bool
     }
     public func logicalTimerState() throws -> LogicalTimerState {
+        // This continuity domain is not a SwiftData @Query. Observe completed
+        // sync so timer-only changes refresh even without a session-row write.
+        _ = lastSync
         guard let container else { throw HostedJournalError.nativeAccessDisabled }
         let records = try AnchorContinuityRecords(container: container).inspect(in: .hostedTimerState, keys: ["active"])
         { $0.payloads }
@@ -654,6 +666,18 @@ import SwiftData
             message = "Restoring your hosted planner and history…"
         }
         if ledger.pendingSemantic != nil { _ = try await replication.retryPendingSemantic() }
+        var materializationBatches = 0
+        while let next = ledger.materializationContinuation {
+            try Task.checkCancellation()
+            _ = try await replication.semantic(
+                name: "anchor_hosted_execute",
+                arguments: [
+                    "action": "materialize_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                    "day": next.day, "timeZone": next.timeZone,
+                ], confirmed: true)
+            materializationBatches += 1
+            guard materializationBatches <= 1000 else { throw AnchorHostedReplicaLedger.LedgerError.batchLimit }
+        }
         guard let replicaURL = applier.container.configurations.first?.url else { throw WorkspaceError.sourceNotReady }
         let projection = AnchorHostedProjection(container: applier.container, storeURL: replicaURL)
         let privateAnnotations = AnchorPrivateAnnotations(container: applier.container)

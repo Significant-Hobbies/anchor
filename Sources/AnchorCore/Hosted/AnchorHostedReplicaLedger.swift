@@ -73,6 +73,11 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         let sequence: Int64
         let logicalTimer: Bool?
         let deviceEffectsConfirmed: Bool?
+        var hasMore: Bool? = nil
+    }
+    struct MaterializationContinuation: Codable, Equatable {
+        let day: String
+        let timeZone: String
     }
     private struct State: Codable {
         let ownerFingerprint: String
@@ -93,6 +98,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         var pendingCommit: CommitRequest?
         var rejectedCommitCode: String?
         var pendingSemantic: SemanticRequest?
+        var materializationContinuation: MaterializationContinuation?
         var appliedPrivateSemanticNote: PrivateSemanticNote?
         var rejectedPrivateSemanticNotes: [PrivateSemanticNote] = []
         var pendingPage: AnchorHostedReplicaPage?
@@ -109,6 +115,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     var rejectedCommitCode: String? { state.rejectedCommitCode }
     var pendingPage: AnchorHostedReplicaPage? { state.pendingPage }
     var pendingSemantic: SemanticRequest? { state.pendingSemantic }
+    var materializationContinuation: MaterializationContinuation? { state.materializationContinuation }
     var appliedPrivateSemanticNote: PrivateSemanticNote? { state.appliedPrivateSemanticNote }
     var bootstrapComplete: Bool { state.bootstrapComplete }
     var bootstrapReady: Bool { state.bootstrapReady }
@@ -405,6 +412,12 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
             draft = nil
         }
         guard state.appliedPrivateSemanticNote == nil else { throw LedgerError.pendingRequest }
+        if let continuation = state.materializationContinuation {
+            guard name == "anchor_hosted_execute", arguments["action"] as? String == "materialize_day",
+                arguments["day"] as? String == continuation.day,
+                arguments["timeZone"] as? String == continuation.timeZone
+            else { throw LedgerError.pendingRequest }
+        }
         let reservation = SemanticRequest(name: name, requestId: requestID, bytes: bytes, privateSemanticNote: draft)
         if let pending = state.pendingSemantic {
             guard pending == reservation else { throw LedgerError.pendingRequest }
@@ -428,9 +441,21 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         } else if receipt.logicalTimer != nil || receipt.deviceEffectsConfirmed != nil {
             throw LedgerError.inconsistentReceipt
         }
+        guard let wire = try JSONSerialization.jsonObject(with: pending.bytes) as? [String: Any],
+            let arguments = wire["arguments"] as? [String: Any]
+        else { throw LedgerError.inconsistentReceipt }
+        let materialization =
+            pending.name == "anchor_hosted_execute" && arguments["action"] as? String == "materialize_day"
+        guard materialization == (receipt.hasMore != nil) else { throw LedgerError.inconsistentReceipt }
         // No optimistic local write occurred for a semantic command. Its
         // versions enter the replica only through the ordered, applied feed.
         var next = state
+        if materialization {
+            guard let day = arguments["day"] as? String, let timeZone = arguments["timeZone"] as? String,
+                let hasMore = receipt.hasMore
+            else { throw LedgerError.inconsistentReceipt }
+            next.materializationContinuation = hasMore ? .init(day: day, timeZone: timeZone) : nil
+        }
         if let draft = pending.privateSemanticNote {
             let id = draft.recordID.uuidString.lowercased()
             guard
@@ -449,6 +474,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         }
         var next = state
         if let draft = state.pendingSemantic?.privateSemanticNote { next.rejectedPrivateSemanticNotes.append(draft) }
+        next.materializationContinuation = nil
         next.pendingSemantic = nil
         try persist(next)
     }

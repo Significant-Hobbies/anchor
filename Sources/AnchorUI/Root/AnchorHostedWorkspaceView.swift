@@ -44,71 +44,7 @@ public struct AnchorHostedWorkspaceView: View {
         self.onDirectRestore = onDirectRestore
     }
     public var body: some View {
-        Group {
-            if let container = workspace.container, workspace.status == .ready {
-                HostedJournalContent(workspace: workspace, onRevoke: { showRevoke = true }).modelContainer(container)
-                    .anchorAppearance().environment(\.anchorHostedReplicaMode, true)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.lg) {
-                        Text("Hosted Anchor journal").font(AnchorTypography.pageTitle)
-                        Text(workspace.message).foregroundStyle(.secondary)
-                        if workspace.isBusy { ProgressView() }
-                        switch workspace.status {
-                        case .needsEnrollment:
-                            Text(
-                                "Use an enrollment code from Anchor in ChatGPT. Your planner and history will sync through the hosted journal. Private notes continue through your private iCloud."
-                            ).font(.subheadline).foregroundStyle(.secondary)
-                            SecureField("Enrollment code", text: $ticket).textContentType(.oneTimeCode)
-                            Button("Connect this device") {
-                                let code = ticket.trimmingCharacters(in: .whitespacesAndNewlines)
-                                ticket = ""
-                                Task { await workspace.enroll(ticket: code, confirmed: true) }
-                            }.buttonStyle(.borderedProminent).disabled(
-                                ticket.trimmingCharacters(in: .whitespacesAndNewlines).count != 64)
-                        case .staging:
-                            if workspace.snapshotCount > 0 {
-                                ProgressView(
-                                    value: Double(workspace.stagedCount), total: Double(workspace.snapshotCount))
-                                Text("\(workspace.stagedCount) of \(workspace.snapshotCount) records staged").font(
-                                    .caption)
-                            }
-                            if workspace.canActivate {
-                                Button("Activate hosted journal") { showActivation = true }.buttonStyle(
-                                    .borderedProminent)
-                            } else {
-                                Button("Stage and verify journal") { Task { await workspace.stage() } }.buttonStyle(
-                                    .borderedProminent)
-                            }
-                            Button("Cancel migration", role: .destructive) { showAbort = true }
-                        case .suspended:
-                            if let draft = workspace.rejectedLocalDraft {
-                                Text("Your unsynced edits and private annotations are preserved on this device.").font(
-                                    .subheadline
-                                ).foregroundStyle(.secondary)
-                                ShareLink(item: draft) {
-                                    Label("Keep a copy of unsynced edits", systemImage: "square.and.arrow.up")
-                                }
-                                Button("Reload hosted journal") { showConflictRecovery = true }.buttonStyle(
-                                    .borderedProminent)
-                            } else {
-                                Button("Reconnect") { Task { await workspace.restore() } }.buttonStyle(
-                                    .borderedProminent)
-                                Button("Forget revoked device") {
-                                    Task { await workspace.clearRetiredDevice(confirmed: true) }
-                                }
-                                Button("Cancel unactivated migration", role: .destructive) { showAbort = true }
-                            }
-                        case .bootstrapping, .checking:
-                            Button("Try again") { Task { await workspace.restore() } }.buttonStyle(.bordered)
-                        case .directRestored:
-                            Button("Return to private iCloud") { onDirectRestore() }.buttonStyle(.borderedProminent)
-                        case .ready: EmptyView()
-                        }
-                    }.padding(Space.lg).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
-                }.disabled(workspace.isBusy)
-            }
-        }.task(id: scenePhase) {
+        workspaceContent.task(id: scenePhase) {
             guard scenePhase == .active else { return }
             if workspace.status != .ready { await workspace.restore() }
             while !Task.isCancelled {
@@ -143,6 +79,71 @@ public struct AnchorHostedWorkspaceView: View {
                 "Anchor retains this device’s unsynced draft and private notes. The new replica will show the changes accepted by the hosted journal."
             )
         }
+    }
+
+    @ViewBuilder private var workspaceContent: some View {
+        Group {
+            if let container = workspace.container, workspace.status == .ready {
+                HostedJournalContent(workspace: workspace, onRevoke: { showRevoke = true }).modelContainer(container)
+                    .anchorAppearance().environment(\.anchorHostedReplicaMode, true)
+            } else {
+                statusContent
+            }
+        }
+    }
+
+    private var statusContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.lg) {
+                Text("Hosted Anchor journal").font(AnchorTypography.pageTitle)
+                Text(workspace.message).foregroundStyle(.secondary)
+                if workspace.isBusy { ProgressView() }
+                switch workspace.status {
+                case .needsEnrollment:
+                    Text(
+                        "Use an enrollment code from Anchor in ChatGPT. Your planner and history will sync through the hosted journal. Private notes continue through your private iCloud."
+                    ).font(.subheadline).foregroundStyle(.secondary)
+                    SecureField("Enrollment code", text: $ticket).textContentType(.oneTimeCode)
+                    Button("Connect this device") {
+                        let code = ticket.trimmingCharacters(in: .whitespacesAndNewlines)
+                        ticket = ""
+                        Task { await workspace.enroll(ticket: code, confirmed: true) }
+                    }.buttonStyle(.borderedProminent).disabled(
+                        ticket.trimmingCharacters(in: .whitespacesAndNewlines).count != 64)
+                case .staging:
+                    if workspace.snapshotCount > 0 {
+                        ProgressView(value: Double(workspace.stagedCount), total: Double(workspace.snapshotCount))
+                        Text("\(workspace.stagedCount) of \(workspace.snapshotCount) records staged").font(.caption)
+                    }
+                    if workspace.canActivate {
+                        Button("Activate hosted journal") { showActivation = true }.buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Stage and verify journal") { Task { await workspace.stage() } }.buttonStyle(
+                            .borderedProminent)
+                    }
+                    Button("Cancel migration", role: .destructive) { showAbort = true }
+                case .suspended:
+                    if let draft = workspace.rejectedLocalDraft {
+                        Text("Your unsynced edits and private annotations are preserved on this device.").font(
+                            .subheadline
+                        ).foregroundStyle(.secondary)
+                        ShareLink(item: draft) {
+                            Label("Keep a copy of unsynced edits", systemImage: "square.and.arrow.up")
+                        }
+                        Button("Reload hosted journal") { showConflictRecovery = true }.buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Reconnect") { Task { await workspace.restore() } }.buttonStyle(.borderedProminent)
+                        Button("Forget revoked device") { Task { await workspace.clearRetiredDevice(confirmed: true) } }
+                        Button("Cancel unactivated migration", role: .destructive) { showAbort = true }
+                    }
+                case .bootstrapping, .checking:
+                    Button("Try again") { Task { await workspace.restore() } }.buttonStyle(.bordered)
+                case .directRestored:
+                    Button("Return to private iCloud") { onDirectRestore() }.buttonStyle(.borderedProminent)
+                case .ready: EmptyView()
+                }
+            }.padding(Space.lg).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
+        }.disabled(workspace.isBusy)
     }
 }
 
@@ -408,7 +409,9 @@ private struct HostedPlanner: View {
     @State private var placement: HostedHabitPlacement?
     @State private var confirmation: HostedDayConfirmationDraft?
     @State private var deleting: PlanBlock?
+    @State private var deletingVersion: String?
     @State private var archiveTemplate: ScheduleTemplate?
+    @State private var archiveVersion: String?
     @State private var confirmDelete = false
     @State private var confirmArchive = false
     @State private var showCopy = false
@@ -458,9 +461,16 @@ private struct HostedPlanner: View {
                                 Spacer()
                                 Button("Place") { openPlacement(habit) }.disabled(isPlaced(habit))
                                 Menu {
-                                    Button("Edit") { editingTemplate = HostedTemplateDraft(day: day, template: habit) }
+                                    Button("Edit") {
+                                        editingTemplate = HostedTemplateDraft(
+                                            day: day, template: habit,
+                                            expectedVersion: workspace.version(
+                                                kind: "scheduleTemplate", id: habit.id.uuidString.lowercased()))
+                                    }
                                     Button("Archive", role: .destructive) {
                                         archiveTemplate = habit
+                                        archiveVersion = workspace.version(
+                                            kind: "scheduleTemplate", id: habit.id.uuidString.lowercased())
                                         confirmArchive = true
                                     }
                                 } label: {
@@ -483,15 +493,29 @@ private struct HostedPlanner: View {
                             Spacer()
                             if editable(block) || manual(block) {
                                 if block.isUnplannedTimeLog {
-                                    Button("Edit") { editingLog = HostedTimeLogDraft(block: block) }
+                                    Button("Edit") {
+                                        editingLog = HostedTimeLogDraft(
+                                            block: block,
+                                            expectedVersion: workspace.version(
+                                                kind: "planBlock", id: block.id.uuidString.lowercased()),
+                                            expectedReviewVersion: workspace.version(
+                                                kind: "actualEntry", id: block.id.uuidString.lowercased()))
+                                    }
                                 } else {
-                                    Button("Edit") { editing = PlanDraft(block: block) }
+                                    Button("Edit") {
+                                        editing = PlanDraft(
+                                            block: block,
+                                            expectedVersion: workspace.version(
+                                                kind: "planBlock", id: block.id.uuidString.lowercased()))
+                                    }
                                     if let timer = try? workspace.logicalTimerState(), timer.sessionID == nil {
                                         Button("Focus") { start(block) }
                                     }
                                 }
                                 Button(role: .destructive) {
                                     deleting = block
+                                    deletingVersion = workspace.version(
+                                        kind: "planBlock", id: block.id.uuidString.lowercased())
                                     confirmDelete = true
                                 } label: {
                                     Image(systemName: "trash")
@@ -508,10 +532,17 @@ private struct HostedPlanner: View {
                             HStack {
                                 Text(template.title)
                                 Spacer()
-                                Button("Edit") { editingTemplate = HostedTemplateDraft(day: day, template: template) }
+                                Button("Edit") {
+                                    editingTemplate = HostedTemplateDraft(
+                                        day: day, template: template,
+                                        expectedVersion: workspace.version(
+                                            kind: "scheduleTemplate", id: template.id.uuidString.lowercased()))
+                                }
                                 Button("Apply") { reconcile(template) }
                                 Button("Archive", role: .destructive) {
                                     archiveTemplate = template
+                                    archiveVersion = workspace.version(
+                                        kind: "scheduleTemplate", id: template.id.uuidString.lowercased())
                                     confirmArchive = true
                                 }
                             }.padding(.vertical, Space.xs)
@@ -528,9 +559,13 @@ private struct HostedPlanner: View {
         ) { draft in HostedDayConfirmationEditor(workspace: workspace, draft: draft) }.sheet(isPresented: $showCopy) {
             HostedCopyDayEditor(workspace: workspace, source: day)
         }.confirmationDialog("Delete this entry?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { if let deleting { delete(deleting) } }
+            Button("Delete", role: .destructive) {
+                if let deleting, let deletingVersion { delete(deleting, version: deletingVersion) }
+            }
         }.confirmationDialog("Archive this recurring item?", isPresented: $confirmArchive, titleVisibility: .visible) {
-            Button("Archive", role: .destructive) { if let archiveTemplate { archive(archiveTemplate) } }
+            Button("Archive", role: .destructive) {
+                if let archiveTemplate, let archiveVersion { archive(archiveTemplate, version: archiveVersion) }
+            }
         }
     }
     private func editable(_ block: PlanBlock) -> Bool {
@@ -618,29 +653,32 @@ private struct HostedPlanner: View {
             }
         }
     }
-    private func delete(_ block: PlanBlock) {
-        guard let version = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()) else { return }
+    private func delete(_ block: PlanBlock, version: String) {
         Task {
             await workspace.semantic(
                 name: "anchor_hosted_execute",
                 arguments: [
                     "action": block.isUnplannedTimeLog ? "delete_time_log" : "delete_plan_block",
                     "requestId": UUID().uuidString.lowercased(), "confirm": true,
-                    "id": block.id.uuidString.lowercased(), "expectedVersion": version,
+                    "id": block.id.uuidString.lowercased(), "expectedVersion": version, "preservePrivate": true,
                 ], confirmed: true)
         }
     }
     private func reconcile(_ template: ScheduleTemplate) {
         templateAction(template, action: "reconcile_schedule_template")
     }
-    private func archive(_ template: ScheduleTemplate) { templateAction(template, action: "archive_schedule_template") }
-    private func templateAction(_ template: ScheduleTemplate, action: String) {
-        guard let version = workspace.version(kind: "scheduleTemplate", id: template.id.uuidString.lowercased()) else {
-            return
-        }
+    private func archive(_ template: ScheduleTemplate, version: String) {
+        templateAction(template, action: "archive_schedule_template", expectedVersion: version)
+    }
+    private func templateAction(_ template: ScheduleTemplate, action: String, expectedVersion: String? = nil) {
+        guard
+            let version = expectedVersion
+                ?? workspace.version(kind: "scheduleTemplate", id: template.id.uuidString.lowercased())
+        else { return }
         let args: [String: Any] = [
             "action": action, "requestId": UUID().uuidString.lowercased(), "confirm": true,
             "id": template.id.uuidString.lowercased(), "expectedVersion": version, "day": dayKey, "timeZone": dateZone,
+            "preservePrivate": true,
         ]
         Task { await workspace.semantic(name: "anchor_hosted_execute", arguments: args, confirmed: true) }
     }
@@ -649,6 +687,7 @@ private struct HostedPlanner: View {
 private struct PlanDraft: Identifiable {
     let id: UUID
     let existing: Bool
+    let expectedVersion: String?
     var title: String
     var start: Date
     var minutes: Int
@@ -658,6 +697,7 @@ private struct PlanDraft: Identifiable {
     init(day: Date) {
         id = UUID()
         existing = false
+        expectedVersion = nil
         title = ""
         start = day
         minutes = 25
@@ -665,9 +705,10 @@ private struct PlanDraft: Identifiable {
         flexibility = .flexible
         projectID = nil
     }
-    init(block: PlanBlock) {
+    init(block: PlanBlock, expectedVersion: String?) {
         id = block.id
         existing = true
+        self.expectedVersion = expectedVersion
         title = block.title
         start = block.plannedStart
         minutes = max(1, block.plannedSeconds / 60)
@@ -712,7 +753,7 @@ private struct HostedPlanEditor: View {
     }
     private func save() {
         let id = draft.id.uuidString.lowercased()
-        let version = workspace.version(kind: "planBlock", id: id)
+        let version = draft.expectedVersion
         guard !draft.existing || version != nil else { return }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -732,8 +773,11 @@ private struct HostedPlanEditor: View {
 private struct HostedTimeLogDraft: Identifiable {
     let id: UUID
     let existing: Bool
+    let expectedVersion: String?
     var title: String
     var notes: String
+    let originalNotes: String
+    let expectedReviewVersion: String?
     var start: Date
     var end: Date
     var ongoing: Bool
@@ -742,19 +786,25 @@ private struct HostedTimeLogDraft: Identifiable {
     init(day: Date) {
         id = UUID()
         existing = false
+        expectedVersion = nil
         title = ""
         notes = ""
+        originalNotes = ""
+        expectedReviewVersion = nil
         start = Calendar.current.isDateInToday(day) ? Date().addingTimeInterval(-900) : day
         end = start.addingTimeInterval(900)
         ongoing = false
         kind = .focus
         projectID = nil
     }
-    init(block: PlanBlock) {
+    init(block: PlanBlock, expectedVersion: String?, expectedReviewVersion: String?) {
         id = block.id
         existing = true
+        self.expectedVersion = expectedVersion
         title = block.title
         notes = block.recordedNotes
+        originalNotes = block.recordedNotes
+        self.expectedReviewVersion = expectedReviewVersion
         start = block.actualStartedAt ?? block.plannedStart
         end = block.actualEndedAt ?? Date()
         ongoing = block.actualEndedAt == nil
@@ -797,17 +847,19 @@ private struct HostedTimeEditor: View {
     }
     private func save() {
         let id = draft.id.uuidString.lowercased()
-        let version = workspace.version(kind: "planBlock", id: id)
+        let version = draft.expectedVersion
         guard !draft.existing || version != nil else { return }
         let args: [String: Any] = [
             "action": "save_time_log", "requestId": UUID().uuidString.lowercased(), "confirm": true, "id": id,
             "expectedVersion": version as Any? ?? NSNull(), "title": draft.title, "start": hostedISO(draft.start),
+            "expectedReviewVersion": draft.expectedReviewVersion as Any? ?? NSNull(),
             "end": draft.ongoing ? NSNull() : hostedISO(draft.end) as Any, "kindRaw": draft.kind.rawValue,
             "projectID": draft.projectID?.uuidString.lowercased() as Any? ?? NSNull(),
         ]
         Task {
             if await workspace.semantic(
-                name: "anchor_hosted_execute", arguments: args, confirmed: true, privateNote: draft.notes)
+                name: "anchor_hosted_execute", arguments: args, confirmed: true,
+                privateNote: draft.notes == draft.originalNotes ? nil : draft.notes)
             {
                 dismiss()
             }
@@ -818,6 +870,7 @@ private struct HostedTimeEditor: View {
 private struct HostedTemplateDraft: Identifiable {
     let id: UUID
     let existing: Bool
+    let expectedVersion: String?
     let day: Date
     var title: String
     var projectID: UUID?
@@ -831,6 +884,7 @@ private struct HostedTemplateDraft: Identifiable {
     init(day: Date, habit: Bool) {
         id = UUID()
         existing = false
+        expectedVersion = nil
         self.day = day
         title = ""
         projectID = nil
@@ -842,9 +896,10 @@ private struct HostedTemplateDraft: Identifiable {
         self.habit = habit
         suggested = habit
     }
-    init(day: Date, template: ScheduleTemplate) {
+    init(day: Date, template: ScheduleTemplate, expectedVersion: String?) {
         id = template.id
         existing = true
+        self.expectedVersion = expectedVersion
         self.day = day
         title = template.title
         projectID = template.projectID
@@ -911,7 +966,7 @@ private struct HostedTemplateEditor: View {
     }
     private func save() {
         let id = draft.id.uuidString.lowercased()
-        let version = workspace.version(kind: "scheduleTemplate", id: id)
+        let version = draft.expectedVersion
         guard !draft.existing || version != nil else { return }
         let parts = Calendar.current.dateComponents([.hour, .minute], from: draft.start)
         let minutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
@@ -922,7 +977,7 @@ private struct HostedTemplateEditor: View {
             "flexibilityRaw": draft.flexibility.rawValue, "startMinutesFromMidnight": minutes,
             "plannedSeconds": draft.minutes * 60, "weekdayMask": draft.weekdayMask, "isBehaviorHabit": draft.habit,
             "habitUsesSuggestedTime": draft.suggested, "day": hostedDayKey(draft.day),
-            "timeZone": TimeZone.current.identifier,
+            "timeZone": TimeZone.current.identifier, "preservePrivate": true,
         ]
         Task {
             if await workspace.semantic(name: "anchor_hosted_execute", arguments: args, confirmed: true) { dismiss() }

@@ -4,9 +4,7 @@ import SwiftData
 import Testing
 @testable import AnchorCore
 
-@Suite("Hosted Anchor approved projection")
-@MainActor
-struct AnchorHostedProjectionTests {
+@Suite("Hosted Anchor approved projection") @MainActor struct AnchorHostedProjectionTests {
     @Test func sourceSnapshotLeavesPrivateDataAndLegacyStoresIntact() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -18,8 +16,7 @@ struct AnchorHostedProjectionTests {
         let project = Project(name: "Public project fixture", notes: "PRIVATE_PROJECT", createdAt: date)
         let block = PlanBlock(
             projectID: project.id, title: "Planner fixture", details: "PRIVATE_PLAN", plannedStart: date,
-            plannedSeconds: 900,
-            behaviorPattern: .snacking, lifeDirection: .focus)
+            plannedSeconds: 900, behaviorPattern: .snacking, lifeDirection: .focus)
         block.externalEventKey = "PRIVATE_CALENDAR_ID"
         block.reminderExternalIdentifier = "PRIVATE_REMINDER_ID"
         let session = FocusSession(
@@ -72,6 +69,21 @@ struct AnchorHostedProjectionTests {
             snapshot.contains {
                 $0.kind == "planBlock" && $0.payload?.contains("\"integrationProtection\":\"both\"") == true
             })
+        for kind in ["planBlock", "actualEntry"] {
+            #expect(
+                snapshot.contains {
+                    $0.kind == kind && $0.payload?.contains("\"privateDeletionProtected\":true") == true
+                })
+        }
+        #expect(try AnchorHostedPrivateDeletionProtection.projected(hasPrivateContent: false, known: nil) == false)
+        #expect(
+            try AnchorHostedPrivateDeletionProtection.projected(
+                hasPrivateContent: false,
+                known: AnchorContinuityRecords.encode(AnchorHostedPrivateDeletionProtection.unknown)) == nil)
+        #expect(
+            try AnchorHostedPrivateDeletionProtection.projected(
+                hasPrivateContent: false,
+                known: AnchorContinuityRecords.encode(AnchorHostedPrivateDeletionProtection.protected)) == true)
         #expect(snapshot.contains { $0.kind == "checklistCheck" && $0.payload?.contains("\"checked\":true") == true })
         #expect(snapshot.contains { $0.kind == "plannerCheckIn" && $0.payload?.contains("Blocked") == true })
         #expect(snapshot.contains { $0.kind == "threeThing" && $0.payload?.contains("Priority fixture") == true })

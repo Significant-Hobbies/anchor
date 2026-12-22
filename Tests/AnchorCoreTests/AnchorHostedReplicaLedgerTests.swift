@@ -143,6 +143,45 @@ import Testing
         #expect(ledger.version(kind: "timerState", id: "active") == timer.version)
     }
 
+    @Test func recurrenceUsesExplicitContinuationReceipt() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        _ = try ledger.reserveSemantic(
+            name: "anchor_hosted_execute",
+            arguments: [
+                "action": "materialize_day", "requestId": uuid(), "confirm": true, "day": "2026-12-23",
+                "timeZone": "Asia/Kolkata",
+            ])
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.inconsistentReceipt) {
+            try ledger.acceptSemantic(
+                .init(state: "applied", records: [], sequence: 0, logicalTimer: nil, deviceEffectsConfirmed: nil))
+        }
+        try ledger.acceptSemantic(
+            .init(
+                state: "applied", records: [], sequence: 0, logicalTimer: nil, deviceEffectsConfirmed: nil,
+                hasMore: true))
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(ledger.materializationContinuation == .init(day: "2026-12-23", timeZone: "Asia/Kolkata"))
+        _ = try ledger.reserveSemantic(
+            name: "anchor_hosted_execute",
+            arguments: [
+                "action": "materialize_day", "requestId": uuid(), "confirm": true, "day": "2026-12-23",
+                "timeZone": "Asia/Kolkata",
+            ])
+        try ledger.acceptSemantic(
+            .init(
+                state: "applied", records: [], sequence: 0, logicalTimer: nil, deviceEffectsConfirmed: nil,
+                hasMore: false))
+        #expect(ledger.materializationContinuation == nil)
+        #expect(ledger.pendingSemantic == nil)
+    }
+
     @Test func semanticPrivateNotesNeverEnterSignedPayloadAndSurviveReceiptRestart() throws {
         let url = fixtureURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

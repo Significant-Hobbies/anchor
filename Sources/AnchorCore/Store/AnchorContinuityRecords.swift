@@ -24,7 +24,7 @@ public final class AnchorContinuityRecord {
 
 struct AnchorContinuityRecords {
     enum Domain: String {
-        case checklist, actuals, checkIns, preferences, threeThings, hostedPrivateRecovery, hostedTimerState, hostedIntegrationProtection, hostedPrivateAnnotations
+        case checklist, actuals, checkIns, preferences, threeThings, hostedPrivateRecovery, hostedTimerState, hostedIntegrationProtection, hostedPrivateAnnotations, hostedPrivateDeletionProtection
     }
 
     struct Version {

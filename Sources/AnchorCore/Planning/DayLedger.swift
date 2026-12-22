@@ -309,6 +309,7 @@ extension DayLedgerStore {
         guard let continuity else { throw AnchorHostedProjection.Error.invalidSource }
         let legacy = availableLegacy()
         guard !legacy.hasUnreadableFiles else { throw AnchorHostedProjection.Error.privateRecoveryRequired }
+        let protection = try continuity.inspect(in: .hostedPrivateDeletionProtection) { $0.payloads }
         return try continuity.inspect(in: .actuals) { transaction in
             transaction.importLegacy(try legacyPayloads(legacy.entries), retainConflicts: true)
             // Alternative private reflections remain in source storage. An
@@ -320,7 +321,12 @@ extension DayLedgerStore {
                 guard let value = values[key] else { return try AnchorHostedRecord(kind: "actualEntry", id: id.uuidString.lowercased(), fields: nil) }
                 let entry = try JSONDecoder().decode(DayLedgerEntry.self, from: value)
                 guard entry.id == id else { throw AnchorHostedProjection.Error.invalidSource }
-                return try AnchorHostedProjection.project(kind: "actualEntry", row: Self.agentRow(entry), modifiedAt: entry.end)
+                var row = try Self.agentRow(entry)
+                var fields = try AnchorHostedProjection.fields(row)
+                fields["privateDeletionProtected"] = try AnchorHostedPrivateDeletionProtection.projected(
+                    hasPrivateContent: !entry.notes.isEmpty, known: protection["actualEntry/" + id.uuidString.lowercased()])
+                row["data"] = fields
+                return try AnchorHostedProjection.project(kind: "actualEntry", row: row, modifiedAt: entry.end)
             }
         }
     }

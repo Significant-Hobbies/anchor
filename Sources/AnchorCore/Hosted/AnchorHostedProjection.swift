@@ -35,8 +35,26 @@ struct AnchorHostedRecord: Codable, Equatable, Sendable {
     }
 }
 
-@MainActor
-struct AnchorHostedProjection {
+/// Private note contents stay local/iCloud; only conservative deletion
+/// protection is included in the hosted structured graph. An imported
+/// missing field is distinct from a verified absence of content.
+enum AnchorHostedPrivateDeletionProtection: String, Codable {
+    case protected, clear, unknown
+
+    init(_ flag: Bool?) { self = flag.map { $0 ? .protected : .clear } ?? .unknown }
+
+    static func projected(hasPrivateContent: Bool, known: Data?) throws -> Bool? {
+        if hasPrivateContent { return true }
+        guard let known else { return false }
+        switch try JSONDecoder().decode(Self.self, from: known) {
+        case .protected: return true
+        case .clear: return false
+        case .unknown: return nil
+        }
+    }
+}
+
+@MainActor struct AnchorHostedProjection {
     enum Error: Swift.Error {
         case invalidSource, activeTimer, duplicateIdentity, tooManyRecords, privateRecoveryRequired
     }
@@ -67,8 +85,7 @@ struct AnchorHostedProjection {
         }
         var rows = [try AnchorHostedRecord(kind: "timerState", id: "active", fields: timer)]
         func append<T: PersistentModel>(
-            _ model: T.Type, kind: String, fieldProjection: (T) throws -> [String: Any],
-            modifiedAt: (T) -> Date?
+            _ model: T.Type, kind: String, fieldProjection: (T) throws -> [String: Any], modifiedAt: (T) -> Date?
         ) throws {
             for value in try context.fetch(FetchDescriptor<T>()) {
                 rows.append(try Self.project(kind: kind, row: fieldProjection(value), modifiedAt: modifiedAt(value)))
@@ -86,6 +103,9 @@ struct AnchorHostedProjection {
         let knownProtection = try AnchorContinuityRecords(container: container).inspect(
             in: .hostedIntegrationProtection
         ) { $0.payloads }
+        let privateProtection = try AnchorContinuityRecords(container: container).inspect(
+            in: .hostedPrivateDeletionProtection
+        ) { $0.payloads }
         try append(
             PlanBlock.self, kind: "planBlock",
             fieldProjection: { value in
@@ -100,6 +120,13 @@ struct AnchorHostedProjection {
                     value.reminderExternalIdentifier?.isEmpty == false || retained == "reminder" || retained == "both"
                 fields["integrationProtection"] =
                     calendar ? (reminder ? "both" : "calendar") : (reminder ? "reminder" : "none")
+                let hasPrivate =
+                    !value.details.isEmpty || !value.recordedNotes.isEmpty
+                    || value.retainedRecordedNotes.contains(where: { !$0.isEmpty }) || value.behaviorPatternRaw != nil
+                    || value.lifeDirectionRaw != nil
+                fields["privateDeletionProtected"] = try AnchorHostedPrivateDeletionProtection.projected(
+                    hasPrivateContent: hasPrivate,
+                    known: privateProtection["planBlock/" + value.id.uuidString.lowercased()])
                 row["data"] = fields
                 return row
             }, modifiedAt: { $0.updatedAt })
@@ -206,8 +233,8 @@ struct AnchorHostedProjection {
                 return try AnchorHostedRecord(
                     kind: "threeThing", id: "\(date)/\(slot)",
                     fields: [
-                        "day": date, "slot": slot,
-                        "thingID": thing.id.uuidString.lowercased(), "title": thing.title, "isDone": thing.isDone,
+                        "day": date, "slot": slot, "thingID": thing.id.uuidString.lowercased(), "title": thing.title,
+                        "isDone": thing.isDone,
                     ])
             }
         }

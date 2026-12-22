@@ -4,9 +4,7 @@ import SwiftData
 import Testing
 @testable import AnchorCore
 
-@Suite("Hosted Anchor local-only materialization")
-@MainActor
-struct AnchorHostedReplicaApplierTests {
+@Suite("Hosted Anchor local-only materialization") @MainActor struct AnchorHostedReplicaApplierTests {
     private func version(_ row: AnchorHostedRecord, payload: String? = nil) -> AnchorHostedVersionedRecord {
         .init(
             kind: row.kind, id: row.id, payload: payload ?? row.payload, version: UUID().uuidString.lowercased(),
@@ -54,6 +52,23 @@ struct AnchorHostedReplicaApplierTests {
         let blockRow = try #require(snapshot.first { $0.kind == "planBlock" })
         let sessionRow = try #require(snapshot.first { $0.kind == "focusSession" })
         let actualRow = try #require(snapshot.first { $0.kind == "actualEntry" })
+        // A replica which has only fetched the hosted graph must preserve
+        // the remote protection even before private iCloud notes arrive.
+        let secondaryURL = root.appending(path: "secondary.store")
+        let secondary = try AnchorHostedReplicaApplier(replicaURL: secondaryURL)
+        try secondary.apply(snapshot.map { version($0) })
+        let projectedSecondary = try AnchorHostedProjection(container: secondary.container, storeURL: secondaryURL)
+            .snapshot()
+        for kind in ["planBlock", "actualEntry"] {
+            #expect(
+                projectedSecondary.first { $0.kind == kind }?.payload?.contains("\"privateDeletionProtected\":true")
+                    == true)
+        }
+        #expect(
+            try ModelContext(secondary.container).fetch(FetchDescriptor<PlanBlock>()).first?.details.isEmpty == true)
+        #expect(
+            try DayLedgerStore(storeURL: secondaryURL, container: secondary.container).load().entries.first?.notes
+                .isEmpty == true)
         let updated = [
             try rewrite(projectRow, ["name": "Hosted project"]),
             try rewrite(blockRow, ["title": "Hosted block", "integrationProtection": "calendar"]),

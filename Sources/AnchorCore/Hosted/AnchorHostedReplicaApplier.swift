@@ -171,6 +171,8 @@ import SwiftData
                         value.isUnplannedTimeLog = try f.bool("isUnplannedTimeLog")
                         try persistIntegrationProtection(
                             id: row.id, value: f.string("integrationProtection"), context: context)
+                        try persistPrivateDeletionProtection(
+                            kind: kind, id: row.id, flag: f.optionalBool("privateDeletionProtected"), context: context)
                     }
                 case "habitCompletion":
                     var index = try Indexed<HabitCompletion>(context, key: \.id)
@@ -360,6 +362,10 @@ import SwiftData
             guard let value = values[key] as? Bool else { throw ApplyError.invalidRecord }
             return value
         }
+        func optionalBool(_ key: String) throws -> Bool? {
+            guard values[key] != nil else { return nil }
+            return try bool(key)
+        }
         func date(_ key: String) throws -> Date {
             let value = try string(key)
             let formatter = ISO8601DateFormatter()
@@ -404,6 +410,20 @@ import SwiftData
         try AnchorContinuityRecords(container: container).transaction(
             in: .hostedIntegrationProtection, keys: [id], context: context, save: false
         ) { $0.put(try value.map(AnchorContinuityRecords.encode), for: id) }
+    }
+    private func persistPrivateDeletionProtection(kind: String, id: String, flag: Bool?, context: ModelContext) throws {
+        let key = kind + "/" + id
+        try AnchorContinuityRecords(container: container).transaction(
+            in: .hostedPrivateDeletionProtection, keys: [key], context: context, save: false
+        ) { transaction in
+            // A stale local materialization must never downgrade known
+            // protection. Missing legacy fields remain unknown.
+            let previous = try transaction.payloads[key].map {
+                try JSONDecoder().decode(AnchorHostedPrivateDeletionProtection.self, from: $0)
+            }
+            let protection = previous == .protected ? .protected : AnchorHostedPrivateDeletionProtection(flag)
+            transaction.put(try AnchorContinuityRecords.encode(protection), for: key)
+        }
     }
     private func retainBlock(_ value: PlanBlock, context: ModelContext) throws {
         guard
@@ -519,6 +539,8 @@ import SwiftData
                         id: id, title: try f.string("title"), start: try f.date("start"), end: try f.date("end"),
                         notes: prior?.notes ?? "", sourcePlanID: try f.optionalUUID("sourcePlanID"))
                     transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
+                    try persistPrivateDeletionProtection(
+                        kind: kind, id: row.id, flag: f.optionalBool("privateDeletionProtected"), context: context)
                 case "plannerCheckIn":
                     let id = try identity(row)
                     let key = id.uuidString
