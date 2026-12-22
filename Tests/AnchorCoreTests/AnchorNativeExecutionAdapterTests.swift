@@ -689,5 +689,53 @@ struct AnchorNativeExecutionAdapterTests {
             "expectedUpdatedAt": timestamp(block.updatedAt), "expectedVersion": NSNull()])) == .rejected("invalid_arguments"))
     }
 
+    @Test("Safe native analytics uses the same aggregate math and never projects private notes or learned keywords")
+    func nativeAnalytics() throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let context = fixture.container.mainContext
+        let tag = SavedTag(name: "Fixture tag")
+        let project = Project(name: "Fixture work", notes: "PRIVATE-PROJECT")
+        let goal = Goal(title: "Fixture goal", notes: "PRIVATE-GOAL")
+        let start = Date().addingTimeInterval(-1200)
+        let session = FocusSession(goal: goal, intent: "Fixture", project: project, notes: "PRIVATE-SESSION",
+            tagIDStrings: [tag.id.uuidString, "PRIVATE-LEGACY-TAG"], plannedSeconds: 600, startedAt: start)
+        session.state = .finished
+        session.runningSince = nil
+        session.bankedSeconds = 600
+        session.endedAt = start.addingTimeInterval(600)
+        session.endReason = .completed
+        let distraction = Distraction(note: "PRIVATE-DISTRACTION", capturedAt: start.addingTimeInterval(100), session: session)
+        distraction.privateKeywords = ["PRIVATE-LEARNED-KEYWORD"]
+        distraction.kind = .notification
+        let machine = MachineActivityDay(day: start, activeSeconds: 20, trackedSeconds: 10)
+        context.insert(tag); context.insert(project); context.insert(goal); context.insert(session); context.insert(distraction); context.insert(machine)
+        try distraction.persistPrivateContent(in: context)
+        try context.save()
+        let from = timestamp(start.addingTimeInterval(-60)), to = timestamp(Date().addingTimeInterval(60))
+        func query(_ metric: String, limit: Int? = nil, offset: Int? = nil) throws -> [String: Any] {
+            var args: [String: Any] = ["from": from, "to": to, "timeZone": "UTC", "metric": metric]
+            args["limit"] = limit; args["offset"] = offset
+            let result = call(fixture, try json(args), tool: "anchor_get_native_analytics")
+            guard case .read(let raw) = result else { throw AnchorCommandError.save }
+            #expect(!raw.contains("PRIVATE-"))
+            return try object(raw)
+        }
+        let overview = try #require((try query("overview")["rows"] as? [[String: Any]])?.first)
+        #expect(overview["focusedSeconds"] as? Double == 600)
+        #expect(overview["sessionCount"] as? Int == 1 && overview["completedCount"] as? Int == 1)
+        #expect(overview["distractionCount"] as? Int == 1 && overview["completionRate"] as? Double == 1)
+        for metric in ["project", "tag", "goal", "distraction", "hour", "weekday", "day", "distractionTiming", "machinePresence"] {
+            #expect(try (query(metric)["rows"] as? [[String: Any]])?.isEmpty == false)
+        }
+        let tagRow = try #require((try query("tag")["rows"] as? [[String: Any]])?.first)
+        #expect(tagRow["label"] as? String == "Fixture tag")
+        let hours = try query("hour", limit: 5)
+        #expect((hours["rows"] as? [[String: Any]])?.count == 5 && hours["nextOffset"] as? Int == 5)
+        let next = try query("hour", limit: 5, offset: 5)
+        #expect((next["rows"] as? [[String: Any]])?.first?["hour"] as? Int == 5)
+        #expect(call(fixture, try json(["from": from,"to": to,"timeZone": "UTC","metric": "recurringKeywords"]), tool: "anchor_get_native_analytics") == .rejected("invalid_arguments"))
+    }
+
 }
 #endif
