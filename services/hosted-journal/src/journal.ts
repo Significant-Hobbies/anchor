@@ -6,6 +6,7 @@ import { anchorPolicy, anchorGraph, kinds, parsePayload, type AnchorKind, type P
 import { AnchorLogicalTimer } from './timer';
 import { AnchorReplicaGrants } from './replicas';
 import { AnchorHostedStructured } from './structured';
+import { AnchorHostedPlannerDay, plannerDayAction, plannerDayRead } from './planner-day';
 
 const uuid = z.string().refine(value => validUUID(value) && value === value.toLowerCase());
 const version = uuid;
@@ -22,6 +23,7 @@ export const journalAction = z.discriminatedUnion('action', [
   z.strictObject({...base, action:z.literal('save_goal'), title, ...style,
     themeRaw:z.enum(['building','writing','learning','planning','communication','admin','creative','other']).nullable()}),
   z.strictObject({...base, expectedVersion:version, action:z.literal('archive_metadata'), kind:z.enum(['savedTag','project','goal'])}),
+  z.strictObject({...base, expectedVersion:version, action:z.literal('restore_metadata'), kind:z.enum(['savedTag','project','goal'])}),
   z.strictObject({...base, action:z.literal('save_plan_block'), ...schedule}),
   z.strictObject({...base, expectedVersion:version, action:z.literal('delete_plan_block')}),
 ]);
@@ -48,6 +50,7 @@ export class AnchorHostedJournal {
   readonly timer: AnchorLogicalTimer;
   readonly grants: AnchorReplicaGrants;
   readonly structured: AnchorHostedStructured;
+  readonly plannerDay: AnchorHostedPlannerDay;
 
   constructor(db: D1Database, cipher: JournalCipher, private readonly clock: () => number = Date.now) {
     this.store = new HostedStore(db,cipher,'anchor',anchorPolicy);
@@ -55,6 +58,7 @@ export class AnchorHostedJournal {
     this.timer = new AnchorLogicalTimer(this.store,clock);
     this.grants = new AnchorReplicaGrants(db,this.store);
     this.structured = new AnchorHostedStructured(this.store,clock);
+    this.plannerDay = new AnchorHostedPlannerDay(this.store);
   }
 
   async authority(principal: HostedPrincipal, authorize: ReplicaAuthorization) {
@@ -95,7 +99,16 @@ export class AnchorHostedJournal {
 
   async execute(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization) {
     const parsed = journalAction.safeParse(raw);
-    if (!parsed.success) return this.structured.execute(principal,raw,authorize);
+    if (!parsed.success) {
+      const dayAction=plannerDayAction.safeParse(raw);
+      if (!dayAction.success) return this.structured.execute(principal,raw,authorize);
+      const input=dayAction.data,now=this.clock();
+      return this.store.mutate(principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
+        `anchor:request:${input.requestId}`,raw,async owner=>{
+          const writes=await this.plannerDay.plan(owner,input,now);
+          return {writes,result:{state:'applied' as const,records:writes.map(write=>write.record),sequence:owner.sequence+writes.length}};
+        });
+    }
     const input = parsed.data;
     const now = this.clock();
     return this.store.mutate(principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
@@ -103,6 +116,18 @@ export class AnchorHostedJournal {
         const writes = await this.plan(owner,input,now);
         return {writes,result:{state:'applied' as const,records:writes.map(write=>write.record),sequence:owner.sequence+writes.length}};
       });
+  }
+
+  async getPlannerDay(principal:HostedPrincipal,raw:unknown,authorize:ReplicaAuthorization) {
+    const parsed=plannerDayRead.safeParse(raw);
+    if(!parsed.success) throw new HostedJournalError('invalid_input','Invalid planner day request.');
+    const input=parsed.data;
+    await this.timer.status(principal,input.epoch,authorize);
+    const owner=await this.store.authority(principal);
+    requireActive(owner,input.epoch);await authorize(owner);
+    const result=await this.plannerDay.read(owner,input);
+    await this.store.assertUnchanged(owner);
+    return result;
   }
 
   private write<K extends AnchorKind>(kind: K, id: string, data: Payload<K> | null, prior: Row | null, now: number) {
@@ -119,12 +144,13 @@ export class AnchorHostedJournal {
 
   private async plan(owner: Owner, input: Action, now: number): Promise<RecordWrite<AnchorKind>[]> {
     const at = new Date(now).toISOString();
-    if (input.action === 'archive_metadata') {
+    if (input.action === 'archive_metadata'||input.action==='restore_metadata') {
       const prior = await this.prior(owner,input.kind,input);
       if (!prior) conflict();
       const data = parsePayload({...prior,kind:input.kind})!;
-      if (data.archivedAt !== null) protectedRecord();
-      return [this.write(input.kind,input.id,{...data,archivedAt:at},prior,now)];
+      const archive=input.action==='archive_metadata';
+      if (archive?(data.archivedAt!==null):(data.archivedAt===null)) protectedRecord();
+      return [this.write(input.kind,input.id,{...data,archivedAt:archive?at:null},prior,now)];
     }
     if (input.action === 'save_tag') {
       const prior = await this.prior(owner,'savedTag',input);

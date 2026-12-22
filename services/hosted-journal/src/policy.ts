@@ -140,6 +140,48 @@ async function live<K extends AnchorKind>(owner: Owner, store: HostedStore<Ancho
   return {record: row, data: parsePayload({...row, kind})!};
 }
 
+/** The generic replica outbox must not introduce two separately identified
+ * records for the same normalized day or materialized template occurrence. */
+function logicalIdentity(record:NativeRecord<AnchorKind>):string|null {
+  if(record.payload===null) return null;
+  if(record.kind==='habitCompletion') {
+    const value=parsePayload({...record,kind:'habitCompletion'})!;
+    return `habitCompletion/${value.habitID}/${Date.parse(value.day)}`;
+  }
+  if(record.kind==='dayPlanConfirmation') {
+    const value=parsePayload({...record,kind:'dayPlanConfirmation'})!;
+    return `dayPlanConfirmation/${Date.parse(value.day)}`;
+  }
+  if(record.kind==='planBlock') {
+    const value=parsePayload({...record,kind:'planBlock'})!;
+    if(value.templateID) return `planBlock/${value.templateID}/${Date.parse(value.templateOccurrenceDay??value.plannedStart)}`;
+  }
+  return null;
+}
+
+async function validateLogicalIdentities(owner:Owner,store:HostedStore<AnchorKind>,records:readonly NativeRecord<AnchorKind>[]) {
+  const identities=new Set<string>(),changed=new Set(records.map(record=>`${record.kind}/${record.id}`));
+  const relevant=new Set<AnchorKind>();
+  for(const record of records) {
+    const key=logicalIdentity(record);
+    if(!key) continue;
+    if(identities.has(key)) throw new HostedJournalError('conflict','A planner day record already exists. Refresh before retrying.');
+    identities.add(key);relevant.add(record.kind);
+  }
+  if(!relevant.size) return;
+  let after={kind:'',id:''};
+  for(;;) {
+    const page=await store.scanPage(owner,after,[...relevant]);
+    if(!page.length) return;
+    for(const row of page) {
+      if(changed.has(`${row.kind}/${row.id}`)) continue;
+      const key=logicalIdentity(row);
+      if(key&&identities.has(key)) throw new HostedJournalError('conflict','A planner day record already exists. Refresh before retrying.');
+    }
+    after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
+  }
+}
+
 /** A source snapshot must have no active native timer at cutover. A generic
  * native-replica mutation cannot create a competing active logical timer or
  * change immutable timer facts. Semantic hosted timer commands own those. */
@@ -189,6 +231,7 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
         readings.some(reading => checklistKinds.get(reading.itemID) !== reading.kind)) invalid();
   },
   async mutation(owner, store, records) {
+    await validateLogicalIdentities(owner,store,records);
     const byKey = new Map(records.map(record => [`${record.kind}/${record.id}`, record]));
     const timer = await live(owner, store, 'timerState', TIMER_ID);
     if (!timer) invalid();

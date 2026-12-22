@@ -21,6 +21,10 @@ export const structuredAction=z.discriminatedUnion('action',[
   z.strictObject({...base,action:z.literal('update_distraction_metadata'),id:uuid,tagIDStrings:tags,
     kind:z.enum(['message','notification','person','meeting','email','wanderingThought','rabbitHole','socialFeed','entertainment','otherWork','chore','bodily','environment','other']).optional(),handled:z.boolean()}),
   z.strictObject({...base,action:z.literal('save_actual_entry'),id:uuid,title,start:z.iso.datetime({offset:true}),end:z.iso.datetime({offset:true})}),
+  z.strictObject({...base,expectedVersion:uuid,action:z.literal('delete_actual_entry'),id:uuid}),
+  z.strictObject({...base,action:z.literal('save_time_log'),id:uuid,title,start:z.iso.datetime({offset:true}),end:z.iso.datetime({offset:true}).nullable(),
+    kindRaw:z.enum(['focus','routine','commitment','rest','enjoyment']),projectID:uuid.nullable()}),
+  z.strictObject({...base,expectedVersion:uuid,action:z.literal('delete_time_log'),id:uuid}),
   z.strictObject({...base,action:z.literal('save_planner_check_in'),id:uuid,expectedBlockVersion:uuid,outcome:z.enum(['Successful','Unsuccessful'])}),
 ]);
 type Action=z.infer<typeof structuredAction>;
@@ -155,10 +159,51 @@ export class AnchorHostedStructured {
       // text is never accepted by this action or overwritten by a hosted edit.
       return [this.write('actualEntry',input.id,{title:input.title,start:input.start,end:input.end,sourcePlanID:prior.data?.sourcePlanID??null},prior.record,now)];
     }
+    if(input.action==='delete_actual_entry') {
+      const prior=await this.exact(owner,'actualEntry',input.id,input.expectedVersion);
+      if(!prior.data) protectedRecord();
+      // The native applier retains private reflection revisions separately
+      // before consuming this safe-projection tombstone.
+      return [this.write('actualEntry',input.id,null,prior.record,now)];
+    }
+    if(input.action==='save_time_log'||input.action==='delete_time_log') {
+      return this.planTimeLog(owner,input,now);
+    }
     const block=await this.live(owner,'planBlock',input.id);
     if(block.record.version!==input.expectedBlockVersion)conflict();
     const prior=await this.exact(owner,'plannerCheckIn',input.id,input.expectedVersion);
     if(prior.data?.outcome==='Blocked')protectedRecord();
     return [this.write('plannerCheckIn',input.id,{title:block.data.title,plannedStart:block.data.plannedStart,outcome:input.outcome},prior.record,now)];
+  }
+
+  private async planTimeLog(owner:Owner,input:Extract<Action,{action:'save_time_log'|'delete_time_log'}>,now:number) {
+    const prior=await this.exact(owner,'planBlock',input.id,input.expectedVersion);
+    if(prior.record&&(!prior.data||!prior.data.isUnplannedTimeLog||prior.data.sessionID||prior.data.templateID||
+      prior.data.templateOccurrenceDay||prior.data.integrationProtection!=='none')) protectedRecord();
+    if(input.action==='delete_time_log') {
+      if(!prior.data) protectedRecord();
+      // A Review copy is independent. Leave it intact, including its private
+      // overlay, when the user's timetable log is removed.
+      return [this.write('planBlock',input.id,null,prior.record,now)];
+    }
+    const start=Date.parse(input.start),end=input.end===null?null:Date.parse(input.end);
+    if(end===null?start>now:end<=start||end>now+60_000) throw new HostedJournalError('invalid_input','Invalid recorded time interval.');
+    if(input.projectID && (await this.live(owner,'project',input.projectID)).data.archivedAt) protectedRecord();
+    const linked=await this.store.read(owner,'actualEntry',input.id);
+    if(!prior.data&&linked) conflict();
+    const timestamp=new Date(now).toISOString();
+    const next:Payload<'planBlock'>={title:input.title,plannedStart:prior.data?.plannedStart??input.start,
+      plannedSeconds:prior.data?.plannedSeconds??Math.max(60,Math.trunc(((end??now)-start)/1000)),
+      kindRaw:input.kindRaw,flexibilityRaw:prior.data?.flexibilityRaw??'flexible',stateRaw:end===null?'inProgress':'completed',
+      createdAt:prior.data?.createdAt??timestamp,updatedAt:timestamp,projectID:input.projectID,templateID:null,
+      templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:input.start,actualEndedAt:input.end,
+      isUnplannedTimeLog:true,integrationProtection:'none'};
+    const writes:RecordWrite<AnchorKind>[]=[this.write('planBlock',input.id,next,prior.record,now)];
+    if(prior.data&&linked?.payload&&input.end!==null) {
+      const previous=parsePayload({...linked,kind:'actualEntry'})!;
+      writes.push(this.write('actualEntry',input.id,{...previous,title:prior.data.title===input.title?previous.title:input.title,
+        start:input.start,end:input.end},linked,now));
+    }
+    return writes;
   }
 }
