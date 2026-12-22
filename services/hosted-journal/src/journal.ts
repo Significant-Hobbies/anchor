@@ -7,6 +7,7 @@ import { AnchorLogicalTimer } from './timer';
 import { AnchorReplicaGrants } from './replicas';
 import { AnchorHostedStructured } from './structured';
 import { AnchorHostedPlannerDay, plannerDayAction, plannerDayRead } from './planner-day';
+import { HostedAnchorAnalytics, analyticsQuery } from './analytics';
 
 const uuid = z.string().refine(value => validUUID(value) && value === value.toLowerCase());
 const version = uuid;
@@ -52,6 +53,7 @@ export class AnchorHostedJournal {
   readonly grants: AnchorReplicaGrants;
   readonly structured: AnchorHostedStructured;
   readonly plannerDay: AnchorHostedPlannerDay;
+  readonly analytics: HostedAnchorAnalytics;
 
   constructor(db: D1Database, cipher: JournalCipher, private readonly clock: () => number = Date.now) {
     this.store = new HostedStore(db,cipher,'anchor',anchorPolicy);
@@ -60,6 +62,7 @@ export class AnchorHostedJournal {
     this.grants = new AnchorReplicaGrants(db,this.store);
     this.structured = new AnchorHostedStructured(this.store,clock);
     this.plannerDay = new AnchorHostedPlannerDay(this.store);
+    this.analytics = new HostedAnchorAnalytics(this.store);
   }
 
   async authority(principal: HostedPrincipal, authorize: ReplicaAuthorization) {
@@ -131,6 +134,18 @@ export class AnchorHostedJournal {
     const owner=await this.store.authority(principal);
     requireActive(owner,input.epoch);await authorize(owner);
     const result=await this.plannerDay.read(owner,input);
+    await this.store.assertUnchanged(owner);
+    return result;
+  }
+
+  async getAnalytics(principal:HostedPrincipal,raw:unknown,authorize:ReplicaAuthorization) {
+    const parsed=analyticsQuery.safeParse(raw);
+    if(!parsed.success) throw new HostedJournalError('invalid_input','Invalid Anchor analytics query.');
+    const input=parsed.data;
+    await this.timer.status(principal,input.epoch,authorize);
+    const owner=await this.store.authority(principal);
+    requireActive(owner,input.epoch);await authorize(owner);
+    const result=await this.analytics.read(owner,input,this.clock());
     await this.store.assertUnchanged(owner);
     return result;
   }

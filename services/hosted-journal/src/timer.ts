@@ -20,6 +20,9 @@ export const timerAction = z.discriminatedUnion('action', [
   z.strictObject({ ...active, action: z.literal('extend_focus'), minutes }),
   z.strictObject({ ...active, action: z.literal('end_focus') }),
   z.strictObject({ ...active, action: z.literal('dismiss_capture') }),
+  z.strictObject({ ...active, action: z.literal('record_distraction'),distractionID:uuid,
+    kind:z.enum(['message','notification','person','meeting','email','wanderingThought','rabbitHole','socialFeed','entertainment','otherWork','chore','bodily','environment','other']).optional(),
+    tagIDStrings:z.array(uuid).max(50).refine(ids=>new Set(ids).size===ids.length).optional(),didReturnToFocus:z.boolean() }),
 ]);
 export type TimerAction = z.infer<typeof timerAction>;
 export type TimerReceipt = { state: 'applied'; logicalTimer: true; deviceEffectsConfirmed: false; records: Record[]; sequence: number };
@@ -44,12 +47,12 @@ export function dueAt(session: Session): number | null {
   if (session.stateRaw !== 'running' || session.runningSince === null || session.plannedSeconds <= 0) return null;
   return Date.parse(session.runningSince) + Math.round(Math.max(0, session.plannedSeconds - session.bankedSeconds) * 1000);
 }
-function finished(session: Session, at: number): Session {
+function finished(session: Session, at: number, reason:'endedEarly'|'abandoned'='endedEarly'): Session {
   const bankedSeconds = elapsed(session, at);
   return { ...session, bankedSeconds, stateRaw: 'finished', runningSince: null, endedAt: iso(at),
-    endReasonRaw: session.plannedSeconds > 0 && bankedSeconds >= session.plannedSeconds ? 'completed' : 'endedEarly' };
+    endReasonRaw: session.plannedSeconds > 0 && bankedSeconds >= session.plannedSeconds ? 'completed' : reason };
 }
-export function transition(session: Session, timer: Timer, input: Exclude<TimerAction, {action: 'start_focus'}>, now: number): {session: Session; timer: Timer} {
+export function transition(session: Session, timer: Timer, input: Exclude<TimerAction, {action: 'start_focus'|'record_distraction'}>, now: number): {session: Session; timer: Timer} {
   if (timer.capturePending && input.action !== 'dismiss_capture') protectedRecord();
   if (input.action === 'dismiss_capture') {
     if (!timer.capturePending) conflict('There is no pending logical return prompt.');
@@ -94,8 +97,8 @@ export class AnchorLogicalTimer {
     return {timer, session};
   }
   private async finishWrites(owner: Owner, timer: Awaited<ReturnType<AnchorLogicalTimer['active']>>['timer'],
-                             session: {record: Record; data: Session}, at: number) {
-    const result = finished(session.data, at);
+                             session: {record: Record; data: Session}, at: number,reason:'endedEarly'|'abandoned'='endedEarly') {
+    const result = finished(session.data, at,reason);
     const writes = [this.write('focusSession', session.record.id, result, session.record, at),
       this.write('timerState', TIMER_ID, {activeSessionID:null,planBlockID:null,capturePending:false}, timer.record, at)];
     if (timer.data.planBlockID !== null) {
@@ -162,6 +165,9 @@ export class AnchorLogicalTimer {
         if (current.timer.data.capturePending) protectedRecord();
         return this.receipt(owner, await this.finishWrites(owner, current.timer, session, now));
       }
+      if(input.action==='record_distraction') {
+        return this.receipt(owner,await this.recordDistraction(owner,current.timer,session,input,now));
+      }
       const next = transition(session.data, current.timer.data, input, now);
       const writes: RecordWrite<AnchorKind>[] = [];
       if (input.action !== 'dismiss_capture') writes.push(this.write('focusSession', input.sessionID, next.session, session.record, now));
@@ -171,6 +177,18 @@ export class AnchorLogicalTimer {
       if (!writes.some(write => write.record.kind === 'timerState')) writes.push(this.write('timerState', TIMER_ID, next.timer, current.timer.record, now));
       return this.receipt(owner, writes);
     });
+  }
+
+  private async recordDistraction(owner:Owner,timer:Awaited<ReturnType<AnchorLogicalTimer['active']>>['timer'],
+    session:{record:Record;data:Session},input:Extract<TimerAction,{action:'record_distraction'}>,now:number) {
+    if(await this.store.read(owner,'distraction',input.distractionID)) conflict('The distraction identity has already been used.');
+    const tags=input.tagIDStrings??[];
+    for(const id of tags) if((await this.get(owner,'savedTag',id)).data.archivedAt) protectedRecord();
+    const capture=this.write('distraction',input.distractionID,{capturedAt:iso(now),kindRaw:input.kind??null,
+      kindConfidence:input.kind?1:0,kindIsUserSet:input.kind!==undefined,offsetSeconds:elapsed(session.data,now),
+      didReturnToFocus:input.didReturnToFocus,handledAt:null,sessionID:session.record.id,tagIDStrings:tags},null,now);
+    if(!input.didReturnToFocus) return [capture,...await this.finishWrites(owner,timer,session,now,'abandoned')];
+    return [capture,this.write('timerState',TIMER_ID,{...timer.data,capturePending:false},timer.record,now)];
   }
 
   private async startWrites(owner: Owner, timer: Awaited<ReturnType<AnchorLogicalTimer['active']>>['timer'],

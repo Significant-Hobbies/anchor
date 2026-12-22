@@ -32,7 +32,7 @@ const authorizeMcp=z.strictObject({grant,epoch,expectedConsentRevision:revision,
 const erase=z.strictObject({grant,epoch,confirm:z.literal(true),sequence:z.number().int().safe().nonnegative(),count:z.number().int().min(0).max(20_000),digest:key});
 const bearer=z.string().min(1).max(16_384);
 const tool=z.strictObject({epoch,consentRevision:revision,authorization:bearer,name:z.enum([
-  'anchor_hosted_get_record','anchor_hosted_list_records','anchor_hosted_execute','anchor_hosted_timer_status','anchor_hosted_timer_command','anchor_hosted_get_planner_day',
+  'anchor_hosted_get_record','anchor_hosted_list_records','anchor_hosted_execute','anchor_hosted_timer_status','anchor_hosted_timer_command','anchor_hosted_get_planner_day','anchor_hosted_get_analytics',
 ]),arguments:z.record(z.string(),z.unknown())});
 const messages: Record<string,string> = {
   invalid_input:'Invalid hosted Anchor request.',invalid_record:'The record does not match the approved Anchor schema.',
@@ -208,6 +208,7 @@ export class AnchorHostedRuntime {
         case 'anchor_hosted_get_record':return journal.get(principal,args,authorize);
         case 'anchor_hosted_list_records':return journal.list(principal,args,authorize);
         case 'anchor_hosted_get_planner_day':return journal.getPlannerDay(principal,args,authorize);
+        case 'anchor_hosted_get_analytics':return journal.getAnalytics(principal,args,authorize);
         case 'anchor_hosted_execute':return journal.execute(principal,args,authorize);
         case 'anchor_hosted_timer_status':
           if(Object.keys(input.arguments).length)throw new HostedJournalError('invalid_input',messages.invalid_input!);

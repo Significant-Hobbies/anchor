@@ -25,6 +25,10 @@ export const structuredAction=z.discriminatedUnion('action',[
   z.strictObject({...base,action:z.literal('save_time_log'),id:uuid,title,start:z.iso.datetime({offset:true}),end:z.iso.datetime({offset:true}).nullable(),
     kindRaw:z.enum(['focus','routine','commitment','rest','enjoyment']),projectID:uuid.nullable(),expectedReviewVersion:uuid.nullable(),privateDeletionProtected:z.literal(true).optional()}),
   z.strictObject({...base,expectedVersion:uuid,action:z.literal('delete_time_log'),id:uuid,preservePrivate:z.literal(true).optional()}),
+  z.strictObject({...base,action:z.literal('save_preferences'),id:uuid,appearanceRaw:z.enum(['system','light','dark']),
+    timetableStartHour:z.number().int().min(0).max(23),timetableEndHour:z.number().int().min(1).max(24),
+    timetableShowsLivedTrace:z.boolean(),timetableDimsFinished:z.boolean()}),
+  z.strictObject({...base,action:z.literal('set_planner_preference'),id:z.enum(['timetableHourHeight','timetableGridMinutes','plannerReminderLeadMinutes']),value:z.number().finite()}),
   z.strictObject({...base,action:z.literal('save_planner_check_in'),id:uuid,expectedBlockVersion:uuid,outcome:z.enum(['Successful','Unsuccessful'])}),
 ]);
 type Action=z.infer<typeof structuredAction>;
@@ -146,7 +150,8 @@ export class AnchorHostedStructured {
     }
     if(input.action==='update_distraction_metadata') {
       const prior=await this.exact(owner,'distraction',input.id,input.expectedVersion);
-      if(!prior.data?.sessionID||(await this.live(owner,'focusSession',prior.data.sessionID)).data.stateRaw!=='finished')protectedRecord();
+      if(!prior.data?.sessionID) protectedRecord();
+      await this.live(owner,'focusSession',prior.data.sessionID);
       await this.validateTags(owner,input.tagIDStrings,prior.data.tagIDStrings);
       const data={...prior.data,tagIDStrings:input.tagIDStrings,handledAt:input.handled?(prior.data.handledAt??new Date(now).toISOString()):null};
       if(input.kind){data.kindRaw=input.kind;data.kindConfidence=1;data.kindIsUserSet=true;}
@@ -173,11 +178,39 @@ export class AnchorHostedStructured {
     if(input.action==='save_time_log'||input.action==='delete_time_log') {
       return this.planTimeLog(owner,input,now,allowPrivatePreservation);
     }
+    if(input.action==='save_preferences') return this.savePreferences(owner,input,now);
+    if(input.action==='set_planner_preference') {
+      const allowed={timetableHourHeight:[44,56,84],timetableGridMinutes:[5,10,15,30],plannerReminderLeadMinutes:[-1,0,1,5,10,15,30]};
+      if(!allowed[input.id].includes(input.value)) throw new HostedJournalError('invalid_input','Unsupported planner preference value.');
+      const prior=await this.exact(owner,'plannerPreference',input.id,input.expectedVersion);
+      if(prior.data?.value===input.value) return [];
+      return [this.write('plannerPreference',input.id,{value:input.value},prior.record,now)];
+    }
     const block=await this.live(owner,'planBlock',input.id);
     if(block.record.version!==input.expectedBlockVersion)conflict();
     const prior=await this.exact(owner,'plannerCheckIn',input.id,input.expectedVersion);
     if(prior.data?.outcome==='Blocked')protectedRecord();
     return [this.write('plannerCheckIn',input.id,{title:block.data.title,plannedStart:block.data.plannedStart,outcome:input.outcome},prior.record,now)];
+  }
+
+  private async savePreferences(owner:Owner,input:Extract<Action,{action:'save_preferences'}>,now:number) {
+    if(input.timetableStartHour>=input.timetableEndHour) throw new HostedJournalError('invalid_input','The timetable end must follow its start.');
+    let latest:{record:Row;data:Payload<'preferences'>}|null=null,after={kind:'',id:''};
+    for(;;) {
+      const page=await this.store.scanPage(owner,after,['preferences']);if(!page.length)break;
+      for(const record of page) {
+        if(record.payload===null)continue;
+        const data=parsePayload({...record,kind:'preferences'})!;
+        const at=Date.parse(data.updatedAt),current=latest?Date.parse(latest.data.updatedAt):-Infinity;
+        if(at>current||at===current&&record.id>(latest?.record.id??''))latest={record,data};
+      }
+      after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
+    }
+    const prior=await this.exact(owner,'preferences',input.id,input.expectedVersion);
+    if(latest?latest.record.id!==input.id:prior.record!==null) conflict();
+    const updatedAt=new Date(Math.max(now,latest?Date.parse(latest.data.updatedAt)+1:now)).toISOString();
+    return [this.write('preferences',input.id,{appearanceRaw:input.appearanceRaw,timetableStartHour:input.timetableStartHour,
+      timetableEndHour:input.timetableEndHour,timetableShowsLivedTrace:input.timetableShowsLivedTrace,timetableDimsFinished:input.timetableDimsFinished,updatedAt},prior.record,now)];
   }
 
   private async planTimeLog(owner:Owner,input:Extract<Action,{action:'save_time_log'|'delete_time_log'}>,now:number,allowPrivatePreservation:boolean) {
