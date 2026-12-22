@@ -136,12 +136,29 @@ the device refuses remote dismissal while any such draft exists.
 | create_template | templateID, title, startMinutesFromMidnight, plannedSeconds, weekdayMask, kind, flexibility, day, timeZone | projectID |
 | update_template | templateID, title, startMinutesFromMidnight, plannedSeconds, weekdayMask, kind, flexibility, expectedUpdatedAt, timeZone | projectID |
 | archive_template | templateID, expectedUpdatedAt, timeZone | None |
+| set_three_thing_title | dayKey, slot, title, expectedVersion | None |
+| set_three_thing_done | dayKey, slot, checked, expectedVersion | None |
+| update_session_metadata | sessionID, intent, tagIDStrings, expectedVersion | projectID |
+| update_distraction_metadata | distractionID, tagIDStrings, handled, expectedVersion | distractionKind |
 
 The editable-field update commands take a full replacement for the listed
 fields. A missing projectID clears the project. Private details and behavior
 classification remain in the native store. The native service validates
 unstarted standalone blocks, protects linked records and execution history, and
 reconciles only eligible future ordinary recurring occurrences.
+
+The Three Things commands use the device's current day and its local tomorrow
+for titles and current day for completion, with an ISO `YYYY-MM-DD` dayKey and
+slot 0–2. An empty title removes that slot. Existing native priority identity
+and completion behavior is preserved. `expectedVersion` is the exact SHA256
+version returned by `anchor_get_three_things`, checked within the same
+continuity transaction as the write. History metadata edits require finished
+sessions and the exact safe projection version from `anchor_get_native_records`.
+Session edits change intent, project and reusable tags; distraction edits
+change tags, handled state and an explicitly chosen category. Private note
+content, learned keywords, integration identities and unexposed legacy tag
+values remain private. An omitted project clears the project. An omitted
+distractionKind preserves the current classification and its lock.
 
 ### Device execution fallback
 
@@ -158,8 +175,8 @@ is unknown or cannot be verified, quit and reopen Anchor before enabling
 execution again.
 
 The fallback supports `anchor_get_native_state`, `anchor_get_native_plan_block`
-by exact UUID, and `anchor_execute_command` using the preceding action and
-argument contracts. A native block read returns the committed millisecond
+by exact UUID, `anchor_get_native_records`, `anchor_get_three_things`, and
+`anchor_execute_command` using the preceding action and argument contracts. A native block read returns the committed millisecond
 `updatedAt` value as `expectedUpdatedAt` for later edits. It exposes the same
 planner metadata as direct iCloud, without private details or integration IDs.
 The native executor, version checks, empty-capture protection and linked
@@ -167,9 +184,22 @@ reminder handling are shared with the direct command path. A stable command
 UUID cannot execute twice on the same device across the two transports. A
 contended receipt lock reports an unconfirmed result. Large planner receipts
 return at most 250 affected UUIDs and retain the complete affected count.
-Direct iCloud remains the journal's source and ordinary cloud reads are
-unchanged; the fallback currently supports exact native block and device-state
-reads plus the listed native planner and timer commands.
+The bounded native record read accepts `kind` and an exact UUID `id`, or a
+paginated list with optional `offset` (0–10,000) and `limit` (1–20). Kinds
+`planBlock`, `focusSession`, `distraction`, `habitCompletion`,
+`dayPlanConfirmation`, `machineActivityDay` and `divergenceEvent` require a
+half-open `from`/`to` ISO date-time interval of at most 366 days when listing.
+Kinds `savedTag`, `project`, `goal`, `scheduleTemplate` and `preferences` list
+without dates. The response contains `records` and `nextOffset`; each record
+contains `id`, a deterministic safe-projection SHA256 `version`, and allowlisted
+`data`. Exact reads reject ambiguous or missing IDs. An oversized page is
+shortened to the transport limit, with further rows available by offset. The
+Three Things read takes `day` (ISO date) and returns that day, its optimistic
+version, and the set slots. Neither read accesses private note text.
+For planner edit preconditions, continue to use `data.updatedAt` or the
+`expectedUpdatedAt` from the existing exact block read rather than the new
+safe-projection hash. Direct iCloud remains the journal's source and ordinary
+cloud reads are unchanged.
 
 ## Export formats
 
