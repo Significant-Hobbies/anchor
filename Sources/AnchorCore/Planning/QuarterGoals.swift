@@ -36,9 +36,11 @@ public struct QuarterGoals: Sendable {
     private enum Edit: Codable {
         case goal(QuarterGoal)
         case rule(String, GoalLink)
+        case item(UUID, GoalLink)
     }
 
     private var goals: [Pillar: QuarterGoal] = [:]
+    private var items: [UUID: GoalLink] = [:]
     private var rules: [String: GoalLink] = [:]
     public init() {}
 
@@ -60,6 +62,7 @@ public struct QuarterGoals: Sendable {
             switch edit {
             case .goal(let goal): goals[goal.pillar] = goal
             case .rule(let name, let link): rules[name] = link
+            case .item(let id, let link): items[id] = link
             }
         }
     }
@@ -75,6 +78,17 @@ public struct QuarterGoals: Sendable {
             for goal in goals {
                 tx.put(try AnchorContinuityRecords.encode(Edit.goal(goal)), for: "2027Q1." + goal.pillar.rawValue)
             }
+        }
+    }
+
+    /// Priorities receive a new ID when replaced. A checklist item keeps its
+    /// ID across renames and daily check-ins. Neither changes a title rule.
+    public func assignment(for id: UUID) -> GoalLink? { items[id] }
+
+    public static func assign(_ link: GoalLink?, to id: UUID, in container: ModelContainer) throws {
+        let key = "item." + id.uuidString
+        try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals, keys: [key]) { tx in
+            tx.put(try link.map { try AnchorContinuityRecords.encode(Edit.item(id, $0)) }, for: key)
         }
     }
 

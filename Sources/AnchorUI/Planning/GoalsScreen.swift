@@ -70,13 +70,20 @@ struct GoalBadge: View {
     @Environment(\.goalSuggestions) private var suggestions
     let title: String
     var pillar: Pillar?
+    let itemID: UUID?
 
-    init(_ title: String, pillar: Pillar? = nil) {
+    init(_ title: String, pillar: Pillar? = nil, itemID: UUID? = nil) {
+        self.itemID = itemID
         self.title = title
         self.pillar = pillar
     }
 
-    private var link: GoalLink { pillar.map(GoalLink.goal) ?? suggestions?.link(title, in: goals) ?? goals.link(title) }
+    private var assignment: GoalLink? { itemID.flatMap { goals.assignment(for: $0) } }
+    private var link: GoalLink {
+        if let pillar { return .goal(pillar) }
+        if let assignment { return assignment }
+        return suggestions?.link(title, in: goals) ?? goals.link(title)
+    }
 
     @Environment(\.colorScheme) private var scheme
 
@@ -101,8 +108,8 @@ struct GoalBadge: View {
             .padding(.horizontal, 7).padding(.vertical, 3)
             .foregroundStyle(tint).background(tint.opacity(0.12), in: .rect(cornerRadius: 6))
             .help(link.label)
-            .task(id: [title] + Pillar.allCases.map { goals[$0].outcome }) {
-                guard pillar == nil, let suggestions, !goals.isEmpty,
+            .task(id: [title, assignment?.label ?? ""] + Pillar.allCases.map { goals[$0].outcome }) {
+                guard pillar == nil, assignment == nil, let suggestions, !goals.isEmpty,
                       goals.link(title) == .review, !goals.isManual(title) else { return }
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled else { return }
@@ -111,11 +118,63 @@ struct GoalBadge: View {
     }
 }
 
+struct GoalItemMenu: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.quarterGoals) private var goals
+    @State private var failed = false
+    let title: String
+    let itemID: UUID
+
+    var body: some View {
+        Menu {
+            Section("Goal for this item") {
+                ForEach(Pillar.allCases, id: \.self) { choice(.goal($0)) }
+                choice(.unrelated)
+                choice(.review)
+                choice(nil)
+            }
+        } label: {
+            HStack(spacing: 3) {
+                GoalBadge(title, itemID: itemID)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .contentShape(Rectangle())
+        }
+        #if os(macOS)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        #else
+        .frame(minHeight: 44)
+        #endif
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Goal for " + title)
+        .accessibilityIdentifier("anchor.goal.item." + itemID.uuidString)
+        .alert("Couldn’t save the goal for this item", isPresented: $failed) {}
+    }
+
+    private func choice(_ link: GoalLink?) -> some View {
+        Button {
+            do { try QuarterGoals.assign(link, to: itemID, in: context.container) }
+            catch { failed = true }
+        } label: {
+            let label = link?.label ?? "Automatic"
+            if goals.assignment(for: itemID) == link {
+                Label(label, systemImage: "checkmark")
+            } else {
+                Text(label)
+            }
+        }
+    }
+}
+
 private struct GoalActivity: Identifiable {
     let id = UUID()
     let title: String
     let source: String
     let date: Date
+    var itemID: UUID?
+    var complete = false
 }
 
 struct GoalsScreen: View {
@@ -179,6 +238,7 @@ struct GoalsScreen: View {
                             } label: {
                                 goalRow(goals[pillar], wide: wide)
                             }.buttonStyle(.plain)
+                            linkedItems(pillar)
                         }
                         Divider()
                     }
@@ -193,6 +253,15 @@ struct GoalsScreen: View {
         }
         .background(theme.canvas)
         .task(id: week.start) { reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .threeThingsChanged)) { _ in reload() }
+        .task(id: saved.map(\.title) + Pillar.allCases.map { goals[$0].outcome }) {
+            guard let suggestions else { return }
+            for item in saved where item.itemID.flatMap({ goals.assignment(for: $0) }) == nil {
+                guard !Task.isCancelled else { return }
+                await suggestions.request(item.title, in: goals)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             if !review { date = Date() }
             reload()
@@ -268,40 +337,76 @@ struct GoalsScreen: View {
         }
     }
 
+    private func link(_ row: GoalActivity) -> GoalLink {
+        if let id = row.itemID, let assignment = goals.assignment(for: id) { return assignment }
+        return suggestions?.link(row.title, in: goals) ?? goals.link(row.title)
+    }
+
+    @ViewBuilder private func linkedItems(_ pillar: Pillar) -> some View {
+        let items = saved.filter { link($0) == .goal(pillar) }.sorted { $0.date > $1.date }
+        if !items.isEmpty {
+            DisclosureGroup {
+                ForEach(items) { row in
+                    activityRow(row)
+                }
+            } label: {
+                Text("\(items.filter(\.complete).count) of \(items.count) done this week")
+                    .font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+            }
+        }
+    }
+
     @ViewBuilder private func activityList(_ data: CalendarActualData) -> some View {
         let rows = activities(data)
         LazyVStack(alignment: .leading, spacing: Space.sm) {
             if !data.available { Text("Recorded time unavailable") }
             if rows.isEmpty { Text(needsReview ? "Nothing to review" : "No activity this week").foregroundStyle(theme.textSecondary) }
             ForEach(Array(rows.prefix(review ? rows.count : 8))) { row in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(row.title)
-                        Text(row.source + " · " + row.date.formatted(.dateTime.weekday().month().day()))
-                            .font(.caption).foregroundStyle(theme.textSecondary)
-                    }
-                    Spacer()
-                    Menu {
-                        Section("All items with this title") {
-                            ForEach(Pillar.allCases, id: \.self) { pillar in
-                                Button(pillar.rawValue) { assign(row.title, .goal(pillar)) }
-                            }
-                            Button("No goal") { assign(row.title, .unrelated) }
-                            Button("Needs review") { assign(row.title, .review) }
-                            Button("Use automatic tag") { assign(row.title, nil) }
-                        }
-                    } label: {
-                        HStack {
-                            Image(systemName: goals.isManual(row.title) ? "person" : "wand.and.stars")
-                            GoalBadge(row.title)
-                        }
-                    }.fixedSize()
-                    #if os(macOS)
-                    .menuStyle(.borderlessButton)
-                    #endif
-                }.padding(.vertical, Space.xxs)
+                activityRow(row)
             }
         }
+    }
+
+    private func activityRow(_ row: GoalActivity) -> some View {
+        HStack {
+            if row.itemID != nil {
+                Image(systemName: row.complete ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(row.complete ? theme.positive : theme.textSecondary)
+                    .accessibilityLabel(row.complete ? "Done" : "Open")
+            }
+            VStack(alignment: .leading) {
+                Text(row.title)
+                Text(row.source + " · " + row.date.formatted(.dateTime.weekday().month().day()))
+                    .font(.caption).foregroundStyle(theme.textSecondary)
+            }
+            Spacer()
+            if let id = row.itemID {
+                GoalItemMenu(title: row.title, itemID: id)
+            } else {
+                titleMenu(row)
+            }
+        }.padding(.vertical, Space.xxs)
+    }
+
+    private func titleMenu(_ row: GoalActivity) -> some View {
+        Menu {
+            Section("All items with this title") {
+                ForEach(Pillar.allCases, id: \.self) { pillar in
+                    Button(pillar.rawValue) { assign(row.title, .goal(pillar)) }
+                }
+                Button("No goal") { assign(row.title, .unrelated) }
+                Button("Needs review") { assign(row.title, .review) }
+                Button("Use automatic tag") { assign(row.title, nil) }
+            }
+        } label: {
+            HStack {
+                Image(systemName: goals.isManual(row.title) ? "person" : "wand.and.stars")
+                GoalBadge(row.title)
+            }
+        }.fixedSize()
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        #endif
     }
 
     private func assign(_ title: String, _ link: GoalLink?) {
@@ -325,7 +430,7 @@ struct GoalsScreen: View {
             let title = session.intent.isEmpty ? session.goal?.title ?? "Focus" : session.intent
             result.append(.init(title: title, source: "Focus", date: session.startedAt))
         }
-        return result.filter { !needsReview || (suggestions?.link($0.title, in: goals) ?? goals.link($0.title)) == .review }.sorted { $0.date > $1.date }
+        return result.filter { !needsReview || link($0) == .review }.sorted { $0.date > $1.date }
     }
 
     private func reload() {
@@ -334,7 +439,7 @@ struct GoalsScreen: View {
         do {
             for day in try ThreeThingsStore(container: context.container).history(in: week) where week.contains(day.date) {
                 for thing in day.priorities.things.values {
-                    rows.append(.init(title: thing.title, source: "Three Things", date: day.date))
+                    rows.append(.init(title: thing.title, source: "Three Things", date: day.date, itemID: thing.id, complete: thing.isDone))
                 }
             }
         } catch { notice = true }
@@ -344,11 +449,17 @@ struct GoalsScreen: View {
                 if week.contains(Date()) {
                     let today = DailyChecklist.dateKey(for: Date())
                     for item in list.items where !item.isLogged(on: today) {
-                        rows.append(.init(title: item.title, source: "Checklist · Open", date: Calendar.current.startOfDay(for: Date())))
+                        rows.append(.init(title: item.title, source: "Checklist", date: Calendar.current.startOfDay(for: Date()), itemID: item.id))
                     }
                 }
                 for day in list.history(in: week).days where week.contains(day.date) {
-                    for item in day.items { rows.append(.init(title: item.title, source: "Checklist", date: day.date)) }
+                    for item in day.items {
+                        let complete = item.isChecked || item.number != nil || (item.kind == .text && item.text != nil)
+                        if complete || !Calendar.current.isDateInToday(day.date) || !list.items.contains(where: { $0.id == item.id }) {
+                            rows.append(.init(title: item.title, source: "Checklist", date: day.date,
+                                              itemID: item.id, complete: complete))
+                        }
+                    }
                 }
             } catch { notice = true }
         }

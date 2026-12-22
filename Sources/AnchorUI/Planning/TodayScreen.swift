@@ -4,6 +4,10 @@ import CoreData
 import SwiftData
 import SwiftUI
 
+extension Notification.Name {
+    static let threeThingsChanged = Self("anchor.threeThings.changed")
+}
+
 public struct TodayScreen: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
@@ -88,6 +92,7 @@ public struct TodayScreen: View {
                 do {
                     days[baseline.dateKey] = try store.saveTitles(titles, from: baseline)
                     prioritiesNotice = nil
+                    NotificationCenter.default.post(name: .threeThingsChanged, object: nil)
                 } catch {
                     loadPriorities()
                     throw error
@@ -261,14 +266,17 @@ public struct TodayScreen: View {
                     ForEach(ThreeThingsDay.slots, id: \.self) { slot in
                         if slot > 0 { Divider() }
                         if let thing = day.things[slot] {
-                            Button {
-                                setDone(!thing.isDone, slot: slot, thing: thing, day: key)
-                            } label: {
-                                statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle", dimmed: thing.isDone)
+                            HStack(spacing: Space.xs) {
+                                Button {
+                                    setDone(!thing.isDone, slot: slot, thing: thing, day: key)
+                                } label: {
+                                    statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle", dimmed: thing.isDone)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityValue(thing.isDone ? "Done" : "Open")
+                                .accessibilityIdentifier("anchor.three-things.toggle.\(slot)")
+                                GoalItemMenu(title: thing.title, itemID: thing.id)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityValue(thing.isDone ? "Done" : "Open")
-                            .accessibilityIdentifier("anchor.three-things.toggle.\(slot)")
                         } else {
                             Button {
                                 editor = DayEditor(day: day, label: "Today", initialSlot: slot)
@@ -313,20 +321,23 @@ public struct TodayScreen: View {
                     ForEach(checklist.items) { item in
                         if item.id != checklist.items.first?.id { Divider() }
                         let logged = item.isLogged(on: key)
-                        if item.kind == .checkbox {
-                            Button {
-                                setChecked(!logged, item: item.id, day: key)
-                            } label: {
-                                statusRow(item.title, symbol: logged ? "checkmark.square.fill" : "square", dimmed: logged)
+                        HStack(spacing: Space.xs) {
+                            if item.kind == .checkbox {
+                                Button {
+                                    setChecked(!logged, item: item.id, day: key)
+                                } label: {
+                                    statusRow(item.title, symbol: logged ? "checkmark.square.fill" : "square", dimmed: logged)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityValue(logged ? "Done" : "Open")
+                            } else {
+                                Button(action: onOpenChecklist) {
+                                    statusRow(item.title, symbol: item.kind == .number ? "number" : "text.alignleft",
+                                              detail: logged ? "Logged" : "Open")
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityValue(logged ? "Done" : "Open")
-                        } else {
-                            Button(action: onOpenChecklist) {
-                                statusRow(item.title, symbol: item.kind == .number ? "number" : "text.alignleft",
-                                          detail: logged ? "Logged" : "Open")
-                            }
-                            .buttonStyle(.plain)
+                            GoalItemMenu(title: item.title, itemID: item.id)
                         }
                     }
                 }
@@ -350,9 +361,12 @@ public struct TodayScreen: View {
                 DisclosureGroup("See yesterday’s Three Things", isExpanded: $showsYesterday) {
                     ForEach(ThreeThingsDay.slots, id: \.self) { slot in
                         if let thing = day.things[slot] {
-                            statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle",
-                                      dimmed: thing.isDone, detail: thing.isDone ? "Done" : "Open")
-                                .accessibilityElement(children: .combine)
+                            HStack(spacing: Space.xs) {
+                                statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle",
+                                          dimmed: thing.isDone, detail: thing.isDone ? "Done" : "Open")
+                                    .accessibilityElement(children: .combine)
+                                GoalItemMenu(title: thing.title, itemID: thing.id)
+                            }
                         }
                     }
                 }
@@ -375,8 +389,12 @@ public struct TodayScreen: View {
             if let day {
                 ForEach(ThreeThingsDay.slots, id: \.self) { slot in
                     if let thing = day.things[slot] {
-                        Label(thing.title, systemImage: "\(slot + 1).circle")
-                            .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                        HStack(spacing: Space.xs) {
+                            Label(thing.title, systemImage: "\(slot + 1).circle")
+                                .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                            Spacer(minLength: 0)
+                            GoalItemMenu(title: thing.title, itemID: thing.id)
+                        }
                     }
                 }
                 Button("Plan tomorrow") { editor = DayEditor(day: day, label: "Tomorrow", initialSlot: 0) }
@@ -438,7 +456,6 @@ public struct TodayScreen: View {
                 .foregroundStyle(dimmed || placeholder ? theme.textSecondary : theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if !placeholder { GoalBadge(title) }
             if let detail { progressLabel(detail) }
         }
         .font(AnchorTypography.detail)
@@ -523,6 +540,7 @@ public struct TodayScreen: View {
         guard let store = threeThingsStore, BriefDates(Date()).todayKey == day else { return }
         do {
             days[day] = try store.setDone(done, slot: slot, expectedID: thing.id, on: day)
+            NotificationCenter.default.post(name: .threeThingsChanged, object: nil)
             prioritiesNotice = nil
         } catch {
             loadPriorities()

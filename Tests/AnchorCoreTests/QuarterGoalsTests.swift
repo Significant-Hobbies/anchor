@@ -32,6 +32,41 @@ struct QuarterGoalsTests {
         #expect(try read().link("Guitar") == .goal(.personal))
     }
 
+    @MainActor @Test func checklistAndPriorityAssignmentsAreIndependent() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        func read() throws -> QuarterGoals {
+            try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
+        }
+        let date = DailyChecklist.dateKey(for: Date())
+        let store = ThreeThingsStore(container: container)
+        let empty = try #require(try store.load(days: [date])[date])
+        let day = try store.saveTitles([0: "Practice"], from: empty)
+        let priority = try #require(day.things[0])
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let checklist = DailyChecklistStore(storeURL: folder.appending(path: "test.store"), container: container)
+        let recurring = try #require(try checklist.add("Practice").items.first)
+        try QuarterGoals.correct("Practice", to: .goal(.fitness), in: container)
+        try QuarterGoals.assign(.goal(.learning), to: priority.id, in: container)
+        try QuarterGoals.assign(.goal(.personal), to: recurring.id, in: container)
+        let checked = try store.setDone(true, slot: 0, expectedID: priority.id, on: date)
+        let completed = try #require(checked.things[0])
+        #expect(completed.isDone)
+        #expect(try read().assignment(for: completed.id) == .goal(.learning))
+        let renamed = try checklist.rename(recurring.id, to: "Practice guitar")
+        let updated = try #require(renamed.items.first)
+        #expect(try read().assignment(for: updated.id) == .goal(.personal))
+        #expect(try read().link("Practice") == .goal(.fitness))
+        let replacement = try store.saveTitles([0: "New activity"], from: checked)
+        let newID = try #require(replacement.things[0]?.id)
+        #expect(try read().assignment(for: newID) == nil)
+        try QuarterGoals.assign(.unrelated, to: recurring.id, in: container)
+        #expect(try read().assignment(for: recurring.id) == .unrelated)
+        try QuarterGoals.assign(nil, to: recurring.id, in: container)
+        #expect(try read().assignment(for: recurring.id) == nil)
+    }
+
     private func item(_ title: String, _ start: Int, _ end: Int, _ plan: DayLedgerEntry? = nil) -> DayLedgerEntry {
         DayLedgerEntry(title: title, start: Date(timeIntervalSince1970: Double(start * 60)),
                        end: Date(timeIntervalSince1970: Double(end * 60)), sourcePlanID: plan?.id)
