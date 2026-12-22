@@ -103,7 +103,8 @@ struct PlanScreen: View {
             block.externalEventKey != nil
                 && block.plannedStart < window.end
                 && block.plannedStart.addingTimeInterval(Double(block.plannedSeconds)) > now
-                && (block.state == .planned || block.state == .inProgress)
+                && (block.state == .planned || block.state == .inProgress
+                    || (block.state == .completed && block.plannedStart > now && block.plannedSeconds < 86_400))
         }
     }
 

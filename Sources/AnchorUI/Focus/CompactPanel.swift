@@ -289,12 +289,14 @@ public struct CompactPanel: View {
                     .foregroundStyle(theme.textSecondary)
             }
 
-            Button {
-                start(block)
-            } label: {
-                Label("start this block", systemImage: "play.fill")
+            if block.state != .completed {
+                Button {
+                    start(block)
+                } label: {
+                    Label("start this block", systemImage: "play.fill")
+                }
+                .buttonStyle(PrimaryButtonStyle())
             }
-            .buttonStyle(PrimaryButtonStyle())
 
             Button("start something else") {
                 showsAdHocComposer = true
@@ -324,7 +326,7 @@ public struct CompactPanel: View {
     private func start() {
         let trimmed = intent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let scheduledBlock {
+        if let scheduledBlock, scheduledBlock.state != .completed {
             do {
                 try PlanBlockFocusStarter.start(
                     scheduledBlock,
