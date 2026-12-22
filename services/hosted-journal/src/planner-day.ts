@@ -18,9 +18,9 @@ const actions = [
     plannedSeconds:z.number().int().min(60).max(86_400),expectedVersion:hash}),
   z.strictObject({...base,...day,action:z.literal('record_day_confirmation'),decision:z.enum(['usual','adjusted','later']),expectedVersion:hash}),
   z.strictObject({...base,...day,action:z.literal('materialize_day')}),
-  z.strictObject({...base,...day,...schedule,action:z.literal('save_schedule_template'),id:uuid,expectedVersion:uuid.nullable()}),
-  z.strictObject({...base,...day,action:z.literal('archive_schedule_template'),id:uuid,expectedVersion:uuid}),
-  z.strictObject({...base,...day,action:z.literal('reconcile_schedule_template'),id:uuid,expectedVersion:uuid}),
+  z.strictObject({...base,...day,...schedule,action:z.literal('save_schedule_template'),id:uuid,expectedVersion:uuid.nullable(),preservePrivate:z.literal(true).optional()}),
+  z.strictObject({...base,...day,action:z.literal('archive_schedule_template'),id:uuid,expectedVersion:uuid,preservePrivate:z.literal(true).optional()}),
+  z.strictObject({...base,...day,action:z.literal('reconcile_schedule_template'),id:uuid,expectedVersion:uuid,preservePrivate:z.literal(true).optional()}),
   z.strictObject({...base,...day,action:z.literal('copy_day'),targetDay:z.iso.date(),
     ids:z.array(uuid).min(1).max(MAX_BATCH_RECORDS).refine(ids=>new Set(ids).size===ids.length).optional()}),
 ] as const;
@@ -137,8 +137,11 @@ export class AnchorHostedPlannerDay {
     for await (const value of this.scan(owner,'planBlock'))
       if(value.data.templateID===id&&day.contains(value.data.templateOccurrenceDay??value.data.plannedStart)) blocks.push(value);
     const completion=unique(completions),placed=unique(blocks);
-    const version=await sha256(canonicalJson([day.key,day.timeZone,habit.record.version,completion?.record.version??null,placed?.record.version??null]));
-    return {habit,completion,placed,version};
+    const completionID=completion?.record.id??await deterministicID('habit-completion',[id,day.isoStart]);
+    const prior=completion?.record??await this.store.read(owner,'habitCompletion',completionID);
+    if(!completion&&prior?.payload!=null) conflict();
+    const version=await sha256(canonicalJson([day.key,day.timeZone,habit.record.version,prior?.version??null,placed?.record.version??null]));
+    return {habit,completion,placed,completionID,prior,version};
   }
   private async confirmationState(owner:Owner,day:PlannerDay) {
     const confirmations:Value<'dayPlanConfirmation'>[]=[],baseline:string[][]=[];
@@ -147,8 +150,11 @@ export class AnchorHostedPlannerDay {
       if(!value.data.archivedAt&&!value.data.isBehaviorHabit) baseline.push([value.record.id,value.record.version]);
     baseline.sort((a,b)=>a[0]!.localeCompare(b[0]!));
     const confirmation=unique(confirmations),baselineHash=await sha256(canonicalJson(baseline));
-    const version=await sha256(canonicalJson([day.key,day.timeZone,confirmation?.record.version??null,baselineHash]));
-    return {confirmation,baselineHash,version};
+    const confirmationID=confirmation?.record.id??await deterministicID('day-confirmation',[day.isoStart]);
+    const prior=confirmation?.record??await this.store.read(owner,'dayPlanConfirmation',confirmationID);
+    if(!confirmation&&prior?.payload!=null) conflict();
+    const version=await sha256(canonicalJson([day.key,day.timeZone,prior?.version??null,baselineHash]));
+    return {confirmation,baselineHash,confirmationID,prior,version};
   }
   async read(owner:Owner,input:z.infer<typeof plannerDayRead>) {
     const day=new PlannerDay(input.day,input.timeZone);
@@ -172,22 +178,19 @@ export class AnchorHostedPlannerDay {
     return {title:template.data.title,plannedStart:start,plannedSeconds:seconds,kindRaw:template.data.kindRaw,
       flexibilityRaw:override?'flexible':template.data.flexibilityRaw,stateRaw:'planned',createdAt:timestamp,updatedAt:timestamp,
       projectID:template.data.projectID,templateID:template.record.id,templateOccurrenceDay:day.isoStart,isTemplateOverride:override,
-      sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none'};
+      sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none',privateDeletionProtected:false};
   }
-  async plan(owner:Owner,input:Action,now:number):Promise<RecordWrite<AnchorKind>[]> {
+  async plan(owner:Owner,input:Exclude<Action,{action:'materialize_day'}>,now:number,allowPrivatePreservation:boolean):Promise<RecordWrite<AnchorKind>[]> {
     const day=new PlannerDay(input.day,input.timeZone),at=new Date(now).toISOString();
-    if(input.action==='materialize_day') return this.materialize(owner,day,now);
     if(input.action==='copy_day') return this.copy(owner,day,input,now);
     if(input.action==='save_schedule_template'||input.action==='archive_schedule_template'||input.action==='reconcile_schedule_template') {
-      return this.changeTemplate(owner,day,input,now);
+      return this.changeTemplate(owner,day,input,now,allowPrivatePreservation);
     }
     if(input.action==='record_day_confirmation') {
       const state=await this.confirmationState(owner,day);
       if(state.version!==input.expectedVersion) conflict();
-      const id=state.confirmation?.record.id??await deterministicID('day-confirmation',[day.isoStart]);
-      const prior=state.confirmation?.record??await this.store.read(owner,'dayPlanConfirmation',id);
-      return [this.write('dayPlanConfirmation',id,{day:day.isoStart,decisionRaw:input.decision,baselineHash:state.baselineHash,
-        confirmedAt:input.decision==='later'?null:at,deferredAt:input.decision==='later'?at:null,updatedAt:at},prior,now)];
+      return [this.write('dayPlanConfirmation',state.confirmationID,{day:state.confirmation?.data.day??day.isoStart,decisionRaw:input.decision,baselineHash:state.baselineHash,
+        confirmedAt:input.decision==='later'?null:at,deferredAt:input.decision==='later'?at:null,updatedAt:at},state.prior,now)];
     }
     const state=await this.habitState(owner,day,input.habitID);
     if(state.version!==input.expectedVersion) conflict();
@@ -199,12 +202,10 @@ export class AnchorHostedPlannerDay {
       return [this.write('planBlock',input.id,this.block(state.habit,day,input.plannedStart,input.plannedSeconds,true,now),null,now)];
     }
     if(day.key>day.keyAt(now)) protectedRecord();
-    const id=state.completion?.record.id??await deterministicID('habit-completion',[input.habitID,day.isoStart]);
-    const prior=state.completion?.record??await this.store.read(owner,'habitCompletion',id);
-    return [this.write('habitCompletion',id,{habitID:input.habitID,day:day.isoStart,isCompleted:input.checked,
-      completedAt:input.checked?at:null,createdAt:state.completion?.data.createdAt??at,updatedAt:at},prior,now)];
+    return [this.write('habitCompletion',state.completionID,{habitID:input.habitID,day:state.completion?.data.day??day.isoStart,isCompleted:input.checked,
+      completedAt:input.checked?at:null,createdAt:state.completion?.data.createdAt??at,updatedAt:at},state.prior,now)];
   }
-  private async changeTemplate(owner:Owner,day:PlannerDay,input:Extract<Action,{action:'save_schedule_template'|'archive_schedule_template'|'reconcile_schedule_template'}>,now:number) {
+  private async changeTemplate(owner:Owner,day:PlannerDay,input:Extract<Action,{action:'save_schedule_template'|'archive_schedule_template'|'reconcile_schedule_template'}>,now:number,allowPrivatePreservation:boolean) {
     if(day.key<day.keyAt(now)) protectedRecord();
     const prior=await this.store.read(owner,'scheduleTemplate',input.id);
     if((prior?.version??null)!==input.expectedVersion||prior?.payload===null) conflict();
@@ -243,6 +244,7 @@ export class AnchorHostedPlannerDay {
       if(block.sessionID||block.actualStartedAt||block.actualEndedAt||block.isUnplannedTimeLog||block.integrationProtection!=='none') protectedRecord();
       const occurrenceDay=new PlannerDay(day.keyAt(Date.parse(occurrence)),day.timeZone);
       if(!occurrenceDay.applies(next)) {
+        if(block.privateDeletionProtected!==false&&!(allowPrivatePreservation&&input.preservePrivate===true)) protectedRecord();
         writes.push(newRecord({kind:'planBlock',id:value.record.id,payload:null},value.record,now));
       } else {
         const updated={...block,title:next.title,projectID:next.projectID,kindRaw:next.kindRaw,flexibilityRaw:next.flexibilityRaw,
@@ -270,7 +272,7 @@ export class AnchorHostedPlannerDay {
       const plannedStart=target.atClock(source.secondsAt(Date.parse(block.plannedStart)));
       writes.push(this.write('planBlock',id,{title:block.title,projectID:block.projectID,kindRaw:block.kindRaw,flexibilityRaw:block.flexibilityRaw,
         plannedStart,plannedSeconds:block.plannedSeconds,stateRaw:'planned',createdAt:timestamp,updatedAt:timestamp,templateID:null,
-        templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none'},null,now));
+        templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none',privateDeletionProtected:false},null,now));
       selected?.delete(value.record.id);
       if(writes.length>MAX_BATCH_RECORDS) throw new HostedJournalError('too_many_records','Select at most 20 source blocks for one atomic copy.');
     }
@@ -280,7 +282,8 @@ export class AnchorHostedPlannerDay {
   private occurrenceID(template:Value<'scheduleTemplate'>,day:PlannerDay) {
     return deterministicID('schedule-occurrence',[template.record.id,template.record.version,day.isoStart]);
   }
-  private async materialize(owner:Owner,day:PlannerDay,now:number) {
+  async materialize(owner:Owner,input:Extract<Action,{action:'materialize_day'}>,now:number) {
+    const day=new PlannerDay(input.day,input.timeZone);
     const occupied=new Set<string>(),writes:RecordWrite<AnchorKind>[]=[];
     for await (const value of this.scan(owner,'planBlock'))
       if(value.data.templateID&&day.contains(value.data.templateOccurrenceDay??value.data.plannedStart)) occupied.add(value.data.templateID);
@@ -290,10 +293,10 @@ export class AnchorHostedPlannerDay {
       // An existing tombstone represents an owner deletion. Preserve it even
       // if every device later opens the same day and requests materialization.
       if(await this.store.read(owner,'planBlock',id)) continue;
+      if(writes.length===MAX_BATCH_RECORDS) return {writes,hasMore:true};
       const start=new Date(day.start+template.data.startMinutesFromMidnight*60_000).toISOString();
       writes.push(this.write('planBlock',id,this.block(template,day,start,template.data.plannedSeconds,false,now),null,now));
-      if(writes.length===MAX_BATCH_RECORDS) break;
     }
-    return writes;
+    return {writes,hasMore:false};
   }
 }

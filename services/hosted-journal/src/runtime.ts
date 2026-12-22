@@ -141,7 +141,7 @@ export class AnchorHostedRuntime {
       if(Object.hasOwn(input.arguments,'epoch'))throw new HostedJournalError('invalid_input',messages.invalid_input!);
       const args={...input.arguments,epoch:input.epoch};
       if(input.name==='anchor_hosted_get_planner_day') return journal.getPlannerDay(principal,args,authorize);
-      return input.name==='anchor_hosted_timer_command'?journal.timer.execute(principal,args,authorize):journal.execute(principal,args,authorize);
+      return input.name==='anchor_hosted_timer_command'?journal.timer.execute(principal,args,authorize):journal.execute(principal,args,authorize,true);
     });
   }
   abort(principal:HostedPrincipal,raw:unknown) {

@@ -1,7 +1,7 @@
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { Miniflare } from 'miniflare';
 import { readFileSync } from 'node:fs';
-import { JournalCipher, HostedJournalError, ownerKey, snapshotDigest, newRecord, type HostedPrincipal, type StageInput,
+import { JournalCipher, HostedJournalError, ownerKey, snapshotDigest, newRecord, canonicalJson, sha256, type HostedPrincipal, type StageInput,
   type ReplicaAuthorization } from 'significant-hobbies-hub/hosted-journal';
 import { AnchorHostedJournal } from '../src/journal';
 import { AnchorHostedRuntime } from '../src/runtime';
@@ -47,7 +47,13 @@ async function qualify(extra:StageInput<AnchorKind>['records']=[]) {
   const journal=new AnchorHostedJournal(db,cipher,()=>clock);
   const authority=await journal.store.prepare(principal,'d'.repeat(64));
   const epoch=authority.epoch;
-  const staged=await journal.replica.stage(principal,{epoch,requestId:requestId(),records:[fixtureRecord('timerState','active',idle),...extra]},authorized);
+  const input=[fixtureRecord('timerState','active',idle),...extra];
+  const records:Awaited<ReturnType<typeof journal.replica.stage>>['records']=[];
+  for(let offset=0;offset<input.length;offset+=20) {
+    const batch=await journal.replica.stage(principal,{epoch,requestId:requestId(),records:input.slice(offset,offset+20)},authorized);
+    records.push(...batch.records);
+  }
+  const staged={records};
   await journal.replica.activate(principal,{epoch,count:staged.records.length,digest:await snapshotDigest(staged.records)},authorized);
   return {journal,principal,epoch,staged,clock:(value:number)=>{clock=value}};
 }
@@ -174,6 +180,7 @@ describe('Anchor planner day and manual time parity',()=>{
     const materialize={epoch,requestId:requestId(),confirm:true,action:'materialize_day',day,timeZone};
     const [first,second]=await Promise.all([journal.execute(principal,materialize,mcp),journal.execute(principal,{...materialize,requestId:requestId()},authorized)]);
     expect(first.records.length+second.records.length).toBe(1);
+    expect(first.hasMore).toBe(false);expect(second.hasMore).toBe(false);
     const created=(first.records[0]??second.records[0])!;
     expect(parsePayload({...created,kind:'planBlock'})).toMatchObject({templateID:scheduleID,templateOccurrenceDay:dayStart,
       plannedStart:'2026-11-01T07:00:00.000Z',plannedSeconds:900,isTemplateOverride:false});
@@ -181,6 +188,16 @@ describe('Anchor planner day and manual time parity',()=>{
     await journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:created.id,expectedVersion:created.version,payload:null}]},authorized);
     expect((await journal.execute(principal,{...materialize,requestId:requestId()},mcp)).records).toEqual([]);
     await expect(journal.execute(principal,{...materialize,requestId:requestId(),timeZone:'Invalid/Zone'},mcp)).rejects.toMatchObject({code:'invalid_input'});
+  });
+  it('reports exactly when there is another recurrence batch, with stable replay',async()=>{
+    const {journal,principal,epoch,clock}=await qualify(Array.from({length:21},(_,index)=>fixtureRecord('scheduleTemplate',requestId(),{...templateFixture,title:`Synthetic ${index}`})));
+    clock(now);
+    const command={epoch,requestId:requestId(),confirm:true,action:'materialize_day',day,timeZone};
+    const first=await journal.execute(principal,command,mcp);
+    expect(first.records).toHaveLength(20);expect(first.hasMore).toBe(true);
+    expect(await journal.execute(principal,command,mcp)).toEqual(first);
+    const last=await journal.execute(principal,{...command,requestId:requestId()},mcp);
+    expect(last.records).toHaveLength(1);expect(last.hasMore).toBe(false);
   });
   it('protects stale day and habit versions; concurrent placements create exactly one occurrence',async()=>{
     const scheduleID=crypto.randomUUID(),habitID=crypto.randomUUID();
@@ -219,27 +236,55 @@ describe('Anchor planner day and manual time parity',()=>{
     expect(parsePayload({...recorded.records[0]!,kind:'dayPlanConfirmation'})).toMatchObject({decisionRaw:'adjusted',day:dayStart,confirmedAt:date(now),deferredAt:null});
     await expect(journal.getPlannerDay(owner(),decisionQuery,mcp)).rejects.toMatchObject({code:'not_found'});
   });
-  it('rejects duplicate logical habit/day rows from concurrently edited native replicas',async()=>{
+  it('requires signed semantics for new or moved logical day records even across different timezone instants',async()=>{
     const habitID=crypto.randomUUID(),{journal,principal,epoch}=await qualify([fixtureRecord('scheduleTemplate',habitID,{...templateFixture,isBehaviorHabit:true})]);
-    const row=()=>({kind:'habitCompletion' as const,id:crypto.randomUUID(),expectedVersion:null,payload:JSON.stringify({
-      habitID,day:dayStart,isCompleted:true,completedAt:date(now),createdAt:date(now),updatedAt:date(now)})});
+    const row=(at=dayStart)=>({kind:'habitCompletion' as const,id:crypto.randomUUID(),expectedVersion:null,payload:JSON.stringify({
+      habitID,day:at,isCompleted:true,completedAt:date(now),createdAt:date(now),updatedAt:date(now)})});
     await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[row(),row()]},authorized)).rejects.toMatchObject({code:'conflict'});
-    const results=await Promise.allSettled([journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[row()]},authorized),
-      journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[row()]},authorized)]);
-    expect(results.filter(result=>result.status==='fulfilled')).toHaveLength(1);
-    const page=await journal.list(principal,{epoch,kind:'habitCompletion'},mcp);
-    expect(page.records).toHaveLength(1);
+    for(const candidate of [row(),row('2026-11-01T05:00:00Z')])
+      await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[candidate]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    expect((await journal.list(principal,{epoch,kind:'habitCompletion'},mcp)).records).toHaveLength(0);
+  });
+  it('keeps the original day instant when the same record is edited from a different timezone',async()=>{
+    const habitID=requestId(),{journal,principal,epoch,clock}=await qualify([fixtureRecord('scheduleTemplate',habitID,{...templateFixture,isBehaviorHabit:true})]);
+    clock(Date.parse('2026-12-22T20:00:00Z'));
+    for(const action of ['set_habit_completed','record_day_confirmation']) {
+      const habit=action==='set_habit_completed'?{habitID}:{};
+      const utc={epoch,day:'2026-12-22',timeZone:'UTC',...habit};
+      const initial=await journal.getPlannerDay(principal,utc,mcp);
+      const values=action==='set_habit_completed'?{checked:true}:{decision:'adjusted'};
+      const saved=await journal.execute(principal,{...utc,...values,requestId:requestId(),confirm:true,action,expectedVersion:initial.version},mcp);
+      const local={epoch,day:'2026-12-21',timeZone:'America/New_York',...habit};
+      const snapshot=await journal.getPlannerDay(principal,local,mcp);
+      const changed=await journal.execute(principal,{...local,...(action==='set_habit_completed'?{checked:false}:{decision:'later'}),requestId:requestId(),confirm:true,action,expectedVersion:snapshot.version},mcp);
+      expect(changed.records[0]!.id).toBe(saved.records[0]!.id);
+      expect(JSON.parse(changed.records[0]!.payload!).day).toBe('2026-12-22T00:00:00.000Z');
+      const back=await journal.getPlannerDay(principal,utc,mcp);
+      expect(back.kind==='habit'?back.completion:back.confirmation).toEqual(changed.records[0]);
+    }
+  });
+  it('fails closed if a historical deterministic ID belongs to a different logical day',async()=>{
+    const timestamp='2026-12-22T00:00:00.000Z';
+    const hash=await sha256(canonicalJson(['day-confirmation',timestamp]));
+    const collision=`${hash.slice(0,8)}-${hash.slice(8,12)}-5${hash.slice(13,16)}-a${hash.slice(17,20)}-${hash.slice(20,32)}`;
+    const {journal,principal,epoch}=await qualify([fixtureRecord('dayPlanConfirmation',collision,{day:'2026-12-21T05:00:00.000Z',
+      decisionRaw:'usual',baselineHash:'a'.repeat(64),confirmedAt:timestamp,deferredAt:null,updatedAt:timestamp})]);
+    await expect(journal.getPlannerDay(principal,{epoch,day:'2026-12-22',timeZone:'UTC'},mcp)).rejects.toMatchObject({code:'conflict'});
   });
   it('updates a time log and its existing Review copy atomically, then deletes the safe records independently',async()=>{
     const {journal,principal,epoch,clock}=await qualify();clock(now);
     const id=crypto.randomUUID(),start='2026-11-01T17:00:00Z',end='2026-11-01T18:00:00Z';
-    const command={epoch,requestId:requestId(),confirm:true,action:'save_time_log',id,expectedVersion:null,title:'Manual log',start,end:null,kindRaw:'focus',projectID:null};
+    const command={epoch,requestId:requestId(),confirm:true,action:'save_time_log',id,expectedVersion:null,expectedReviewVersion:null,title:'Manual log',start,end:null,kindRaw:'focus',projectID:null};
     const open=await journal.execute(principal,command,mcp);
     expect(parsePayload({...open.records[0]!,kind:'planBlock'})).toMatchObject({isUnplannedTimeLog:true,stateRaw:'inProgress',actualStartedAt:start,actualEndedAt:null});
     const review=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_actual_entry',id,expectedVersion:null,title:'Review reflection',start,end},mcp);
-    const closed=await journal.execute(principal,{...command,requestId:requestId(),expectedVersion:open.records[0]!.version,end},mcp);
+    await expect(journal.execute(principal,{...command,requestId:requestId(),expectedVersion:open.records[0]!.version,end},mcp)).rejects.toMatchObject({code:'conflict'});
+    const corrected=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_actual_entry',id,expectedVersion:review.records[0]!.version,
+      title:'Corrected independent reflection',start,end},mcp);
+    await expect(journal.execute(principal,{...command,requestId:requestId(),expectedVersion:open.records[0]!.version,expectedReviewVersion:review.records[0]!.version,end},mcp)).rejects.toMatchObject({code:'conflict'});
+    const closed=await journal.execute(principal,{...command,requestId:requestId(),expectedVersion:open.records[0]!.version,expectedReviewVersion:corrected.records[0]!.version,end},mcp);
     expect(closed.records.map(row=>row.kind)).toEqual(['planBlock','actualEntry']);
-    expect(parsePayload({...closed.records[1]!,kind:'actualEntry'})).toMatchObject({title:'Review reflection',start,end});
+    expect(parsePayload({...closed.records[1]!,kind:'actualEntry'})).toMatchObject({title:'Corrected independent reflection',start,end});
     await expect(journal.execute(principal,{...command,requestId:requestId(),expectedVersion:open.records[0]!.version,end},mcp)).rejects.toMatchObject({code:'conflict'});
     const deletion={epoch,requestId:requestId(),confirm:true,action:'delete_time_log',id,expectedVersion:closed.records[0]!.version};
     expect((await journal.execute(principal,deletion,mcp)).records[0]?.payload).toBeNull();
@@ -247,6 +292,20 @@ describe('Anchor planner day and manual time parity',()=>{
     await expect(journal.execute(principal,{...deletion,requestId:requestId(),action:'delete_actual_entry',expectedVersion:review.records[0]!.version},mcp)).rejects.toMatchObject({code:'conflict'});
     const deleted=await journal.execute(principal,{...deletion,requestId:requestId(),action:'delete_actual_entry',expectedVersion:closed.records[1]!.version},mcp);
     expect(deleted.records[0]?.payload).toBeNull();
+  });
+  it('protects private-bearing or legacy unknown deletions from MCP and denies forged native consent',async()=>{
+    const id=requestId(),{journal,principal,epoch,clock,staged}=await qualify([fixtureRecord('actualEntry',id,{title:'Existing synthetic history',start:'2026-11-01T17:00:00Z',end:'2026-11-01T18:00:00Z',sourcePlanID:null})]);
+    clock(now);
+    const current=staged.records.find(record=>record.id===id)!;
+    const deletion={epoch,requestId:requestId(),confirm:true,action:'delete_actual_entry',id,expectedVersion:current.version};
+    await expect(journal.execute(principal,deletion,mcp)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.execute(principal,{...deletion,preservePrivate:true},mcp)).rejects.toMatchObject({code:'protected_record'});
+    const removed=await journal.execute(principal,{...deletion,preservePrivate:true},authorized,true);
+    expect(removed.records[0]!.payload).toBeNull();
+    const created=await journal.execute(principal,{...deletion,action:'save_actual_entry',requestId:requestId(),id:requestId(),expectedVersion:null,title:'Protected fixture',start:'2026-11-01T17:00:00Z',end:'2026-11-01T18:00:00Z',privateDeletionProtected:true},mcp);
+    const row=created.records[0]!;
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:row.id,expectedVersion:row.version,
+      payload:JSON.stringify({...JSON.parse(row.payload!),privateDeletionProtected:false})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
   });
   it('creates and reconciles recurring schedule templates, copies authored clock time across DST and archives derivatives only',async()=>{
     const {journal,principal,epoch,clock}=await qualify();clock(now);
@@ -263,7 +322,13 @@ describe('Anchor planner day and manual time parity',()=>{
     const copied=await journal.execute(principal,copy,mcp);
     expect(parsePayload({...copied.records[0]!,kind:'planBlock'})).toMatchObject({templateID:null,plannedStart:'2027-03-14T07:00:00.000Z',plannedSeconds:1800,stateRaw:'planned'});
     expect(await journal.execute(principal,copy,mcp)).toEqual(copied);
-    const archived=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'archive_schedule_template',day,timeZone,id,expectedVersion:changed.records[0]!.version},mcp);
+    const derivative=changed.records[1]!;
+    await journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:derivative.id,expectedVersion:derivative.version,
+      payload:JSON.stringify({...JSON.parse(derivative.payload!),privateDeletionProtected:true})}]},authorized);
+    const archive={epoch,requestId:requestId(),confirm:true,action:'archive_schedule_template',day,timeZone,id,expectedVersion:changed.records[0]!.version};
+    await expect(journal.execute(principal,archive,mcp)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.execute(principal,{...archive,preservePrivate:true},mcp)).rejects.toMatchObject({code:'protected_record'});
+    const archived=await journal.execute(principal,{...archive,preservePrivate:true},authorized,true);
     expect(archived.records.map(row=>row.kind)).toEqual(['scheduleTemplate','planBlock']);
     expect(archived.records[1]!.payload).toBeNull();
     expect((await journal.get(principal,{epoch,kind:'planBlock',id:copied.records[0]!.id},mcp)).record).toEqual(copied.records[0]);
@@ -378,6 +443,14 @@ describe('qualified private Anchor product service',()=>{
     expect(await runtime.tool(principal,{...command,authorization:await token('anchor.read anchor.icloud.write',{sub:'google-oauth2|unrelated'})})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
     const written=await runtime.tool(principal,{...command,authorization:writeToken});expect(written.ok).toBe(true);
     expect(await runtime.tool(principal,{...command,authorization:writeToken,arguments:{...command.arguments,notes:'Forbidden fixture note'}})).toMatchObject({ok:false,error:{code:'invalid_input'}});
+    const actualArgs={requestId:requestId(),confirm:true,action:'save_actual_entry',id:requestId(),expectedVersion:null,title:'Synthetic protected actual',
+      start:'2026-01-01T01:00:00Z',end:'2026-01-01T02:00:00Z',privateDeletionProtected:true};
+    const protectedActual=await runtime.nativeSemantic(principal,{epoch,grant,name:'anchor_hosted_execute',arguments:actualArgs});
+    if(!protectedActual.ok||!('records' in protectedActual.data)) throw new Error('Expected synthetic protected actual receipt');
+    const record=protectedActual.data.records[0]!;
+    const deleteArgs={requestId:requestId(),confirm:true,action:'delete_actual_entry',id:record.id,expectedVersion:record.version,preservePrivate:true};
+    expect(await runtime.tool(principal,{...command,authorization:writeToken,arguments:deleteArgs})).toMatchObject({ok:false,error:{code:'protected_record'}});
+    expect(await runtime.nativeSemantic(principal,{epoch,grant,name:'anchor_hosted_execute',arguments:deleteArgs})).toMatchObject({ok:true,data:{records:[{payload:null}]}});
     const list={epoch,consentRevision,name:'anchor_hosted_list_records',authorization:readToken,arguments:{kind:'planBlock',limit:20}};
     expect(await runtime.tool(principal,list)).toMatchObject({ok:true,data:{records:[{kind:'planBlock',id:command.arguments.id}]}});
     const dayQuery={epoch,consentRevision,name:'anchor_hosted_get_planner_day',authorization:readToken,arguments:{day:'2026-12-23',timeZone:'UTC'}};

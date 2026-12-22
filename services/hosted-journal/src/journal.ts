@@ -24,11 +24,12 @@ export const journalAction = z.discriminatedUnion('action', [
     themeRaw:z.enum(['building','writing','learning','planning','communication','admin','creative','other']).nullable()}),
   z.strictObject({...base, expectedVersion:version, action:z.literal('archive_metadata'), kind:z.enum(['savedTag','project','goal'])}),
   z.strictObject({...base, expectedVersion:version, action:z.literal('restore_metadata'), kind:z.enum(['savedTag','project','goal'])}),
-  z.strictObject({...base, action:z.literal('save_plan_block'), ...schedule}),
-  z.strictObject({...base, expectedVersion:version, action:z.literal('delete_plan_block')}),
+  z.strictObject({...base, action:z.literal('save_plan_block'), ...schedule,privateDeletionProtected:z.literal(true).optional()}),
+  z.strictObject({...base, expectedVersion:version, action:z.literal('delete_plan_block'),preservePrivate:z.literal(true).optional()}),
 ]);
 type Action = z.infer<typeof journalAction>;
 type Row = HostedRecord<AnchorKind>;
+type ExecutionReceipt = {state:'applied';records:Row[];sequence:number;hasMore?:boolean};
 
 function conflict(message = 'The selected Anchor record changed. Read its current version first.'): never {
   throw new HostedJournalError('conflict', message);
@@ -97,23 +98,27 @@ export class AnchorHostedJournal {
     return {records:rows.filter(row=>row.payload!==null), nextAfterID:page.length>limit ? rows.at(-1)!.id : null, sequence:owner.sequence};
   }
 
-  async execute(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization) {
+  async execute(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization,allowPrivatePreservation=false):Promise<ExecutionReceipt> {
     const parsed = journalAction.safeParse(raw);
     if (!parsed.success) {
       const dayAction=plannerDayAction.safeParse(raw);
-      if (!dayAction.success) return this.structured.execute(principal,raw,authorize);
+      if (!dayAction.success) return this.structured.execute(principal,raw,authorize,allowPrivatePreservation);
       const input=dayAction.data,now=this.clock();
+      if('preservePrivate' in input&&input.preservePrivate&&!allowPrivatePreservation) protectedRecord();
       return this.store.mutate(principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
         `anchor:request:${input.requestId}`,raw,async owner=>{
-          const writes=await this.plannerDay.plan(owner,input,now);
-          return {writes,result:{state:'applied' as const,records:writes.map(write=>write.record),sequence:owner.sequence+writes.length}};
+          const outcome:{writes:RecordWrite<AnchorKind>[];hasMore?:boolean}=input.action==='materialize_day'?await this.plannerDay.materialize(owner,input,now):
+            {writes:await this.plannerDay.plan(owner,input,now,allowPrivatePreservation)};
+          return {writes:outcome.writes,result:{state:'applied' as const,records:outcome.writes.map(write=>write.record),sequence:owner.sequence+outcome.writes.length,
+            ...(outcome.hasMore===undefined?{}:{hasMore:outcome.hasMore})}};
         });
     }
     const input = parsed.data;
+    if('preservePrivate' in input&&input.preservePrivate&&!allowPrivatePreservation) protectedRecord();
     const now = this.clock();
     return this.store.mutate(principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
       `anchor:request:${input.requestId}`,raw,async owner=>{
-        const writes = await this.plan(owner,input,now);
+        const writes = await this.plan(owner,input,now,allowPrivatePreservation);
         return {writes,result:{state:'applied' as const,records:writes.map(write=>write.record),sequence:owner.sequence+writes.length}};
       });
   }
@@ -142,7 +147,7 @@ export class AnchorHostedJournal {
     return record;
   }
 
-  private async plan(owner: Owner, input: Action, now: number): Promise<RecordWrite<AnchorKind>[]> {
+  private async plan(owner: Owner, input: Action, now: number,allowPrivatePreservation:boolean): Promise<RecordWrite<AnchorKind>[]> {
     const at = new Date(now).toISOString();
     if (input.action === 'archive_metadata'||input.action==='restore_metadata') {
       const prior = await this.prior(owner,input.kind,input);
@@ -176,6 +181,7 @@ export class AnchorHostedJournal {
       data.templateOccurrenceDay||data.isTemplateOverride||data.isUnplannedTimeLog||data.integrationProtection!=='none')) protectedRecord();
     if (input.action === 'delete_plan_block') {
       if (!prior) conflict();
+      if(data?.privateDeletionProtected!==false&&!(allowPrivatePreservation&&input.preservePrivate===true)) protectedRecord();
       let after = {kind:'',id:''};
       do {
         const page = await this.store.scanPage(owner,after,['divergenceEvent','actualEntry']);
@@ -196,7 +202,8 @@ export class AnchorHostedJournal {
     const next: Payload<'planBlock'> = {title:input.title,plannedStart:input.plannedStart,plannedSeconds:input.plannedSeconds,
       kindRaw:input.kindRaw,flexibilityRaw:input.flexibilityRaw,projectID:input.projectID,createdAt:data?.createdAt??at,updatedAt:at,
       stateRaw:'planned',templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,
-      actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none'};
+      actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none',
+      privateDeletionProtected:input.privateDeletionProtected===true||(data?data.privateDeletionProtected!==false:false)};
     const writes: RecordWrite<AnchorKind>[] = [this.write('planBlock',input.id,next,prior,now)];
     if (data && (Date.parse(data.plannedStart)!==Date.parse(next.plannedStart)||data.plannedSeconds!==next.plannedSeconds)) {
       if (await this.store.read(owner,'divergenceEvent',input.requestId)) conflict();

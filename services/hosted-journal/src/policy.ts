@@ -31,7 +31,7 @@ export const schemas = {
     flexibilityRaw: flexibility, stateRaw: blockState, createdAt: date, updatedAt: date,
     projectID: uuid.nullable(), templateID: uuid.nullable(), templateOccurrenceDay: nullableDate, isTemplateOverride: z.boolean(),
     sessionID: uuid.nullable(), actualStartedAt: nullableDate, actualEndedAt: nullableDate, isUnplannedTimeLog: z.boolean(),
-    integrationProtection: z.enum(['none','calendar','reminder','both']) }),
+    integrationProtection: z.enum(['none','calendar','reminder','both']), privateDeletionProtected: z.boolean().optional() }),
   scheduleTemplate: z.strictObject({ title, projectID: uuid.nullable(), createdAt: date, updatedAt: date, archivedAt: nullableDate,
     startMinutesFromMidnight: z.number().int().min(0).max(1439), plannedSeconds: nonnegativeInt.min(60),
     weekdayMask: z.number().int().min(0).max(127), kindRaw: kind, flexibilityRaw: flexibility, isBehaviorHabit: z.boolean(),
@@ -58,7 +58,7 @@ export const schemas = {
   checklistItem: z.strictObject({ title, kind: z.enum(['checkbox','number']), rank: nonnegativeInt, archived: z.boolean() }),
   checklistCheck: z.strictObject({ itemID: uuid, day, checked: z.boolean() }),
   checklistNumber: z.strictObject({ itemID: uuid, day, value: z.number().finite() }),
-  actualEntry: z.strictObject({ title, ...timed, sourcePlanID: uuid.nullable() }),
+  actualEntry: z.strictObject({ title, ...timed, sourcePlanID: uuid.nullable(), privateDeletionProtected: z.boolean().optional() }),
   plannerCheckIn: z.strictObject({ title, plannedStart: date, outcome: z.enum(['Successful','Unsuccessful','Blocked']) }),
   timerState: z.strictObject({ activeSessionID: uuid.nullable(), planBlockID: uuid.nullable(), capturePending: z.boolean() }),
 } as const;
@@ -237,6 +237,18 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
     if (!timer) invalid();
     for (const record of records) {
       if (record.kind === 'timerState') throw new HostedJournalError('protected_record', 'Use the logical timer operation.');
+      if(record.kind==='habitCompletion'||record.kind==='dayPlanConfirmation') {
+        const prior=await live(owner,store,record.kind,record.id),next=parsePayload({...record,kind:record.kind});
+        if(next&&(!prior||logicalIdentity(prior.record)!==logicalIdentity(record))) {
+          throw new HostedJournalError('protected_record','Use the confirmed planner-day operation to create or move day records.');
+        }
+      }
+      if(record.kind==='actualEntry') {
+        const prior=await live(owner,store,'actualEntry',record.id),next=parsePayload({...record,kind:'actualEntry'});
+        if(prior?.data.privateDeletionProtected===true&&next&&next.privateDeletionProtected!==true) {
+          throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
+        }
+      }
       if (record.kind === 'focusSession') {
         const prior = await live(owner, store, 'focusSession', record.id);
         const next = parsePayload({...record, kind: 'focusSession'});
@@ -250,6 +262,12 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
       if (record.kind === 'planBlock') {
         const prior = await live(owner, store, 'planBlock', record.id);
         const next = parsePayload({...record, kind:'planBlock'});
+        if(next&&(prior?.data.templateID||next.templateID)&&(!prior||logicalIdentity(prior.record)!==logicalIdentity(record))) {
+          throw new HostedJournalError('protected_record','Use the confirmed planner-day operation to materialize or place an occurrence.');
+        }
+        if(prior?.data.privateDeletionProtected===true&&next&&next.privateDeletionProtected!==true) {
+          throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
+        }
         if (record.id === timer.data.planBlockID) throw new HostedJournalError('protected_record', 'The active logical timer owns this block.');
         if (prior?.data.sessionID !== (next?.sessionID ?? undefined) && (prior?.data.sessionID || next?.sessionID)) {
           throw new HostedJournalError('protected_record', 'A timer-linked block cannot be reassigned.');
