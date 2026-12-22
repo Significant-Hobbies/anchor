@@ -101,6 +101,13 @@ struct TimetableLayoutTests {
         }
     }
 
+    @Test("Borrowing space never puts a later overlap above an earlier row")
+    func overlapOrder() {
+        let rows = TimetableLayout.rows([(0, 5), (5, 50), (10, 40)], in: 56)
+        #expect(rows.map(\.top) == [0, 5, 10])
+        #expect(rows[1].lane.lane != rows[2].lane.lane)
+    }
+
     @Test("Confirming a local delete removes only the selected row and leaves history intact")
     @MainActor
     func deleteEntry() throws {

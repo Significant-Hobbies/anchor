@@ -87,9 +87,12 @@ enum TimetableLayout {
         var bounds = slots.map { cardBounds(from: $0.start, to: $0.end, in: totalHeight) }
         var latestEnd = -CGFloat.infinity
         var visibleEnd = -CGFloat.infinity
-        for i in slots.indices.sorted(by: { slots[$0].start < slots[$1].start }) {
+        let order = slots.indices.sorted { slots[$0].start < slots[$1].start }
+        for (position, i) in order.enumerated() {
             let top = visibleEnd + rowGap
-            if slots[i].start >= latestEnd, top > bounds[i].start,
+            // Keep the true lane split when shifting would reverse the visible order.
+            let nextTop = position + 1 < order.count ? bounds[order[position + 1]].start : totalHeight
+            if slots[i].start >= latestEnd, top > bounds[i].start, top <= nextTop,
                bounds[i].end - top >= minimumRowHeight {
                 bounds[i].start = top
             }
