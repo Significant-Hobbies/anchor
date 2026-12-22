@@ -1,0 +1,164 @@
+import { z } from 'zod';
+import { HostedJournalError, newRecord, type HostedStore, type HostedPrincipal, type Owner, type ReplicaAuthorization,
+  type HostedRecord, type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
+import { anchorPolicy, parsePayload, type AnchorKind, type Payload } from './policy';
+
+const uuid=z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u);
+const base={epoch:z.uuid(),requestId:uuid,confirm:z.literal(true),expectedVersion:uuid.nullable()};
+const day={day:z.iso.date(),timeZone:z.string().min(1).max(100)};
+const slot={...day,slot:z.number().int().min(0).max(2)};
+const title=z.string().trim().min(1).max(240);
+const tags=z.array(uuid).max(50).refine(values=>new Set(values).size===values.length);
+export const structuredAction=z.discriminatedUnion('action',[
+  z.strictObject({...base,...slot,action:z.literal('set_three_thing_title'),title:z.string().trim().max(240)}),
+  z.strictObject({...base,...slot,action:z.literal('set_three_thing_done'),checked:z.boolean()}),
+  z.strictObject({...base,action:z.literal('add_checklist_item'),id:uuid,kind:z.enum(['checkbox','number']),title}),
+  z.strictObject({...base,action:z.literal('rename_checklist_item'),id:uuid,title}),
+  z.strictObject({...base,action:z.literal('archive_checklist_item'),id:uuid}),
+  z.strictObject({...base,...day,action:z.literal('set_checklist_checked'),itemID:uuid,expectedItemVersion:uuid,checked:z.boolean()}),
+  z.strictObject({...base,...day,action:z.literal('set_checklist_number'),itemID:uuid,expectedItemVersion:uuid,value:z.number().finite().nullable()}),
+  z.strictObject({...base,action:z.literal('update_session_metadata'),id:uuid,intent:z.string().trim().max(240),projectID:uuid.nullable(),tagIDStrings:tags}),
+  z.strictObject({...base,action:z.literal('update_distraction_metadata'),id:uuid,tagIDStrings:tags,
+    kind:z.enum(['message','notification','person','meeting','email','wanderingThought','rabbitHole','socialFeed','entertainment','otherWork','chore','bodily','environment','other']).optional(),handled:z.boolean()}),
+  z.strictObject({...base,action:z.literal('save_actual_entry'),id:uuid,title,start:z.iso.datetime({offset:true}),end:z.iso.datetime({offset:true})}),
+  z.strictObject({...base,action:z.literal('save_planner_check_in'),id:uuid,expectedBlockVersion:uuid,outcome:z.enum(['Successful','Unsuccessful'])}),
+]);
+type Action=z.infer<typeof structuredAction>;
+type Row=HostedRecord<AnchorKind>;
+function conflict():never {throw new HostedJournalError('conflict','The selected record changed. Read its current version first.');}
+function protectedRecord():never {throw new HostedJournalError('protected_record','This operation requires native handling.');}
+function localDay(now:number,timeZone:string) {
+  try {
+    const parts=new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
+    const get=(type:string)=>parts.find(part=>part.type===type)?.value;
+    const result=`${get('year')}-${get('month')}-${get('day')}`;
+    if(!z.iso.date().safeParse(result).success)throw new Error();
+    return result;
+  } catch {throw new HostedJournalError('invalid_input','Invalid local date or time zone.');}
+}
+function plusDay(day:string,delta:number){return new Date(Date.parse(day+'T00:00:00Z')+delta*86_400_000).toISOString().slice(0,10);}
+
+/** Safe structured planner/history commands. Private reflection content, text
+ * checklist items and blocker explanations remain in the native domain. */
+export class AnchorHostedStructured {
+  constructor(private readonly store:HostedStore<AnchorKind>,private readonly clock:()=>number){}
+  async execute(principal:HostedPrincipal,raw:unknown,authorize:ReplicaAuthorization) {
+    const parsed=structuredAction.safeParse(raw);
+    if(!parsed.success)throw new HostedJournalError('invalid_input','Invalid Anchor journal operation.');
+    const input=parsed.data,now=this.clock();
+    return this.store.mutate(principal,async owner=>{if(owner.epoch!==input.epoch||owner.state!=='active')conflict();await authorize(owner);},
+      // Share request namespace with planner/metadata commands. One request
+      // identity cannot be replayed as a different kind of write.
+      `anchor:request:${input.requestId}`,raw,async owner=>{
+        const writes=await this.plan(owner,input,now);
+        return {writes,result:{state:'applied' as const,records:writes.map(write=>write.record),sequence:owner.sequence+writes.length}};
+      });
+  }
+  private write<K extends AnchorKind>(kind:K,id:string,data:Payload<K>|null,prior:Row|null,now:number) {
+    const record={kind,id,payload:data===null?null:JSON.stringify(data)};
+    anchorPolicy.validate(record);return newRecord(record,prior,now);
+  }
+  private async exact<K extends AnchorKind>(owner:Owner,kind:K,id:string,expected:string|null) {
+    const record=await this.store.read(owner,kind,id);
+    if((record?.version??null)!==expected)conflict();
+    return {record,data:record?parsePayload({...record,kind}):null};
+  }
+  private async live<K extends AnchorKind>(owner:Owner,kind:K,id:string) {
+    const record=await this.store.read(owner,kind,id);
+    if(!record?.payload)throw new HostedJournalError('reference_missing','The selected record is missing.');
+    return {record,data:parsePayload({...record,kind})!};
+  }
+  private async checklist(owner:Owner) {
+    let after={kind:'',id:''};const result:{record:Row;data:Payload<'checklistItem'>}[]=[];
+    do {
+      const page=await this.store.scanPage(owner,after,['checklistItem']);if(!page.length)break;
+      for(const row of page)if(row.payload!==null)result.push({record:row,data:parsePayload({...row,kind:'checklistItem'})!});
+      after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
+    }while(true);
+    return result;
+  }
+  private async validateTags(owner:Owner,next:string[],previous:string[]) {
+    for(const id of next)if(!previous.includes(id)&&(await this.live(owner,'savedTag',id)).data.archivedAt)protectedRecord();
+  }
+  private async plan(owner:Owner,input:Action,now:number):Promise<RecordWrite<AnchorKind>[]> {
+    if(input.action==='set_three_thing_title'||input.action==='set_three_thing_done') {
+      const today=localDay(now,input.timeZone);
+      if(input.action==='set_three_thing_done'?input.day!==today:input.day!==today&&input.day!==plusDay(today,1))protectedRecord();
+      const id=`${input.day}/${input.slot}`,prior=await this.exact(owner,'threeThing',id,input.expectedVersion);
+      if(input.action==='set_three_thing_done') {
+        if(!prior.data)protectedRecord();
+        if(prior.data.isDone===input.checked)return [];
+        return [this.write('threeThing',id,{...prior.data,isDone:input.checked},prior.record,now)];
+      }
+      if((prior.data?.title??'')===input.title)return [];
+      // A changed title is a replacement priority with a distinct stable UUID
+      // and reset completion, matching native ThreeThings behavior.
+      return [this.write('threeThing',id,input.title?{day:input.day,slot:input.slot,thingID:input.requestId,title:input.title,isDone:false}:null,prior.record,now)];
+    }
+    if(input.action==='add_checklist_item'||input.action==='rename_checklist_item'||input.action==='archive_checklist_item') {
+      const prior=await this.exact(owner,'checklistItem',input.id,input.expectedVersion);
+      if(input.action==='add_checklist_item') {
+        if(prior.record)conflict();
+        const items=await this.checklist(owner),rank=items.reduce((maximum,item)=>Math.max(maximum,item.data.rank),-1)+1;
+        return [this.write('checklistItem',input.id,{title:input.title,kind:input.kind,rank,archived:false},null,now)];
+      }
+      if(!prior.data||prior.data.archived)protectedRecord();
+      if(input.action==='archive_checklist_item')return [this.write('checklistItem',input.id,{...prior.data,archived:true},prior.record,now)];
+      const items=await this.checklist(owner),old=prior.data.title.toLowerCase(),replacement=input.title.toLowerCase();
+      const sameKind=items.filter(item=>item.data.kind===prior.data!.kind&&item.record.id!==input.id);
+      if(old!==replacement&&sameKind.some(item=>item.data.title.toLowerCase()===replacement))protectedRecord();
+      const writes=[this.write('checklistItem',input.id,{...prior.data,title:input.title},prior.record,now)];
+      if(!sameKind.some(item=>!item.data.archived&&item.data.title.toLowerCase()===old)) {
+        for(const item of sameKind)if(item.data.archived&&item.data.title.toLowerCase()===old)writes.push(this.write('checklistItem',item.record.id,{...item.data,title:input.title},item.record,now));
+      }
+      return writes;
+    }
+    if(input.action==='set_checklist_checked'||input.action==='set_checklist_number') {
+      const today=localDay(now,input.timeZone);
+      if(input.day!==today&&input.day!==plusDay(today,-1))protectedRecord();
+      const item=await this.live(owner,'checklistItem',input.itemID);
+      if(item.record.version!==input.expectedItemVersion)conflict();
+      const readingKind=input.action==='set_checklist_checked'?'checkbox':'number';
+      if(item.data.archived||item.data.kind!==readingKind)protectedRecord();
+      const id=`${input.itemID}/${input.day}`;
+      if(input.action==='set_checklist_checked') {
+        const prior=await this.exact(owner,'checklistCheck',id,input.expectedVersion);
+        const next=input.checked?{itemID:input.itemID,day:input.day,checked:true}:null;
+        if(JSON.stringify(prior.data)===JSON.stringify(next))return [];
+        return [this.write('checklistCheck',id,next,prior.record,now)];
+      }
+      const prior=await this.exact(owner,'checklistNumber',id,input.expectedVersion);
+      const next=input.value===null?null:{itemID:input.itemID,day:input.day,value:input.value};
+      if(JSON.stringify(prior.data)===JSON.stringify(next))return [];
+      return [this.write('checklistNumber',id,next,prior.record,now)];
+    }
+    if(input.action==='update_session_metadata') {
+      const prior=await this.exact(owner,'focusSession',input.id,input.expectedVersion);
+      if(!prior.data||prior.data.stateRaw!=='finished')protectedRecord();
+      if(input.projectID&&input.projectID!==prior.data.projectID&&(await this.live(owner,'project',input.projectID)).data.archivedAt)protectedRecord();
+      await this.validateTags(owner,input.tagIDStrings,prior.data.tagIDStrings);
+      return [this.write('focusSession',input.id,{...prior.data,intent:input.intent,projectID:input.projectID,tagIDStrings:input.tagIDStrings},prior.record,now)];
+    }
+    if(input.action==='update_distraction_metadata') {
+      const prior=await this.exact(owner,'distraction',input.id,input.expectedVersion);
+      if(!prior.data?.sessionID||(await this.live(owner,'focusSession',prior.data.sessionID)).data.stateRaw!=='finished')protectedRecord();
+      await this.validateTags(owner,input.tagIDStrings,prior.data.tagIDStrings);
+      const data={...prior.data,tagIDStrings:input.tagIDStrings,handledAt:input.handled?(prior.data.handledAt??new Date(now).toISOString()):null};
+      if(input.kind){data.kindRaw=input.kind;data.kindConfidence=1;data.kindIsUserSet=true;}
+      return [this.write('distraction',input.id,data,prior.record,now)];
+    }
+    if(input.action==='save_actual_entry') {
+      const prior=await this.exact(owner,'actualEntry',input.id,input.expectedVersion);
+      if(prior.record&&!prior.data)protectedRecord();
+      if(Date.parse(input.end)<=Date.parse(input.start)||Date.parse(input.end)>now+60_000)throw new HostedJournalError('invalid_input','Invalid recorded time interval.');
+      // Existing Review copies keep their separate linkage; private reflection
+      // text is never accepted by this action or overwritten by a hosted edit.
+      return [this.write('actualEntry',input.id,{title:input.title,start:input.start,end:input.end,sourcePlanID:prior.data?.sourcePlanID??null},prior.record,now)];
+    }
+    const block=await this.live(owner,'planBlock',input.id);
+    if(block.record.version!==input.expectedBlockVersion)conflict();
+    const prior=await this.exact(owner,'plannerCheckIn',input.id,input.expectedVersion);
+    if(prior.data?.outcome==='Blocked')protectedRecord();
+    return [this.write('plannerCheckIn',input.id,{title:block.data.title,plannedStart:block.data.plannedStart,outcome:input.outcome},prior.record,now)];
+  }
+}

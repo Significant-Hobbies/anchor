@@ -1,0 +1,313 @@
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { Miniflare } from 'miniflare';
+import { readFileSync } from 'node:fs';
+import { JournalCipher, HostedJournalError, ownerKey, snapshotDigest, newRecord, type HostedPrincipal, type StageInput,
+  type ReplicaAuthorization } from 'significant-hobbies-hub/hosted-journal';
+import { AnchorHostedJournal } from '../src/journal';
+import { AnchorHostedRuntime } from '../src/runtime';
+import { anchorPolicy, parsePayload, type AnchorKind } from '../src/policy';
+
+let mf: Miniflare;
+let db: D1Database;
+let cipher: JournalCipher;
+const authorized: ReplicaAuthorization = owner => {
+  if (!owner.native_allowed) throw new HostedJournalError('consent_changed','Synthetic grant revoked.');
+};
+const mcp: ReplicaAuthorization = owner => {
+  if (!owner.mcp_allowed) throw new HostedJournalError('consent_changed','Synthetic MCP revoked.');
+};
+const owner = (): HostedPrincipal => ({issuer:'https://synthetic.auth0.com/',subject:`google-oauth2|${crypto.randomUUID()}`,appleOwnerFingerprint:crypto.randomUUID().replaceAll('-','').repeat(2)});
+const requestId = () => crypto.randomUUID();
+const idle = {activeSessionID:null,planBlockID:null,capturePending:false};
+const sourceDate = new Date(1000000).toISOString();
+const date = (ms: number) => new Date(ms).toISOString();
+const plan = {title:'Disposable planner fixture',plannedStart:date(2000000),plannedSeconds:1800,kindRaw:'focus',flexibilityRaw:'flexible',projectID:null};
+const fixtureRecord = <K extends AnchorKind>(kind: K,id: string,data:unknown) => ({kind,id,payload:JSON.stringify(data),sourceModifiedAt:1000});
+
+beforeAll(async()=>{
+  mf=new Miniflare({workers:[{config:{name:'anchor-journal-test',compatibilityDate:'2026-10-19',manifest:{mainModule:'index.js',modules:{'index.js':{type:'esm',contents:'export default {fetch(){return new Response("isolated synthetic fixture")}}'}}},env:{DB:{type:'d1',id:'anchor-journal-test'}}}}]});
+  db=await mf.getD1Database('DB') as unknown as D1Database;
+  const schema=readFileSync(new URL(import.meta.resolve('significant-hobbies-hub/hosted-journal/schema.sql')),'utf8');
+  expect(readFileSync(new URL('../migrations/0001_shared_hosted_journal.sql',import.meta.url),'utf8')).toBe(schema);
+  const grants=readFileSync(new URL('../migrations/0002_anchor_replica_grants.sql',import.meta.url),'utf8');
+  await db.batch((schema+'\n'+grants).split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
+  const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  if (!('type' in key)) throw new Error('Expected synthetic symmetric key');
+  cipher=new JournalCipher('synthetic-v1',new Map([['synthetic-v1',key]]));
+});
+afterAll(async()=>{await mf?.dispose()});
+
+async function qualify(extra:StageInput<AnchorKind>['records']=[]) {
+  const principal=owner();
+  let clock=1_000_000;
+  const journal=new AnchorHostedJournal(db,cipher,()=>clock);
+  const authority=await journal.store.prepare(principal,'d'.repeat(64));
+  const epoch=authority.epoch;
+  const staged=await journal.replica.stage(principal,{epoch,requestId:requestId(),records:[fixtureRecord('timerState','active',idle),...extra]},authorized);
+  await journal.replica.activate(principal,{epoch,count:staged.records.length,digest:await snapshotDigest(staged.records)},authorized);
+  return {journal,principal,epoch,staged,clock:(value:number)=>{clock=value}};
+}
+
+function timerVersion(status:Awaited<ReturnType<AnchorHostedJournal['timer']['status']>>) {return status.timer.version;}
+
+describe('Anchor hosted journal typed policy and native replica',()=>{
+  it('rejects private payload keys, external identifiers and malformed composite identities before any staging',()=>{
+    const id=crypto.randomUUID();
+    expect(()=>anchorPolicy.validate(fixtureRecord('savedTag',id,{name:'Tag',tintIndex:0,createdAt:sourceDate,archivedAt:null,keyword:'secret'}))).toThrow();
+    expect(()=>anchorPolicy.validate(fixtureRecord('planBlock',id,{...plan,createdAt:sourceDate,updatedAt:sourceDate,stateRaw:'planned',
+      templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,
+      integrationProtection:'none',reminderExternalIdentifier:'secret'}))).toThrow();
+    expect(()=>anchorPolicy.validate(fixtureRecord('threeThing','2026-12-23/0',{day:'2026-12-23',slot:1,thingID:id,title:'Fixture',isDone:false}))).toThrow();
+  });
+  it('fails activation with a running source session or missing checklist reference',async()=>{
+    const principal=owner();const journal=new AnchorHostedJournal(db,cipher);const authority=await journal.store.prepare(principal,'b'.repeat(64));
+    const epoch=authority.epoch;
+    const staged=await journal.replica.stage(principal,{epoch,requestId:requestId(),records:[fixtureRecord('timerState','active',{...idle,activeSessionID:crypto.randomUUID()})]},authorized);
+    await expect(journal.replica.activate(principal,{epoch,count:1,digest:await snapshotDigest(staged.records)},authorized)).rejects.toMatchObject({code:'invalid_record'});
+    const f=owner(); const a=await journal.store.prepare(f,'c'.repeat(64));const item=crypto.randomUUID();
+    const bad=await journal.replica.stage(f,{epoch:a.epoch,requestId:requestId(),records:[fixtureRecord('timerState','active',idle),
+      fixtureRecord('checklistCheck',`${item}/2026-12-23`,{itemID:item,day:'2026-12-23',checked:true})]},authorized);
+    await expect(journal.replica.activate(f,{epoch:a.epoch,count:2,digest:await snapshotDigest(bad.records)},authorized)).rejects.toMatchObject({code:'invalid_record'});
+  });
+  it('performs confirmed planner CRUD with stable receipts, stale CAS, encrypted feed and tombstone nonreuse',async()=>{
+    const {journal,principal,epoch}=await qualify();const id=crypto.randomUUID();
+    const create={epoch,requestId:requestId(),id,expectedVersion:null,confirm:true,action:'save_plan_block',...plan};
+    const created=await journal.execute(principal,create,mcp);
+    expect(await journal.execute(principal,create,mcp)).toEqual(created);
+    await expect(journal.execute(principal,{...create,title:'Changed replay'},mcp)).rejects.toMatchObject({code:'conflict'});
+    const updated=await journal.execute(principal,{...create,requestId:requestId(),expectedVersion:created.records[0]!.version,title:'Updated disposable fixture'},mcp);
+    expect(parsePayload({...updated.records[0]!,kind:'planBlock'})!.title).toBe('Updated disposable fixture');
+    await expect(journal.execute(principal,{...create,requestId:requestId(),expectedVersion:created.records[0]!.version},mcp)).rejects.toMatchObject({code:'conflict'});
+    const get={epoch,kind:'planBlock',id};
+    expect((await journal.get(principal,get,mcp)).record).toEqual(updated.records[0]);
+    const deleted=await journal.execute(principal,{epoch,requestId:requestId(),id,expectedVersion:updated.records[0]!.version,confirm:true,action:'delete_plan_block'},mcp);
+    expect(deleted.records[0]!.payload).toBeNull();expect((await journal.get(principal,get,mcp)).record).toBeNull();
+    await expect(journal.execute(principal,{...create,requestId:requestId()},mcp)).rejects.toMatchObject({code:'conflict'});
+    const changes=await journal.replica.changes(principal,{epoch,cursor:0,limit:20},authorized);
+    expect(changes.changes.map(c=>c.record)).toEqual(expect.arrayContaining([created.records[0],updated.records[0],deleted.records[0]]));
+    const raw=await db.prepare('SELECT sealed FROM hosted_records WHERE owner_id=?').bind(await ownerKey('anchor',principal)).all();
+    expect(JSON.stringify(raw.results)).not.toContain('Disposable planner fixture');
+    await expect(journal.get(owner(),get,mcp)).rejects.toMatchObject({code:'not_found'});
+  });
+  it('protects existing integration-linked blocks and retains replanning history',async()=>{
+    const id=crypto.randomUUID();
+    const {journal,principal,epoch,staged}=await qualify([fixtureRecord('planBlock',id,{...plan,createdAt:sourceDate,updatedAt:sourceDate,
+      stateRaw:'planned',templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'reminder'})]);
+    const block=staged.records.find(row=>row.id===id)!;
+    await expect(journal.execute(principal,{epoch,requestId:requestId(),id,expectedVersion:block.version,confirm:true,action:'delete_plan_block'},mcp)).rejects.toMatchObject({code:'protected_record'});
+    const payload=parsePayload({...block,kind:'planBlock'})!;
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id,expectedVersion:block.version,payload:JSON.stringify({...payload,integrationProtection:'none'})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    const create={epoch,requestId:requestId(),id:crypto.randomUUID(),expectedVersion:null,confirm:true,action:'save_plan_block',...plan};
+    const created=await journal.execute(principal,create,mcp);
+    const changed=await journal.execute(principal,{...create,requestId:requestId(),expectedVersion:created.records[0]!.version,plannedSeconds:3600},mcp);
+    expect(changed.records.map(row=>row.kind)).toEqual(['planBlock','divergenceEvent']);
+    await expect(journal.execute(principal,{epoch,requestId:requestId(),id:create.id,expectedVersion:changed.records[0]!.version,confirm:true,action:'delete_plan_block'},mcp)).rejects.toMatchObject({code:'protected_record'});
+  });
+  it('fences native attempts to compete with the logical timer and stale or revoked MCP reads',async()=>{
+    const {journal,principal,epoch,staged}=await qualify();
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'timerState',id:'active',expectedVersion:staged.records[0]!.version,payload:JSON.stringify(idle)}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    await journal.store.revoke(await journal.store.authority(principal),'mcp');
+    await expect(journal.timer.status(principal,epoch,mcp)).rejects.toMatchObject({code:'consent_changed'});
+  });
+});
+
+describe('Anchor server logical timer',()=>{
+  it('preserves planned focus time across pause/resume and late completion with one atomic linked block history',async()=>{
+    const {journal,principal,epoch,clock}=await qualify(); const id=crypto.randomUUID(); const sessionID=crypto.randomUUID();
+    const block=await journal.execute(principal,{epoch,requestId:requestId(),id,expectedVersion:null,confirm:true,action:'save_plan_block',...plan},mcp);
+    let status=await journal.timer.status(principal,epoch,mcp);
+    const start={epoch,requestId:requestId(),expectedTimerVersion:timerVersion(status),confirm:true,action:'start_focus',sessionID,minutes:25,intent:plan.title,planBlockID:id,expectedPlanVersion:block.records[0]!.version};
+    const started=await journal.timer.execute(principal,start,mcp);
+    expect(started.records.map(row=>row.kind)).toEqual(['focusSession','timerState','planBlock']);
+    expect(started.deviceEffectsConfirmed).toBe(false);
+    status=await journal.timer.status(principal,epoch,mcp);expect(status.deadline).toBe(2_500_000);
+    const action=(name:string)=>({action:name,epoch,requestId:requestId(),expectedTimerVersion:status.timer.version,expectedSessionVersion:status.session!.version,confirm:true,sessionID});
+    clock(1_300_000);await journal.timer.execute(principal,action('pause_focus'),mcp);
+    clock(1_900_000);status=await journal.timer.status(principal,epoch,mcp);expect(status.elapsedSeconds).toBe(300);expect(status.deadline).toBeNull();
+    await journal.timer.execute(principal,action('resume_focus'),mcp);
+    status=await journal.timer.status(principal,epoch,mcp);expect(status.deadline).toBe(3_100_000);expect(status.elapsedSeconds).toBe(300);
+    await expect(journal.timer.execute(principal,action('end_focus'),mcp)).rejects.toMatchObject({code:'protected_record'});
+    await journal.timer.execute(principal,action('dismiss_capture'),mcp);
+    status=await journal.timer.status(principal,epoch,mcp);const before=status.timer.version;
+    clock(3_200_000);status=await journal.timer.status(principal,epoch,mcp);expect(status.session).toBeNull();expect(status.timer.version).not.toBe(before);
+    const finished=(await journal.get(principal,{epoch,kind:'focusSession',id:sessionID},mcp)).record!;
+    expect(parsePayload({...finished,kind:'focusSession'})).toMatchObject({stateRaw:'finished',endReasonRaw:'completed',bankedSeconds:1500,endedAt:date(3_100_000),computerActiveSeconds:0});
+    const completed=(await journal.get(principal,{epoch,kind:'planBlock',id},mcp)).record!;
+    expect(parsePayload({...completed,kind:'planBlock'})).toMatchObject({stateRaw:'completed',sessionID,actualEndedAt:date(3_100_000)});
+    expect(await journal.timer.execute(principal,start,mcp)).toEqual(started);
+  });
+  it('enforces a single active owner timer, preserves open-ended elapsed, rejects stale commands',async()=>{
+    const {journal,principal,epoch,clock}=await qualify();const status=await journal.timer.status(principal,epoch,mcp);
+    const start=()=>({epoch,requestId:requestId(),sessionID:crypto.randomUUID(),expectedTimerVersion:status.timer.version,confirm:true,action:'start_focus',intent:'Synthetic',minutes:0});
+    const a=start(),b=start();const results=await Promise.allSettled([journal.timer.execute(principal,a,mcp),journal.timer.execute(principal,b,mcp)]);
+    expect(results.filter(result=>result.status==='fulfilled')).toHaveLength(1);
+    clock(999_000);let active=await journal.timer.status(principal,epoch,mcp);expect(active.elapsedSeconds).toBe(0);expect(active.deadline).toBeNull();
+    clock(1_060_000);active=await journal.timer.status(principal,epoch,mcp);expect(active.elapsedSeconds).toBe(60);
+    const end={epoch,requestId:requestId(),sessionID:active.session!.id,expectedTimerVersion:active.timer.version,expectedSessionVersion:active.session!.version,confirm:true,action:'end_focus'};
+    await expect(journal.timer.execute(principal,{...end,action:'extend_focus',minutes:5},mcp)).rejects.toMatchObject({code:'conflict'});
+    const applied=await journal.timer.execute(principal,end,mcp);expect(parsePayload({...applied.records[0]!,kind:'focusSession'})).toMatchObject({endReasonRaw:'endedEarly',bankedSeconds:60});
+    expect(await journal.timer.execute(principal,end,mcp)).toEqual(applied);
+  });
+});
+
+
+describe('Anchor distinct native replica grants',()=>{
+  const device=()=>crypto.randomUUID().replaceAll('-','').repeat(2);
+  const proof=()=>{};
+  it('recovers first enrollment exactly and adds a second device without replacing the first; revoked signer fails',async()=>{
+    const principal=owner(),journal=new AnchorHostedJournal(db,cipher),first=device(),second=device(),migrationId=device();
+    const prepared=await journal.grants.prepare(principal,{migrationId,deviceId:first},proof);
+    expect(prepared.nativeAllowed).toBe(true);
+    expect(await journal.grants.prepare(principal,{migrationId,deviceId:first},proof)).toEqual(prepared);
+    await expect(journal.grants.prepare(principal,{migrationId,deviceId:second},proof)).rejects.toMatchObject({code:'conflict'});
+    const {epoch}=prepared;
+    const add={operation:'add',epoch,requestId:device(),deviceId:second,expectedNativeRevision:prepared.nativeRevision};
+    const added=await journal.grants.change(principal,add,proof);
+    expect(await journal.grants.change(principal,add,proof)).toEqual(added);
+    expect((await journal.grants.status(principal,first,proof)).nativeAllowed).toBe(true);
+    expect((await journal.grants.status(principal,second,proof)).nativeAllowed).toBe(true);
+    const firstAuth=journal.grants.authorize(first,epoch,added.nativeRevision);
+    const staged=await journal.replica.stage(principal,{epoch,requestId:requestId(),records:[fixtureRecord('timerState','active',idle)]},firstAuth);
+    await journal.replica.activate(principal,{epoch,count:1,digest:await snapshotDigest(staged.records)},firstAuth);
+    await journal.grants.change(principal,{operation:'revoke',epoch,requestId:device(),deviceId:first,expectedNativeRevision:added.nativeRevision},proof);
+    const current=await journal.grants.status(principal,second,proof);
+    expect((await journal.grants.status(principal,first,proof)).nativeAllowed).toBe(false);
+    expect(current.nativeAllowed).toBe(true);
+    await expect(journal.replica.changes(principal,{epoch,cursor:0,limit:20},firstAuth)).rejects.toMatchObject({code:'consent_changed'});
+    const feed=await journal.replica.changes(principal,{epoch,cursor:0,limit:20},journal.grants.authorize(second,epoch,current.nativeRevision));
+    expect(feed.changes.map(c=>c.record)).toEqual(staged.records);
+  });
+  it('fences an in-flight mutation when the particular replica is revoked or replaced and rejects replayed revoked identities',async()=>{
+    const principal=owner(),journal=new AnchorHostedJournal(db,cipher),first=device(),second=device();
+    const prepared=await journal.grants.prepare(principal,{migrationId:device(),deviceId:first},proof);
+    const {epoch}=prepared;const firstAuth=journal.grants.authorize(first,epoch,prepared.nativeRevision);
+    const staged=await journal.replica.stage(principal,{epoch,requestId:requestId(),records:[fixtureRecord('timerState','active',idle)]},firstAuth);
+    await journal.replica.activate(principal,{epoch,count:1,digest:await snapshotDigest(staged.records)},firstAuth);
+    const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(accept=>{resolve=accept;});return {promise,resolve};};
+    const started=deferred(), resume=deferred();
+    const pendingID=requestId();
+    const pending=journal.store.mutate(principal,firstAuth,'synthetic-inflight',{epoch,pendingID},async current=>{
+      started.resolve(); await resume.promise;
+      const write=newRecord({kind:'savedTag' as const,id:pendingID,payload:JSON.stringify({name:'Synthetic',createdAt:sourceDate,archivedAt:null,tintIndex:0})},null);
+      return {writes:[write],result:{sequence:current.sequence+1}};
+    });
+    const rejected=expect(pending).rejects.toMatchObject({code:'consent_changed'});
+    await started.promise;
+    const replace={operation:'replace',epoch,requestId:device(),deviceId:second,replacedDeviceId:first,expectedNativeRevision:prepared.nativeRevision};
+    const replaced=await journal.grants.change(principal,replace,proof);
+    resume.resolve(); await rejected;
+    expect(await journal.store.read(await journal.store.authority(principal),'savedTag',pendingID)).toBeNull();
+    expect(await journal.grants.change(principal,replace,proof)).toEqual(replaced);
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'savedTag',id:requestId(),expectedVersion:null,payload:JSON.stringify({name:'Synthetic',createdAt:sourceDate,archivedAt:null,tintIndex:0})}]},firstAuth)).rejects.toMatchObject({code:'consent_changed'});
+    await expect(journal.grants.change(principal,{operation:'add',epoch,requestId:device(),deviceId:first,expectedNativeRevision:replaced.nativeRevision},proof)).rejects.toMatchObject({code:'conflict'});
+    const current=await journal.grants.status(principal,second,proof);
+    expect(current.nativeAllowed).toBe(true);
+    await journal.grants.change(principal,{operation:'revoke',epoch,requestId:device(),deviceId:second,expectedNativeRevision:current.nativeRevision},proof);
+    expect((await journal.grants.status(principal,second,proof)).nativeAllowed).toBe(false);
+    expect((await journal.store.authority(principal)).native_allowed).toBe(0);
+  });
+});
+
+
+describe('qualified private Anchor product service',()=>{
+  it('pins the owner and grant, validates exact RPC payloads, allows bounded typed writes only',async()=>{
+    const principal=owner();
+    const keyMaterial=Buffer.alloc(32,7).toString('base64url');
+    const audience='https://mcp.significanthobbies.com/anchor/mcp';
+    const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']) as CryptoKeyPair;
+    const publicKey=await crypto.subtle.exportKey('jwk',pair.publicKey);
+    if(!publicKey.kty)throw new Error('Missing synthetic RSA key type');
+    const keys=[{...publicKey,kty:publicKey.kty,alg:'RS256',kid:'synthetic-anchor'}];
+    const token=async(scope:string,overrides:Record<string,unknown>={})=>{
+      const now=Math.floor(Date.now()/1000);const enc=(v:unknown)=>Buffer.from(JSON.stringify(v)).toString('base64url');
+      const input=enc({alg:'RS256',kid:'synthetic-anchor',typ:'JWT'})+'.'+enc({iss:principal.issuer,aud:audience,sub:principal.subject,iat:now,exp:now+300,scope,...overrides});
+      const signature=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(input));
+      return 'Bearer '+input+'.'+Buffer.from(signature).toString('base64url');
+    };
+    const readToken=await token('anchor.read');const writeToken=await token('anchor.read anchor.icloud.write');
+    const env={AUTH0_ISSUER:principal.issuer,AUTH0_MCP_AUDIENCE:audience,HOSTED_JOURNAL_QUALIFICATION_SUBJECT:principal.subject,
+      HOSTED_JOURNAL_QUALIFICATION_APPLE_PIN:principal.appleOwnerFingerprint,HOSTED_JOURNAL_MODE:'qualification',
+      HOSTED_JOURNAL_DB:db,HOSTED_JOURNAL_KEYS:JSON.stringify({current:'synthetic',keys:{synthetic:keyMaterial}})};
+    const runtime=new AnchorHostedRuntime(env,keys);
+    const deviceId='e'.repeat(64),migrationId='f'.repeat(64);
+    expect(await runtime.prepare(owner(),{migrationId,deviceId})).toMatchObject({ok:false,error:{code:'unavailable'}});
+    expect(await new AnchorHostedRuntime({...env,HOSTED_JOURNAL_MODE:'off'}).prepare(principal,{migrationId,deviceId})).toMatchObject({ok:false,error:{code:'unavailable'}});
+    const prepared=await runtime.prepare(principal,{migrationId,deviceId});
+    if(!prepared.ok)throw new Error('Synthetic preparation failed');
+    const {epoch,nativeRevision}=prepared.data;const grant={epoch,nativeRevision,deviceId};
+    const input={epoch,grant,requestId:requestId(),records:[fixtureRecord('timerState','active',idle)]};
+    expect(await runtime.stage(principal,{...input,grant:{...grant,deviceId:'a'.repeat(64)}})).toMatchObject({ok:false,error:{code:'consent_changed'}});
+    const staged=await runtime.stage(principal,input);if(!staged.ok)throw new Error('Synthetic staging failed');
+    const activated=await runtime.activate(principal,{grant,epoch,count:1,digest:await snapshotDigest(staged.data.records)});
+    if(!activated.ok)throw new Error('Synthetic activation failed');
+    const {consentRevision}=activated.data;
+    const command={epoch,consentRevision,name:'anchor_hosted_execute',authorization:readToken,arguments:{requestId:requestId(),id:requestId(),expectedVersion:null,confirm:true,action:'save_plan_block',...plan}};
+    expect(await runtime.tool(principal,command)).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    expect(await runtime.tool(principal,{...command,authorization:await token('anchor.read',{permissions:['anchor.icloud.write']})})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    expect(await runtime.tool(principal,{...command,authorization:await token('anchor.read anchor.icloud.write',{aud:'https://mcp.significanthobbies.com/calorie/mcp'})})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    expect(await runtime.tool(principal,{...command,authorization:await token('anchor.read anchor.icloud.write',{sub:'google-oauth2|unrelated'})})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    const written=await runtime.tool(principal,{...command,authorization:writeToken});expect(written.ok).toBe(true);
+    expect(await runtime.tool(principal,{...command,authorization:writeToken,arguments:{...command.arguments,notes:'Forbidden fixture note'}})).toMatchObject({ok:false,error:{code:'invalid_input'}});
+    const list={epoch,consentRevision,name:'anchor_hosted_list_records',authorization:readToken,arguments:{kind:'planBlock',limit:20}};
+    expect(await runtime.tool(principal,list)).toMatchObject({ok:true,data:{records:[{kind:'planBlock',id:command.arguments.id}]}});
+    expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision,authorization:writeToken})).toMatchObject({ok:true,data:{mcpAllowed:false}});
+    expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision,authorization:writeToken})).toMatchObject({ok:true,data:{mcpAllowed:false}});
+    expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision+1,authorization:writeToken})).toMatchObject({ok:false,error:{code:'conflict'}});
+    expect(await runtime.tool(principal,list)).toMatchObject({ok:false,error:{code:'consent_changed'}});
+    expect(await runtime.authority(principal,{deviceId})).toMatchObject({ok:true,data:{nativeAllowed:true,mcpAllowed:false}});
+    const nativeArgs={...command.arguments,id:requestId(),requestId:requestId()};
+    const native={epoch,grant,name:'anchor_hosted_execute',arguments:nativeArgs};
+    const nativeApplied=await runtime.nativeSemantic(principal,native);
+    expect(nativeApplied).toMatchObject({ok:true,data:{state:'applied',records:[{id:nativeArgs.id}]}});
+    expect(await runtime.nativeSemantic(principal,native)).toEqual(nativeApplied);
+    expect(await runtime.nativeSemantic(principal,{...native,grant:{...grant,deviceId:'a'.repeat(64)}})).toMatchObject({ok:false,error:{code:'consent_changed'}});
+    expect(await runtime.authorizeMcp(principal,{epoch,grant,expectedConsentRevision:consentRevision+1})).toMatchObject({ok:false,error:{code:'invalid_input'}});
+    expect(await runtime.authorizeMcp(principal,{epoch,grant,expectedConsentRevision:consentRevision+1,confirm:true})).toMatchObject({ok:true,data:{mcpAllowed:true}});
+    const revoke={authorization:writeToken,epoch,requestId:'b'.repeat(64),deviceId,expectedNativeRevision:nativeRevision};
+    expect(await runtime.revokeReplicaMcp(principal,{...revoke,authorization:readToken})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    const revoked=await runtime.revokeReplicaMcp(principal,revoke);expect(revoked).toMatchObject({ok:true,data:{operation:'revoke'}});
+    expect(await runtime.revokeReplicaMcp(principal,revoke)).toEqual(revoked);
+    expect(await runtime.authority(principal,{deviceId})).toMatchObject({ok:true,data:{nativeAllowed:false}});
+  });
+});
+
+describe('Anchor hosted structured planner and history parity',()=>{
+  it('edits dated priority slots, clears via tombstone and restores with exact version; stale replacement cannot mark done',async()=>{
+    const {journal,principal,epoch,clock}=await qualify();clock(Date.parse('2026-12-23T12:00:00Z'));
+    const base={epoch,confirm:true,day:'2026-12-23',timeZone:'UTC',slot:0};
+    const title={...base,requestId:requestId(),expectedVersion:null,action:'set_three_thing_title',title:'First fixture'};
+    const created=await journal.execute(principal,title,mcp);const first=created.records[0]!;
+    expect(parsePayload({...first,kind:'threeThing'})).toMatchObject({thingID:title.requestId,isDone:false});
+    const checked=await journal.execute(principal,{...base,requestId:requestId(),expectedVersion:first.version,action:'set_three_thing_done',checked:true},mcp);
+    expect(parsePayload({...checked.records[0]!,kind:'threeThing'})!.isDone).toBe(true);
+    await expect(journal.execute(principal,{...title,requestId:requestId(),expectedVersion:first.version,title:'Stale'},mcp)).rejects.toMatchObject({code:'conflict'});
+    const removed=await journal.execute(principal,{...title,requestId:requestId(),expectedVersion:checked.records[0]!.version,title:''},mcp);
+    const read=await journal.get(principal,{epoch,kind:'threeThing',id:'2026-12-23/0'},mcp);expect(read.record).toBeNull();expect(read.tombstoneVersion).toBe(removed.records[0]!.version);
+    const restored=await journal.execute(principal,{...title,requestId:requestId(),expectedVersion:read.tombstoneVersion,title:'Replacement fixture'},mcp);
+    expect(parsePayload({...restored.records[0]!,kind:'threeThing'})!.isDone).toBe(false);
+    await expect(journal.execute(principal,{...base,day:'2026-12-24',requestId:requestId(),expectedVersion:null,action:'set_three_thing_done',checked:true},mcp)).rejects.toMatchObject({code:'protected_record'});
+  });
+  it('stores numeric zero, clears and restores with current composite versions, archives item without deleting readings',async()=>{
+    const {journal,principal,epoch,clock}=await qualify();clock(Date.parse('2026-12-23T12:00:00Z'));
+    const id=requestId();const base={epoch,confirm:true};
+    const added=await journal.execute(principal,{...base,requestId:requestId(),id,expectedVersion:null,action:'add_checklist_item',kind:'number',title:'Synthetic measure'},mcp);
+    const item=added.records[0]!;
+    const input={...base,requestId:requestId(),action:'set_checklist_number',itemID:id,expectedItemVersion:item.version,expectedVersion:null,day:'2026-12-22',timeZone:'UTC',value:0};
+    const zero=await journal.execute(principal,input,mcp);expect(parsePayload({...zero.records[0]!,kind:'checklistNumber'})!.value).toBe(0);
+    await expect(journal.execute(principal,{...input,requestId:requestId(),day:'2026-12-21'},mcp)).rejects.toMatchObject({code:'protected_record'});
+    const cleared=await journal.execute(principal,{...input,requestId:requestId(),expectedVersion:zero.records[0]!.version,value:null},mcp);
+    const restored=await journal.execute(principal,{...input,requestId:requestId(),expectedVersion:cleared.records[0]!.version,value:4},mcp);
+    await journal.execute(principal,{...base,requestId:requestId(),id,expectedVersion:item.version,action:'archive_checklist_item'},mcp);
+    await expect(journal.execute(principal,{...input,requestId:requestId(),expectedVersion:restored.records[0]!.version,value:5},mcp)).rejects.toMatchObject({code:'conflict'});
+    expect((await journal.get(principal,{epoch,kind:'checklistNumber',id:`${id}/2026-12-22`},mcp)).record).toEqual(restored.records[0]);
+  });
+  it('preserves immutable timer facts and private blocked check-ins while updating authorized history metadata',async()=>{
+    const sessionID=requestId(),blockID=requestId();
+    const priorSession={startedAt:sourceDate,endedAt:date(1_060_000),plannedSeconds:60,bankedSeconds:60,runningSince:null,stateRaw:'finished',endReasonRaw:'completed',pausedAt:null,intent:'Before',computerActiveSeconds:10,computerAwaySeconds:5,goalID:null,projectID:null,tagIDStrings:[]};
+    const {journal,principal,epoch,staged}=await qualify([fixtureRecord('focusSession',sessionID,priorSession),fixtureRecord('planBlock',blockID,{...plan,createdAt:sourceDate,updatedAt:sourceDate,stateRaw:'planned',templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none'}),fixtureRecord('plannerCheckIn',blockID,{title:plan.title,plannedStart:plan.plannedStart,outcome:'Blocked'})]);
+    const session=staged.records.find(row=>row.kind==='focusSession')!,block=staged.records.find(row=>row.kind==='planBlock')!,checkIn=staged.records.find(row=>row.kind==='plannerCheckIn')!;
+    const updated=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,expectedVersion:session.version,id:sessionID,action:'update_session_metadata',intent:'After',projectID:null,tagIDStrings:[]},mcp);
+    expect(parsePayload({...updated.records[0]!,kind:'focusSession'})).toEqual({...priorSession,intent:'After'});
+    await expect(journal.execute(principal,{epoch,requestId:requestId(),confirm:true,expectedVersion:checkIn.version,id:blockID,expectedBlockVersion:block.version,action:'save_planner_check_in',outcome:'Successful'},mcp)).rejects.toMatchObject({code:'protected_record'});
+  });
+});
