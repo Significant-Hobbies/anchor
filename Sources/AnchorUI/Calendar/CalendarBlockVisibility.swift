@@ -12,10 +12,11 @@ struct CalendarBlockVisibility: DynamicProperty {
     @AppStorage(CalendarSyncCoordinator.appleSelectionKey) private var appleData = Data()
     @Query private var removals: [RemovedCalendarOccurrence]
 
+    var removedKeys: Set<String> { Set(removals.map(\.eventKey)) }
     var removedBlockIDs: Set<String> { Set(removals.flatMap(\.removedBlockIDs)) }
 
     func filter(_ blocks: [PlanBlock]) -> [PlanBlock] {
-        Self.filter(blocks, accountsData: accountsData, disconnectedData: disconnectedData, appleData: appleData, removed: Set(removals.map(\.eventKey)))
+        Self.filter(blocks, accountsData: accountsData, disconnectedData: disconnectedData, appleData: appleData, removed: removedKeys)
     }
 
     static func filter(_ blocks: [PlanBlock], accountsData: Data, disconnectedData: Data, appleData: Data = Data(),

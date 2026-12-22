@@ -224,7 +224,7 @@ public final class AnchorAppWorld {
         let preferences = (try? context.fetch(PlannerContinuityPreferences.descriptor)) ?? []
         let lead = PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: preferences).flatMap { Int(exactly: $0) }
             ?? defaults.object(forKey: PlannerStartReminder.leadKey) as? Int ?? PlannerStartReminder.defaultLead
-        let entries = lead < 0 ? [] : PlannerStartReminder.upcoming(blocks: visible, templates: templates)
+        let entries = lead < 0 ? [] : PlannerStartReminder.upcoming(blocks: visible, templates: templates, removed: Set(removals.map(\.eventKey)))
         notifier.reconcileStartReminders(PlannerReminderUpdate(entries: entries, leadMinutes: lead), canRequestPermission: false)
     }
     #endif

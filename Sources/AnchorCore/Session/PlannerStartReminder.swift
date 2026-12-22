@@ -34,7 +34,7 @@ public struct PlannerStartReminder: Equatable, Sendable {
     /// its SwiftData block. Both representations share one notification identifier.
     @MainActor
     public static func upcoming(blocks: [PlanBlock], templates: [ScheduleTemplate],
-                                now: Date = .now, calendar: Calendar = .current) -> [Self] {
+                                removed: Set<String> = [], now: Date = .now, calendar: Calendar = .current) -> [Self] {
         func occurrence(_ template: UUID, on day: Date) -> String {
             let midnight = calendar.startOfDay(for: day)
             return "\(template.uuidString).\(Int(midnight.timeIntervalSince1970))"
@@ -64,6 +64,7 @@ public struct PlannerStartReminder: Equatable, Sendable {
             for routine in routines where routine.applies(to: day, calendar: calendar) {
                 let key = occurrence(routine.id, on: day)
                 guard !represented.contains(key),
+                      !removed.contains(DayPlanService.occurrenceKey(routine.id, day: day, calendar: calendar)),
                       let start = calendar.date(byAdding: .minute, value: routine.startMinutesFromMidnight, to: day),
                       start > now else { continue }
                 result.append(Self(key: key, title: routine.title, start: start))

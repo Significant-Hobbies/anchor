@@ -1,7 +1,8 @@
 #if os(macOS)
 import Foundation
-import AnchorCore
+@testable import AnchorCore
 import Testing
+import SwiftData
 
 @testable import AnchorUI
 
@@ -83,6 +84,88 @@ struct TimetableLayoutTests {
         let last = TimetableLayout.cardBounds(from: 51, to: 56, in: 56)
         #expect(last.end == 56)
         #expect(TimetableLayout.place([first, last]).allSatisfy { $0.laneCount == 2 })
+    }
+
+    @Test("A ten-minute entry can borrow space from the next forty-minute entry without moving its end")
+    func adjacentRows() {
+        let split: CGFloat = 56.0 / 6
+        let end = split * 5
+        let rows = TimetableLayout.rows([(split, end), (0, split)], in: 56)
+        #expect(rows.allSatisfy { $0.lane.laneCount == 1 })
+        #expect(rows[1].height == 13)
+        #expect(rows[0].top == 14)
+        #expect(abs(rows[0].top - rows[0].startInset - split) < 0.001)
+        #expect(abs(rows[0].top + rows[0].height - (end - 1)) < 0.001)
+        for slots: [(CGFloat, CGFloat)] in [[(0, 10), (9, 50)], [(0, 5), (5, 10)], [(42, 51), (51, 56)]] {
+            #expect(TimetableLayout.rows(slots, in: 56).allSatisfy { $0.lane.laneCount == 2 })
+        }
+    }
+
+    @Test("Confirming a local delete removes only the selected row and leaves history intact")
+    @MainActor
+    func deleteEntry() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let block = PlanBlock(title: "Break", plannedStart: Date(), plannedSeconds: 600)
+        let other = PlanBlock(title: "Break", plannedStart: block.plannedStart, plannedSeconds: 600)
+        block.reminderExternalIdentifier = "legacy"
+        let divergence = DivergenceEvent(blockID: block.id, kind: .deliberateReplan, evidence: .scheduleChange)
+        context.insert(divergence)
+        context.insert(block)
+        context.insert(other)
+        try context.save()
+        let snapshot = try #require(CalendarEventRemoval(block, context: context)?.local)
+        try DayPlanService(context: context).deleteScheduledEntry(snapshot)
+        let check = ModelContext(container)
+        #expect(try check.fetch(FetchDescriptor<PlanBlock>()).map(\.id) == [other.id])
+        #expect(try check.fetchCount(FetchDescriptor<DivergenceEvent>()) == 1)
+    }
+
+    @Test("Stale confirmations, active sessions and calendar imports cannot use local deletion")
+    @MainActor
+    func protectedDeletion() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let planner = DayPlanService(context: context)
+        let block = PlanBlock(title: "Read", plannedStart: Date(), plannedSeconds: 900)
+        context.insert(block)
+        try context.save()
+        let original = block.snapshot()
+        block.title = "Edited"
+        try context.save()
+        #expect(throws: CocoaError.self) { try planner.deleteScheduledEntry(original) }
+        let session = FocusSession(goal: nil, plannedSeconds: 900)
+        context.insert(session)
+        block.sessionID = session.id
+        try context.save()
+        #expect(throws: CocoaError.self) { try planner.deleteScheduledEntry(block.snapshot()) }
+        block.sessionID = nil
+        block.externalEventKey = "import"
+        try context.save()
+        #expect(throws: CocoaError.self) { try planner.deleteScheduledEntry(block.snapshot()) }
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<PlanBlock>()) == 1)
+    }
+
+    @Test("Deleting a routine occurrence suppresses only its original date and notification")
+    @MainActor
+    func deletedOccurrence() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let day = Calendar.current.startOfDay(for: Date())
+        let next = try #require(Calendar.current.date(byAdding: .day, value: 7, to: day))
+        let routine = ScheduleTemplate(title: "Read", startMinutesFromMidnight: 720,
+                                       plannedSeconds: 900, weekdays: [ScheduleWeekday(day: day)])
+        context.insert(routine)
+        let planner = DayPlanService(context: context)
+        let block = try #require(try planner.materialize(day: day).first)
+        try planner.deleteScheduledEntry(block.snapshot())
+        let check = ModelContext(container)
+        let refreshed = DayPlanService(context: check)
+        #expect(try refreshed.materialize(day: day).isEmpty)
+        #expect(try refreshed.materialize(day: next).count == 1)
+        let removed = Set(try check.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).map(\.eventKey))
+        let alerts = PlannerStartReminder.upcoming(blocks: [], templates: [routine], removed: removed, now: day)
+        #expect(alerts.first?.start == next.addingTimeInterval(43200))
     }
 
     @Test("The last five minutes are selectable on standard and daylight-saving days")

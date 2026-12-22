@@ -18,6 +18,7 @@ final class CalendarEntryInteraction {
 
 struct CalendarEntryGesture: ViewModifier {
     let interaction: CalendarEntryInteraction
+    var startInset: CGFloat = 0
     let commit: (CGPoint, Bool, Bool) -> Void
     @GestureState private var drag: DragGesture.Value?
 
@@ -34,15 +35,27 @@ struct CalendarEntryGesture: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let resizing = drag != nil && draggingEnd
+        let previewHeight = max(TimetableLayout.minimumRowHeight, frame.screen.height + (drag?.translation.height ?? 0))
         content
+            .overlay(alignment: .top) {
+                if resizing {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .background(.primary.opacity(0.08), in: .rect(cornerRadius: Radius.sm))
+                        .frame(height: previewHeight)
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: "arrow.up.and.down")
                     .font(.system(size: 9, weight: .bold))
                     .padding(.horizontal, 5)
+                    .offset(y: resizing ? previewHeight - frame.screen.height : 0)
                     .allowsHitTesting(false)
             }
-            .offset(x: drag.map { resizes($0) ? 0 : $0.translation.width } ?? 0,
-                    y: drag.map { resizes($0) ? 0 : $0.translation.height } ?? 0)
+            .offset(x: drag.map { resizing ? 0 : $0.translation.width } ?? 0,
+                    y: drag.map { resizing ? 0 : $0.translation.height } ?? 0)
             .onGeometryChange(for: Frames.self) {
                 Frames(grid: $0.frame(in: .named("anchor.day.grid")), screen: $0.frame(in: .global))
             } action: { frame = $0 }
@@ -58,7 +71,7 @@ struct CalendarEntryGesture: ViewModifier {
                 .onEnded { value in
                     interaction.noteDrag()
                     let point = CGPoint(x: value.location.x - frame.screen.minX + frame.grid.minX,
-                                        y: value.location.y - frame.screen.minY + frame.grid.minY - (grabOffset ?? 0))
+                                        y: value.location.y - frame.screen.minY + frame.grid.minY - (grabOffset ?? 0) - (draggingEnd ? 0 : startInset))
                     commit(point, draggingEnd, abs(value.translation.height) < 3)
                     grabOffset = nil
                 })

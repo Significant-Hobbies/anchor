@@ -671,6 +671,36 @@ public struct DayPlanService {
         self.calendar = calendar
     }
 
+    /// Remember the original day even if this occurrence was moved.
+    public static func occurrenceKey(_ template: UUID, day: Date, calendar: Calendar) -> String {
+        "routine:\(template.uuidString):\(DailyChecklist.dateKey(for: day, timeZone: calendar.timeZone))"
+    }
+
+    /// Delete one confirmed planner row. Never issue a provider mutation.
+    public func deleteScheduledEntry(_ expected: PlanBlockRecord) throws {
+        let removal = ModelContext(context.container)
+        removal.autosaveEnabled = false
+        let id = expected.id
+        let matches = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        guard matches.count == 1, let block = matches.first,
+              block.externalEventKey == nil, !block.isUnplannedTimeLog,
+              block.state != .inProgress, block.snapshot() == expected else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        if let session = block.sessionID {
+            let query = FetchDescriptor<FocusSession>(predicate: #Predicate { $0.id == session })
+            guard try !removal.fetch(query).contains(where: { $0.isActive }) else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+        }
+        let key = block.templateID.map {
+            Self.occurrenceKey($0, day: block.templateOccurrenceDay ?? block.plannedStart, calendar: calendar)
+        } ?? "plan:\(id.uuidString)"
+        removal.insert(RemovedCalendarOccurrence(eventKey: key, blockIDs: [id]))
+        removal.delete(block)
+        try removal.save()
+    }
+
     /// Atomically remove all local copies of one occurrence and remember the decision.
     /// Session and divergence history have independent records and are kept.
     public func removeImportedEvent(key: String, mirrorKey: String? = nil) throws {
@@ -717,10 +747,12 @@ public struct DayPlanService {
             return occurrenceDay >= start && occurrenceDay < end
         }.compactMap(\.templateID))
         let templates = try context.fetch(FetchDescriptor<ScheduleTemplate>())
+        let removed = Set(try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).map(\.eventKey))
         var blocks = existing
 
         for template in templates where !template.isBehaviorHabit && template.applies(to: day, calendar: calendar) {
-            guard !existingTemplateIDs.contains(template.id) else { continue }
+            guard !existingTemplateIDs.contains(template.id),
+                  !removed.contains(Self.occurrenceKey(template.id, day: day, calendar: calendar)) else { continue }
             let block = PlanBlock(template: template, day: day, calendar: calendar)
             context.insert(block)
             blocks.append(block)

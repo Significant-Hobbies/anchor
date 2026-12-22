@@ -544,7 +544,7 @@ public struct RootView: View {
 
     private var reminderUpdate: PlannerReminderUpdate {
         guard reminderLead >= 0 else { return PlannerReminderUpdate(entries: [], leadMinutes: reminderLead) }
-        let entries = PlannerStartReminder.upcoming(blocks: calendarVisibility.filter(planBlocks), templates: reminderTemplates)
+        let entries = PlannerStartReminder.upcoming(blocks: calendarVisibility.filter(planBlocks), templates: reminderTemplates, removed: calendarVisibility.removedKeys)
         return PlannerReminderUpdate(entries: entries, leadMinutes: reminderLead)
     }
 
