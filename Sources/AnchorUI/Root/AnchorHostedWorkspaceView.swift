@@ -1,5 +1,6 @@
 #if !os(watchOS)
 import AnchorCore
+import CloudKit
 import SwiftData
 import SwiftUI
 
@@ -37,6 +38,7 @@ public struct AnchorHostedWorkspaceView: View {
     @State private var showAbort = false
     @State private var showRevoke = false
     @State private var showActivation = false
+    @State private var showConflictRecovery = false
     public init(workspace: AnchorHostedNativeWorkspace, onDirectRestore: @escaping () -> Void) {
         self.workspace = workspace
         self.onDirectRestore = onDirectRestore
@@ -80,11 +82,23 @@ public struct AnchorHostedWorkspaceView: View {
                             }
                             Button("Cancel migration", role: .destructive) { showAbort = true }
                         case .suspended:
-                            Button("Reconnect") { Task { await workspace.restore() } }.buttonStyle(.borderedProminent)
-                            Button("Forget revoked device") {
-                                Task { await workspace.clearRetiredDevice(confirmed: true) }
+                            if let draft = workspace.rejectedLocalDraft {
+                                Text("Your unsynced edits and private annotations are preserved on this device.").font(
+                                    .subheadline
+                                ).foregroundStyle(.secondary)
+                                ShareLink(item: draft) {
+                                    Label("Keep a copy of unsynced edits", systemImage: "square.and.arrow.up")
+                                }
+                                Button("Reload hosted journal") { showConflictRecovery = true }.buttonStyle(
+                                    .borderedProminent)
+                            } else {
+                                Button("Reconnect") { Task { await workspace.restore() } }.buttonStyle(
+                                    .borderedProminent)
+                                Button("Forget revoked device") {
+                                    Task { await workspace.clearRetiredDevice(confirmed: true) }
+                                }
+                                Button("Cancel unactivated migration", role: .destructive) { showAbort = true }
                             }
-                            Button("Cancel unactivated migration", role: .destructive) { showAbort = true }
                         case .bootstrapping, .checking:
                             Button("Try again") { Task { await workspace.restore() } }.buttonStyle(.bordered)
                         case .directRestored:
@@ -101,7 +115,9 @@ public struct AnchorHostedWorkspaceView: View {
                 try? await Task.sleep(for: .seconds(15))
                 if !Task.isCancelled, workspace.status == .ready { await workspace.syncNow() }
             }
-        }.onChange(of: scenePhase) { _, phase in if phase == .background { workspace.suspend() } }.confirmationDialog(
+        }.onChange(of: scenePhase) { _, phase in if phase == .background { workspace.suspend() } }.onReceive(
+            NotificationCenter.default.publisher(for: .CKAccountChanged)
+        ) { _ in Task { await workspace.appleAccountChanged(reconnect: scenePhase == .active) } }.confirmationDialog(
             "Activate the verified hosted journal?", isPresented: $showActivation, titleVisibility: .visible
         ) {
             Button("Activate") { Task { await workspace.activate(confirmed: true) } }
@@ -118,6 +134,14 @@ public struct AnchorHostedWorkspaceView: View {
             Button("Revoke this device", role: .destructive) { Task { await workspace.revokeDevice(confirmed: true) } }
         } message: {
             Text("Other enrolled devices keep their access.")
+        }.confirmationDialog(
+            "Reload the current hosted journal?", isPresented: $showConflictRecovery, titleVisibility: .visible
+        ) {
+            Button("Reload") { Task { await workspace.recoverRejectedLocalDraft(confirmed: true) } }
+        } message: {
+            Text(
+                "Anchor retains this device’s unsynced draft and private notes. The new replica will show the changes accepted by the hosted journal."
+            )
         }
     }
 }

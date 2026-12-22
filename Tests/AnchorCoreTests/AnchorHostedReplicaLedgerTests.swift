@@ -181,6 +181,47 @@ import Testing
         }
     }
 
+    @Test func definitiveLocalConflictSurvivesRestartAndFreshGenerationPreservesOldDraft() throws {
+        let url = fixtureURL()
+        let root = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epoch = uuid()
+        let location = AnchorHostedReplicaLocation(base: root)
+        #expect(try location.current() == root)
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let record = row(id: uuid(), payload: #"{"name":"Original"}"#, modifiedAt: 1)
+        let page = AnchorHostedReplicaPage(changes: [.init(sequence: 1, record: record)], nextCursor: 1, hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptBootstrapPage(page)
+        try ledger.acceptBootstrapApplied()
+        let draft = AnchorHostedReplicaMutation(
+            kind: record.kind, id: record.id, expectedVersion: record.version, payload: #"{"name":"Unsynced change"}"#)
+        let request = try ledger.reserveCommit([draft])
+        try ledger.markCommitRejected(requestID: request.requestId, code: "conflict")
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(ledger.pendingCommit == request)
+        #expect(ledger.rejectedCommitCode == "conflict")
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.rejectedCommit) { try ledger.reserveCommit([draft]) }
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.rejectedCommit) {
+            try ledger.nativeMutations(snapshot: [])
+        }
+        try location.selectFresh(rejectedRequestID: request.requestId, expectedCurrent: root)
+        let selected = try location.current()
+        #expect(selected != root)
+        let fresh = try AnchorHostedReplicaLedger(
+            url: selected.appending(path: "replica.json"), ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(fresh.cursor == 0)
+        #expect(fresh.pendingCommit == nil)
+        #expect(!fresh.bootstrapComplete)
+        let retained = try AnchorHostedReplicaLedger(
+            url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(retained.pendingCommit == request)
+        #expect(retained.rejectedCommitCode == "conflict")
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.identityMismatch) {
+            try location.selectFresh(rejectedRequestID: request.requestId, expectedCurrent: root)
+        }
+    }
+
     @Test func recoversCommittedLocalDraftWhenOutboxReservationWasNotYetWritten() throws {
         let url = fixtureURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

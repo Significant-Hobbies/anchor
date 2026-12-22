@@ -26,6 +26,17 @@ final class AnchorIOSUITests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+        app.terminate()
+        app.launchEnvironment["ANCHOR_HOSTED_CONFLICT_FIXTURE"] = "1"
+        app.launch()
+        let reload = app.buttons["Reload hosted journal"]
+        XCTAssertTrue(reload.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Keep a copy of unsynced edits"].exists)
+        keepScreenshot(app, named: "Hosted Anchor conflict recovery")
+        reload.tap()
+        XCTAssertTrue(app.buttons["Reload"].waitForExistence(timeout: 4))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(reload.exists)
     }
 
     func testDayBriefKeepsTodayAndTomorrowSeparateAndOpensSchedule() {

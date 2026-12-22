@@ -42,7 +42,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
 @MainActor final class AnchorHostedReplicaLedger {
     enum Phase: String, Codable { case staging, active, suspended }
     enum LedgerError: Swift.Error, Equatable {
-        case identityMismatch, inconsistentReceipt, pendingRequest, invalidState, batchLimit
+        case identityMismatch, inconsistentReceipt, pendingRequest, invalidState, batchLimit, rejectedCommit
     }
     struct StageRequest: Codable, Equatable {
         let epoch: String
@@ -91,6 +91,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         var pendingActivation = false
         var suspendedFrom: Phase?
         var pendingCommit: CommitRequest?
+        var rejectedCommitCode: String?
         var pendingSemantic: SemanticRequest?
         var appliedPrivateSemanticNote: PrivateSemanticNote?
         var rejectedPrivateSemanticNotes: [PrivateSemanticNote] = []
@@ -105,6 +106,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     var stagedCount: Int { state.staged }
     var snapshotCount: Int { state.initialSnapshot.count }
     var pendingCommit: CommitRequest? { state.pendingCommit }
+    var rejectedCommitCode: String? { state.rejectedCommitCode }
     var pendingPage: AnchorHostedReplicaPage? { state.pendingPage }
     var pendingSemantic: SemanticRequest? { state.pendingSemantic }
     var appliedPrivateSemanticNote: PrivateSemanticNote? { state.appliedPrivateSemanticNote }
@@ -241,6 +243,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     func nativeMutations(snapshot: [AnchorHostedRecord]) throws -> [AnchorHostedReplicaMutation] {
         guard state.phase == .active, state.bootstrapComplete, state.pendingPage == nil, state.pendingSemantic == nil
         else { throw LedgerError.invalidState }
+        if state.rejectedCommitCode != nil { throw LedgerError.rejectedCommit }
         if let pending = state.pendingCommit { return pending.mutations }
         guard snapshot.count <= 20_000, Set(snapshot.map { $0.kind + "\t" + $0.id }).count == snapshot.count else {
             throw LedgerError.batchLimit
@@ -314,6 +317,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     func reserveCommit(_ mutations: [AnchorHostedReplicaMutation]) throws -> CommitRequest {
         guard state.phase == .active, state.bootstrapComplete, state.pendingPage == nil, state.pendingSemantic == nil
         else { throw LedgerError.invalidState }
+        if state.rejectedCommitCode != nil { throw LedgerError.rejectedCommit }
         if let pending = state.pendingCommit {
             guard pending.mutations == mutations else { throw LedgerError.pendingRequest }
             return pending
@@ -334,11 +338,23 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         return request
     }
 
+    /// A definitive product rejection cannot become an automatic retry or
+    /// silently acquire a newer expected version. Preserve the exact draft
+    /// until the user chooses a fresh materialized replica.
+    func markCommitRejected(requestID: String, code: String) throws {
+        guard state.phase == .active, state.pendingCommit?.requestId == requestID,
+            ["conflict", "invalid_input", "protected_record", "reference_missing", "invalid_record"].contains(code)
+        else { throw LedgerError.inconsistentReceipt }
+        var next = state
+        next.rejectedCommitCode = code
+        try persist(next)
+    }
+
     /// The caller first persists the exact changed native records or keeps a
     /// durable native draft with this reservation. A lost reply reuses the same
     /// request ID, never a speculative rebase against different data.
     func acceptCommit(_ receipt: AnchorHostedReplicaReceipt) throws {
-        guard state.phase == .active, let pending = state.pendingCommit,
+        guard state.phase == .active, state.rejectedCommitCode == nil, let pending = state.pendingCommit,
             receipt.records.count == pending.mutations.count, receipt.sequence >= state.cursor
         else { throw LedgerError.inconsistentReceipt }
         for (mutation, record) in zip(pending.mutations, receipt.records) {
@@ -598,6 +614,36 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         UUID(uuidString: record.version)?.uuidString.lowercased() == record.version && !record.kind.isEmpty
             && !record.id.isEmpty && (record.payload?.utf8.count ?? 0) <= 100_000
             && record.modifiedAt >= -9_007_199_254_740_991 && record.modifiedAt <= 9_007_199_254_740_991
+    }
+}
+/// A new generation is selected only after explicit conflict resolution.
+/// Every prior local replica and its exact rejected outbox remain untouched.
+struct AnchorHostedReplicaLocation {
+    let base: URL
+    private var pointer: URL { base.appending(path: "replica-generation.json") }
+
+    func current() throws -> URL {
+        guard FileManager.default.fileExists(atPath: pointer.path) else { return base }
+        let value = try JSONDecoder().decode(String.self, from: Data(contentsOf: pointer))
+        guard UUID(uuidString: value)?.uuidString.lowercased() == value else {
+            throw AnchorHostedReplicaLedger.LedgerError.identityMismatch
+        }
+        return generation(value)
+    }
+
+    func selectFresh(rejectedRequestID: String, expectedCurrent: URL) throws {
+        guard UUID(uuidString: rejectedRequestID)?.uuidString.lowercased() == rejectedRequestID,
+            try current() == expectedCurrent,
+            !FileManager.default.fileExists(atPath: generation(rejectedRequestID).path)
+        else { throw AnchorHostedReplicaLedger.LedgerError.identityMismatch }
+        // Publishing this pointer is the only transition. A crash afterward
+        // boots a fresh signed catch-up; the previous directory is preserved.
+        try JSONEncoder().encode(rejectedRequestID).write(to: pointer, options: .atomic)
+    }
+
+    private func generation(_ value: String) -> URL {
+        base.appending(path: "recovered-replicas", directoryHint: .isDirectory).appending(
+            path: value, directoryHint: .isDirectory)
     }
 }
 #endif

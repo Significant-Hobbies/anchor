@@ -21,6 +21,7 @@ import SwiftData
     public private(set) var lastSync: Date?
     public private(set) var authority: HostedJournalAuthority?
     public private(set) var container: ModelContainer?
+    public private(set) var rejectedLocalDraft: String?
     @ObservationIgnored private let client = HostedJournalClient(product: .anchor)
     @ObservationIgnored private var ledger: AnchorHostedReplicaLedger?
     @ObservationIgnored private var replication: AnchorHostedReplication?
@@ -150,6 +151,14 @@ import SwiftData
     public func restore() async {
         #if DEBUG
         if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_CONFLICT_FIXTURE"] == "1" {
+                container = nil
+                status = .suspended
+                rejectedLocalDraft = "Synthetic unsynced edit"
+                message =
+                    "Some local changes could not be synchronized. Keep your draft and reload the current hosted journal."
+                return
+            }
             if container == nil {
                 do {
                     let fixture = try AnchorStore.makeContainer(kind: .inMemory)
@@ -172,6 +181,13 @@ import SwiftData
         }
         #endif
         guard !isBusy else { return }
+        // Never carry any old owner's draft references into a new account proof.
+        rejectedLocalDraft = nil
+        ledger = nil
+        replication = nil
+        applier = nil
+        privateSync = nil
+        ownerFingerprint = nil
         await perform { [self] in
             let owner = try await Self.appleOwnerFingerprint()
             ownerFingerprint = owner
@@ -269,7 +285,9 @@ import SwiftData
                 draft = sourceDraft
             }
         }
-        let root = Self.workspaceURL(owner, epoch: current.epoch, deviceID: deviceID)
+        let location = AnchorHostedReplicaLocation(
+            base: Self.workspaceURL(owner, epoch: current.epoch, deviceID: deviceID))
+        let root = try location.current()
         let ledgerURL = root.appending(path: "ledger.json")
         if current.state == .staging, draft == nil, !FileManager.default.fileExists(atPath: ledgerURL.path) {
             throw WorkspaceError.missingDraft
@@ -292,6 +310,11 @@ import SwiftData
             annotations: privateStore, ownerFingerprint: owner,
             bookkeepingURL: root.appending(path: "private-mirror.json"))
         _ = try await replication.recover()
+        if local.rejectedCommitCode != nil {
+            try exposeRejectedLocalDraft()
+            return
+        }
+        rejectedLocalDraft = nil
         if current.state == .staging {
             status = .staging
             message = "Ready to stage your preserved planner and history."
@@ -341,7 +364,79 @@ import SwiftData
         operationTask?.cancel()
         status = .suspended
         container = nil
+        rejectedLocalDraft = nil
         message = "Hosted journal is paused until this device verifies its Apple account."
+    }
+
+    /// CloudKit ownership can change independently of the app's Apple
+    /// sign-in credential. Hide the current owner immediately, cancel any
+    /// operation, and reopen only after a fresh signed owner verification.
+    public func appleAccountChanged(reconnect: Bool) async {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { return }
+        #endif
+        let pending = operationTask
+        suspend()
+        let token = generation
+        await pending?.value
+        guard reconnect, token == generation, !Task.isCancelled else { return }
+        await restore()
+    }
+
+    /// A definite concurrent/protected local write was rejected. Keep its
+    /// exact ledger and local store for recovery. On explicit user approval,
+    /// preserve private annotations in their encrypted iCloud zone, then
+    /// select a new local generation and catch up solely from the authority.
+    public func recoverRejectedLocalDraft(confirmed: Bool) async {
+        guard confirmed, !isBusy, status == .suspended, rejectedLocalDraft != nil else { return }
+        await perform { [self] in
+            guard let owner = ownerFingerprint, try await Self.appleOwnerFingerprint() == owner, let ledger,
+                let pending = ledger.pendingCommit, ledger.rejectedCommitCode != nil, let applier, let privateSync,
+                let deviceID = try await client.localDeviceID()
+            else { throw HostedJournalError.accountMismatch }
+            let current = try await client.authority()
+            guard current.state == .active, current.nativeAllowed, current.epoch == ledger.epoch,
+                try await Self.appleOwnerFingerprint() == owner
+            else { throw HostedJournalError.nativeAccessDisabled }
+            let location = AnchorHostedReplicaLocation(
+                base: Self.workspaceURL(owner, epoch: current.epoch, deviceID: deviceID))
+            let oldRoot = try location.current()
+            guard
+                applier.container.configurations.first?.url.standardizedFileURL
+                    == oldRoot.appending(path: "replica.store").standardizedFileURL
+            else { throw WorkspaceError.missingDraft }
+            // Preserve local-only content while the exact rejected safe draft
+            // still exists. No private data enters the hosted protocol.
+            if let note = ledger.appliedPrivateSemanticNote {
+                try AnchorPrivateAnnotations(container: applier.container).applySemanticNote(note)
+                try ledger.acceptPrivateNoteApplied(requestID: note.requestID)
+            }
+            try await privateSync.sync(captureLocalEdits: true)
+            guard try await Self.appleOwnerFingerprint() == owner, try await client.localDeviceID() == deviceID else {
+                throw HostedJournalError.accountMismatch
+            }
+            let verified = try await client.authority()
+            guard verified.state == .active, verified.nativeAllowed, verified.epoch == current.epoch else {
+                throw HostedJournalError.nativeAccessDisabled
+            }
+            try Task.checkCancellation()
+            try location.selectFresh(rejectedRequestID: pending.requestId, expectedCurrent: oldRoot)
+            rejectedLocalDraft = nil
+            // Old generation remains on disk and is never resubmitted.
+            try await open(owner: owner, current: verified)
+        }
+    }
+
+    private func exposeRejectedLocalDraft() throws {
+        guard let ledger, ledger.rejectedCommitCode != nil, let pending = ledger.pendingCommit else {
+            throw WorkspaceError.missingDraft
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        rejectedLocalDraft = String(decoding: try encoder.encode(pending.mutations), as: UTF8.self)
+        container = nil
+        status = .suspended
+        message = "Some local changes could not be synchronized. Keep your draft and reload the current hosted journal."
     }
 
     // A local semantic action always uses the same server-authoritative rules
@@ -684,6 +779,15 @@ import SwiftData
                     self.status = .suspended
                     return
                 }
+                if self.ledger?.rejectedCommitCode != nil, let owner = self.ownerFingerprint,
+                    (try? await Self.appleOwnerFingerprint()) == owner, token == self.generation
+                {
+                    do {
+                        try self.exposeRejectedLocalDraft()
+                        return
+                    } catch {}
+                }
+                self.rejectedLocalDraft = nil
                 // Definitive protected/stale user actions keep the confirmed
                 // local replica visible, as opposed to ambiguous sync failures.
                 if allowRejectedAction, let error = error as? HostedJournalError, case .server(let code, _) = error,

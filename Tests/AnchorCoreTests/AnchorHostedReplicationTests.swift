@@ -4,13 +4,12 @@ import PersonalSyncKit
 import Testing
 @testable import AnchorCore
 
-@Suite("Anchor hosted signed transport recovery")
-@MainActor
-struct AnchorHostedReplicationTests {
+@Suite("Anchor hosted signed transport recovery") @MainActor struct AnchorHostedReplicationTests {
     actor Transport: AnchorHostedTransport {
         enum Reply: Sendable {
             case success(Data)
             case lost
+            case rejected
         }
         let current: HostedJournalAuthority
         var replies: [Reply]
@@ -25,6 +24,7 @@ struct AnchorHostedReplicationTests {
             guard !replies.isEmpty else { throw HostedJournalError.invalidResponse }
             switch replies.removeFirst() {
             case .lost: throw HostedJournalError.networkUnavailable
+            case .rejected: throw HostedJournalError.server(code: "conflict", status: 409)
             case .success(let data): return data
             }
         }
@@ -38,6 +38,42 @@ struct AnchorHostedReplicationTests {
                 "mcpAllowed": true, "nativeAllowed": true,
             ]))
     }
+    @Test func aDefinitiveConflictStopsReplayingThePreservedRawCommit() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epoch = UUID().uuidString.lowercased()
+        let owner = String(repeating: "a", count: 64)
+        let ledger = try AnchorHostedReplicaLedger(
+            url: root.appending(path: "ledger.json"), ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        let mutation = AnchorHostedReplicaMutation(
+            kind: "savedTag", id: UUID().uuidString.lowercased(), expectedVersion: nil, payload: #"{"name":"Pending"}"#)
+        let transport = Transport(current: try authority(epoch: epoch), replies: [.lost, .rejected])
+        let engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        do {
+            _ = try await engine.commit([mutation])
+            Issue.record("Expected interrupted acknowledgment")
+        } catch {
+            #expect(ledger.pendingCommit != nil)
+            #expect(ledger.rejectedCommitCode == nil)
+        }
+        do {
+            _ = try await engine.commit([mutation])
+            Issue.record("Expected definitive conflict")
+        } catch { #expect(ledger.rejectedCommitCode == "conflict") }
+        let requests = await transport.requests()
+        #expect(requests.count == 2)
+        #expect(requests.first == requests.last)
+        do {
+            _ = try await engine.commit([mutation])
+            Issue.record("A rejected draft was retried")
+        } catch { #expect(await transport.requests() == requests) }
+        #expect(ledger.pendingCommit?.mutations == [mutation])
+    }
+
     @Test func lostSemanticAcknowledgmentRetriesExactSignedBytesAndImportsOnlyConfirmedFeed() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

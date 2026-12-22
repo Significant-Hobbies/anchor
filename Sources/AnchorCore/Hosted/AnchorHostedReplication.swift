@@ -60,9 +60,18 @@ extension HostedJournalClient: AnchorHostedTransport {}
         try begin()
         defer { busy = false }
         let pending = try ledger.reserveCommit(mutations)
-        let receipt: AnchorHostedReplicaReceipt = try await request(.commit, pending)
-        try ledger.acceptCommit(receipt)
-        return receipt
+        do {
+            let receipt: AnchorHostedReplicaReceipt = try await request(.commit, pending)
+            try ledger.acceptCommit(receipt)
+            return receipt
+        } catch let error as HostedJournalError {
+            if case .server(let code, _) = error,
+                ["conflict", "invalid_input", "protected_record", "reference_missing", "invalid_record"].contains(code)
+            {
+                try ledger.markCommitRejected(requestID: pending.requestId, code: code)
+            }
+            throw error
+        }
     }
 
     /// An explicit native action is sent through the same hosted semantic
