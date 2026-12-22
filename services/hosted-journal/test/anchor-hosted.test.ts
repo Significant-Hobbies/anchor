@@ -1,9 +1,10 @@
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { Miniflare } from 'miniflare';
 import { readFileSync } from 'node:fs';
-import { JournalCipher, HostedJournalError, ownerKey, snapshotDigest, type HostedPrincipal, type StageInput,
+import { JournalCipher, HostedJournalError, ownerKey, snapshotDigest, newRecord, type HostedPrincipal, type StageInput,
   type ReplicaAuthorization } from 'significant-hobbies-hub/hosted-journal';
 import { AnchorHostedJournal } from '../src/journal';
+import { AnchorHostedRuntime } from '../src/runtime';
 import { anchorPolicy, parsePayload, type AnchorKind } from '../src/policy';
 
 let mf: Miniflare;
@@ -27,7 +28,8 @@ beforeAll(async()=>{
   mf=new Miniflare({workers:[{config:{name:'anchor-journal-test',compatibilityDate:'2026-10-19',manifest:{mainModule:'index.js',modules:{'index.js':{type:'esm',contents:'export default {fetch(){return new Response("isolated synthetic fixture")}}'}}},env:{DB:{type:'d1',id:'anchor-journal-test'}}}}]});
   db=await mf.getD1Database('DB') as unknown as D1Database;
   const schema=readFileSync(new URL(import.meta.resolve('significant-hobbies-hub/hosted-journal/schema.sql')),'utf8');
-  await db.batch(schema.split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
+  const grants=readFileSync(new URL('../src/replicas.sql',import.meta.url),'utf8');
+  await db.batch((schema+'\n'+grants).split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
   const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   if (!('type' in key)) throw new Error('Expected synthetic symmetric key');
   cipher=new JournalCipher('synthetic-v1',new Map([['synthetic-v1',key]]));
@@ -142,5 +144,111 @@ describe('Anchor server logical timer',()=>{
     await expect(journal.timer.execute(principal,{...end,action:'extend_focus',minutes:5},mcp)).rejects.toMatchObject({code:'conflict'});
     const applied=await journal.timer.execute(principal,end,mcp);expect(parsePayload({...applied.records[0]!,kind:'focusSession'})).toMatchObject({endReasonRaw:'endedEarly',bankedSeconds:60});
     expect(await journal.timer.execute(principal,end,mcp)).toEqual(applied);
+  });
+});
+
+
+describe('Anchor distinct native replica grants',()=>{
+  const device=()=>crypto.randomUUID().replaceAll('-','').repeat(2);
+  const proof=()=>{};
+  it('recovers first enrollment exactly and adds a second device without replacing the first; revoked signer fails',async()=>{
+    const principal=owner(),journal=new AnchorHostedJournal(db,cipher),first=device(),second=device(),migrationId=device();
+    const prepared=await journal.grants.prepare(principal,{migrationId,deviceId:first},proof);
+    expect(prepared.nativeAllowed).toBe(true);
+    expect(await journal.grants.prepare(principal,{migrationId,deviceId:first},proof)).toEqual(prepared);
+    await expect(journal.grants.prepare(principal,{migrationId,deviceId:second},proof)).rejects.toMatchObject({code:'conflict'});
+    const {epoch}=prepared;
+    const add={operation:'add',epoch,requestId:device(),deviceId:second,expectedNativeRevision:prepared.nativeRevision};
+    const added=await journal.grants.change(principal,add,proof);
+    expect(await journal.grants.change(principal,add,proof)).toEqual(added);
+    expect((await journal.grants.status(principal,first,proof)).nativeAllowed).toBe(true);
+    expect((await journal.grants.status(principal,second,proof)).nativeAllowed).toBe(true);
+    const firstAuth=journal.grants.authorize(first,epoch,added.nativeRevision);
+    const staged=await journal.replica.stage(principal,{epoch,requestId:requestId(),records:[fixtureRecord('timerState','active',idle)]},firstAuth);
+    await journal.replica.activate(principal,{epoch,count:1,digest:await snapshotDigest(staged.records)},firstAuth);
+    await journal.grants.change(principal,{operation:'revoke',epoch,requestId:device(),deviceId:first,expectedNativeRevision:added.nativeRevision},proof);
+    const current=await journal.grants.status(principal,second,proof);
+    expect((await journal.grants.status(principal,first,proof)).nativeAllowed).toBe(false);
+    expect(current.nativeAllowed).toBe(true);
+    await expect(journal.replica.changes(principal,{epoch,cursor:0,limit:20},firstAuth)).rejects.toMatchObject({code:'consent_changed'});
+    const feed=await journal.replica.changes(principal,{epoch,cursor:0,limit:20},journal.grants.authorize(second,epoch,current.nativeRevision));
+    expect(feed.changes.map(c=>c.record)).toEqual(staged.records);
+  });
+  it('fences an in-flight mutation when the particular replica is revoked or replaced and rejects replayed revoked identities',async()=>{
+    const principal=owner(),journal=new AnchorHostedJournal(db,cipher),first=device(),second=device();
+    const prepared=await journal.grants.prepare(principal,{migrationId:device(),deviceId:first},proof);
+    const {epoch}=prepared;const firstAuth=journal.grants.authorize(first,epoch,prepared.nativeRevision);
+    const staged=await journal.replica.stage(principal,{epoch,requestId:requestId(),records:[fixtureRecord('timerState','active',idle)]},firstAuth);
+    await journal.replica.activate(principal,{epoch,count:1,digest:await snapshotDigest(staged.records)},firstAuth);
+    const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(accept=>{resolve=accept;});return {promise,resolve};};
+    const started=deferred(), resume=deferred();
+    const pendingID=requestId();
+    const pending=journal.store.mutate(principal,firstAuth,'synthetic-inflight',{epoch,pendingID},async current=>{
+      started.resolve(); await resume.promise;
+      const write=newRecord({kind:'savedTag' as const,id:pendingID,payload:JSON.stringify({name:'Synthetic',createdAt:sourceDate,archivedAt:null,tintIndex:0})},null);
+      return {writes:[write],result:{sequence:current.sequence+1}};
+    });
+    const rejected=expect(pending).rejects.toMatchObject({code:'consent_changed'});
+    await started.promise;
+    const replace={operation:'replace',epoch,requestId:device(),deviceId:second,replacedDeviceId:first,expectedNativeRevision:prepared.nativeRevision};
+    const replaced=await journal.grants.change(principal,replace,proof);
+    resume.resolve(); await rejected;
+    expect(await journal.store.read(await journal.store.authority(principal),'savedTag',pendingID)).toBeNull();
+    expect(await journal.grants.change(principal,replace,proof)).toEqual(replaced);
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'savedTag',id:requestId(),expectedVersion:null,payload:JSON.stringify({name:'Synthetic',createdAt:sourceDate,archivedAt:null,tintIndex:0})}]},firstAuth)).rejects.toMatchObject({code:'consent_changed'});
+    await expect(journal.grants.change(principal,{operation:'add',epoch,requestId:device(),deviceId:first,expectedNativeRevision:replaced.nativeRevision},proof)).rejects.toMatchObject({code:'conflict'});
+    const current=await journal.grants.status(principal,second,proof);
+    expect(current.nativeAllowed).toBe(true);
+    await journal.grants.change(principal,{operation:'revoke',epoch,requestId:device(),deviceId:second,expectedNativeRevision:current.nativeRevision},proof);
+    expect((await journal.grants.status(principal,second,proof)).nativeAllowed).toBe(false);
+    expect((await journal.store.authority(principal)).native_allowed).toBe(0);
+  });
+});
+
+
+describe('qualified private Anchor product service',()=>{
+  it('pins the owner and grant, validates exact RPC payloads, allows bounded typed writes only',async()=>{
+    const principal=owner();
+    const keyMaterial=Buffer.alloc(32,7).toString('base64url');
+    const audience='https://mcp.significanthobbies.com/anchor/mcp';
+    const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']) as CryptoKeyPair;
+    const publicKey=await crypto.subtle.exportKey('jwk',pair.publicKey);
+    if(!publicKey.kty)throw new Error('Missing synthetic RSA key type');
+    const keys=[{...publicKey,kty:publicKey.kty,alg:'RS256',kid:'synthetic-anchor'}];
+    const token=async(scope:string,overrides:Record<string,unknown>={})=>{
+      const now=Math.floor(Date.now()/1000);const enc=(v:unknown)=>Buffer.from(JSON.stringify(v)).toString('base64url');
+      const input=enc({alg:'RS256',kid:'synthetic-anchor',typ:'JWT'})+'.'+enc({iss:principal.issuer,aud:audience,sub:principal.subject,iat:now,exp:now+300,scope,...overrides});
+      const signature=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(input));
+      return 'Bearer '+input+'.'+Buffer.from(signature).toString('base64url');
+    };
+    const readToken=await token('anchor.read');const writeToken=await token('anchor.read anchor.icloud.write');
+    const env={AUTH0_ISSUER:principal.issuer,AUTH0_MCP_AUDIENCE:audience,HOSTED_JOURNAL_QUALIFICATION_SUBJECT:principal.subject,
+      HOSTED_JOURNAL_QUALIFICATION_APPLE_PIN:principal.appleOwnerFingerprint,HOSTED_JOURNAL_MODE:'qualification',
+      HOSTED_JOURNAL_DB:db,HOSTED_JOURNAL_KEYS:JSON.stringify({current:'synthetic',keys:{synthetic:keyMaterial}})};
+    const runtime=new AnchorHostedRuntime(env,keys);
+    const deviceId='e'.repeat(64),migrationId='f'.repeat(64);
+    expect(await runtime.prepare(owner(),{migrationId,deviceId})).toMatchObject({ok:false,error:{code:'unavailable'}});
+    expect(await new AnchorHostedRuntime({...env,HOSTED_JOURNAL_MODE:'off'}).prepare(principal,{migrationId,deviceId})).toMatchObject({ok:false,error:{code:'unavailable'}});
+    const prepared=await runtime.prepare(principal,{migrationId,deviceId});
+    if(!prepared.ok)throw new Error('Synthetic preparation failed');
+    const {epoch,nativeRevision}=prepared.data;const grant={epoch,nativeRevision,deviceId};
+    const input={epoch,grant,requestId:requestId(),records:[fixtureRecord('timerState','active',idle)]};
+    expect(await runtime.stage(principal,{...input,grant:{...grant,deviceId:'a'.repeat(64)}})).toMatchObject({ok:false,error:{code:'consent_changed'}});
+    const staged=await runtime.stage(principal,input);if(!staged.ok)throw new Error('Synthetic staging failed');
+    const activated=await runtime.activate(principal,{grant,epoch,count:1,digest:await snapshotDigest(staged.data.records)});
+    if(!activated.ok)throw new Error('Synthetic activation failed');
+    const {consentRevision}=activated.data;
+    const command={epoch,consentRevision,name:'anchor_hosted_execute',authorization:readToken,arguments:{requestId:requestId(),id:requestId(),expectedVersion:null,confirm:true,action:'save_plan_block',...plan}};
+    expect(await runtime.tool(principal,command)).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    expect(await runtime.tool(principal,{...command,authorization:await token('anchor.read',{permissions:['anchor.icloud.write']})})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    expect(await runtime.tool(principal,{...command,authorization:await token('anchor.read anchor.icloud.write',{aud:'https://mcp.significanthobbies.com/calorie/mcp'})})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    expect(await runtime.tool(principal,{...command,authorization:await token('anchor.read anchor.icloud.write',{sub:'google-oauth2|unrelated'})})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    const written=await runtime.tool(principal,{...command,authorization:writeToken});expect(written.ok).toBe(true);
+    expect(await runtime.tool(principal,{...command,authorization:writeToken,arguments:{...command.arguments,notes:'Forbidden fixture note'}})).toMatchObject({ok:false,error:{code:'invalid_input'}});
+    const list={epoch,consentRevision,name:'anchor_hosted_list_records',authorization:readToken,arguments:{kind:'planBlock',limit:20}};
+    expect(await runtime.tool(principal,list)).toMatchObject({ok:true,data:{records:[{kind:'planBlock',id:command.arguments.id}]}});
+    expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision,authorization:writeToken})).toMatchObject({ok:true,data:{mcpAllowed:false}});
+    expect(await runtime.tool(principal,list)).toMatchObject({ok:false,error:{code:'consent_changed'}});
+    expect(await runtime.authority(principal,{deviceId})).toMatchObject({ok:true,data:{nativeAllowed:true,mcpAllowed:false}});
   });
 });

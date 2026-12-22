@@ -47,7 +47,7 @@ export const schemas = {
   habitCompletion: z.strictObject({ habitID: uuid, day: date, isCompleted: z.boolean(), completedAt: nullableDate, createdAt: date, updatedAt: date }),
   dayPlanConfirmation: z.strictObject({ day: date, decisionRaw: z.enum(['usual','adjusted','later']), baselineHash: z.string().regex(/^[0-9a-f]{64}$/u),
     confirmedAt: nullableDate, deferredAt: nullableDate, updatedAt: date }),
-  preferences: z.strictObject({ appearanceRaw: z.enum(['System','Light','Dark']), timetableStartHour: z.number().int().min(0).max(23),
+  preferences: z.strictObject({ appearanceRaw: z.enum(['system','light','dark']), timetableStartHour: z.number().int().min(0).max(23),
     timetableEndHour: z.number().int().min(1).max(24), timetableShowsLivedTrace: z.boolean(), timetableDimsFinished: z.boolean(), updatedAt: date }),
   plannerPreference: z.strictObject({ value: z.number().finite() }),
   machineActivityDay: z.strictObject({ day: date, activeSeconds: nonnegative, trackedSeconds: nonnegative, createdAt: date }),

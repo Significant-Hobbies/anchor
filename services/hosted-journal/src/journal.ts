@@ -4,6 +4,7 @@ import { HostedStore, HostedReplicaSync, HostedJournalError, newRecord, authorit
   type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
 import { anchorPolicy, anchorGraph, kinds, parsePayload, type AnchorKind, type Payload } from './policy';
 import { AnchorLogicalTimer } from './timer';
+import { AnchorReplicaGrants } from './replicas';
 
 const uuid = z.string().refine(value => validUUID(value) && value === value.toLowerCase());
 const version = uuid;
@@ -44,11 +45,13 @@ export class AnchorHostedJournal {
   readonly store: HostedStore<AnchorKind>;
   readonly replica: HostedReplicaSync<AnchorKind>;
   readonly timer: AnchorLogicalTimer;
+  readonly grants: AnchorReplicaGrants;
 
   constructor(db: D1Database, cipher: JournalCipher, private readonly clock: () => number = Date.now) {
     this.store = new HostedStore(db,cipher,'anchor',anchorPolicy);
     this.replica = new HostedReplicaSync(this.store,anchorGraph);
     this.timer = new AnchorLogicalTimer(this.store,clock);
+    this.grants = new AnchorReplicaGrants(db,this.store);
   }
 
   async authority(principal: HostedPrincipal, authorize: ReplicaAuthorization) {
