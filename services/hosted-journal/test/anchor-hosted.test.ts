@@ -298,6 +298,7 @@ describe('Anchor planner day and manual time parity',()=>{
     clock(now);
     const current=staged.records.find(record=>record.id===id)!;
     const deletion={epoch,requestId:requestId(),confirm:true,action:'delete_actual_entry',id,expectedVersion:current.version};
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id,expectedVersion:current.version,payload:null}]},authorized)).rejects.toMatchObject({code:'protected_record'});
     await expect(journal.execute(principal,deletion,mcp)).rejects.toMatchObject({code:'protected_record'});
     await expect(journal.execute(principal,{...deletion,preservePrivate:true},mcp)).rejects.toMatchObject({code:'protected_record'});
     const removed=await journal.execute(principal,{...deletion,preservePrivate:true},authorized,true);
@@ -306,6 +307,11 @@ describe('Anchor planner day and manual time parity',()=>{
     const row=created.records[0]!;
     await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:row.id,expectedVersion:row.version,
       payload:JSON.stringify({...JSON.parse(row.payload!),privateDeletionProtected:false})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    const block=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_plan_block',id:requestId(),expectedVersion:null,
+      ...plan,privateDeletionProtected:true},mcp);
+    const protectedBlock=block.records[0]!;
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:protectedBlock.id,expectedVersion:protectedBlock.version,payload:null}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    expect((await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'delete_plan_block',id:protectedBlock.id,expectedVersion:protectedBlock.version,preservePrivate:true},authorized,true)).records[0]?.payload).toBeNull();
   });
   it('creates and reconciles recurring schedule templates, copies authored clock time across DST and archives derivatives only',async()=>{
     const {journal,principal,epoch,clock}=await qualify();clock(now);

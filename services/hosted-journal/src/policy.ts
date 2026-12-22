@@ -245,6 +245,9 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
       }
       if(record.kind==='actualEntry') {
         const prior=await live(owner,store,'actualEntry',record.id),next=parsePayload({...record,kind:'actualEntry'});
+        if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
+          throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');
+        }
         if(prior?.data.privateDeletionProtected===true&&next&&next.privateDeletionProtected!==true) {
           throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
         }
@@ -262,6 +265,9 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
       if (record.kind === 'planBlock') {
         const prior = await live(owner, store, 'planBlock', record.id);
         const next = parsePayload({...record, kind:'planBlock'});
+        if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
+          throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');
+        }
         if(next&&(prior?.data.templateID||next.templateID)&&(!prior||logicalIdentity(prior.record)!==logicalIdentity(record))) {
           throw new HostedJournalError('protected_record','Use the confirmed planner-day operation to materialize or place an occurrence.');
         }
