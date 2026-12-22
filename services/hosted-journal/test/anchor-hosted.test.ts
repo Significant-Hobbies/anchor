@@ -95,6 +95,8 @@ describe('Anchor hosted journal typed policy and native replica',()=>{
       stateRaw:'planned',templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'reminder'})]);
     const block=staged.records.find(row=>row.id===id)!;
     await expect(journal.execute(principal,{epoch,requestId:requestId(),id,expectedVersion:block.version,confirm:true,action:'delete_plan_block'},mcp)).rejects.toMatchObject({code:'protected_record'});
+    const payload=parsePayload({...block,kind:'planBlock'})!;
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id,expectedVersion:block.version,payload:JSON.stringify({...payload,integrationProtection:'none'})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
     const create={epoch,requestId:requestId(),id:crypto.randomUUID(),expectedVersion:null,confirm:true,action:'save_plan_block',...plan};
     const created=await journal.execute(principal,create,mcp);
     const changed=await journal.execute(principal,{...create,requestId:requestId(),expectedVersion:created.records[0]!.version,plannedSeconds:3600},mcp);
@@ -249,6 +251,8 @@ describe('qualified private Anchor product service',()=>{
     const list={epoch,consentRevision,name:'anchor_hosted_list_records',authorization:readToken,arguments:{kind:'planBlock',limit:20}};
     expect(await runtime.tool(principal,list)).toMatchObject({ok:true,data:{records:[{kind:'planBlock',id:command.arguments.id}]}});
     expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision,authorization:writeToken})).toMatchObject({ok:true,data:{mcpAllowed:false}});
+    expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision,authorization:writeToken})).toMatchObject({ok:true,data:{mcpAllowed:false}});
+    expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision+1,authorization:writeToken})).toMatchObject({ok:false,error:{code:'conflict'}});
     expect(await runtime.tool(principal,list)).toMatchObject({ok:false,error:{code:'consent_changed'}});
     expect(await runtime.authority(principal,{deviceId})).toMatchObject({ok:true,data:{nativeAllowed:true,mcpAllowed:false}});
     const nativeArgs={...command.arguments,id:requestId(),requestId:requestId()};
@@ -257,6 +261,13 @@ describe('qualified private Anchor product service',()=>{
     expect(nativeApplied).toMatchObject({ok:true,data:{state:'applied',records:[{id:nativeArgs.id}]}});
     expect(await runtime.nativeSemantic(principal,native)).toEqual(nativeApplied);
     expect(await runtime.nativeSemantic(principal,{...native,grant:{...grant,deviceId:'a'.repeat(64)}})).toMatchObject({ok:false,error:{code:'consent_changed'}});
+    expect(await runtime.authorizeMcp(principal,{epoch,grant,expectedConsentRevision:consentRevision+1})).toMatchObject({ok:false,error:{code:'invalid_input'}});
+    expect(await runtime.authorizeMcp(principal,{epoch,grant,expectedConsentRevision:consentRevision+1,confirm:true})).toMatchObject({ok:true,data:{mcpAllowed:true}});
+    const revoke={authorization:writeToken,epoch,requestId:'b'.repeat(64),deviceId,expectedNativeRevision:nativeRevision};
+    expect(await runtime.revokeReplicaMcp(principal,{...revoke,authorization:readToken})).toMatchObject({ok:false,error:{code:'insufficient_scope'}});
+    const revoked=await runtime.revokeReplicaMcp(principal,revoke);expect(revoked).toMatchObject({ok:true,data:{operation:'revoke'}});
+    expect(await runtime.revokeReplicaMcp(principal,revoke)).toEqual(revoked);
+    expect(await runtime.authority(principal,{deviceId})).toMatchObject({ok:true,data:{nativeAllowed:false}});
   });
 });
 
