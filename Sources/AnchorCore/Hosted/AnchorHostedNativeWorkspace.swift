@@ -8,9 +8,7 @@ import SwiftData
 /// A signed, owner-bound local replica. The legacy iCloud ModelContainer is
 /// never used as this journal's writable store. Startup gating must finish
 /// before the ordinary app world is created.
-@MainActor
-@Observable
-public final class AnchorHostedNativeWorkspace {
+@MainActor @Observable public final class AnchorHostedNativeWorkspace {
     public enum Status: String, Sendable {
         case checking, needsEnrollment, staging, bootstrapping, ready, suspended, directRestored
     }
@@ -348,18 +346,106 @@ public final class AnchorHostedNativeWorkspace {
 
     // A local semantic action always uses the same server-authoritative rules
     // as MCP and then imports its exact committed feed before exposing success.
-    @discardableResult
-    public func semantic(name: String, arguments: [String: Any], confirmed: Bool) async -> Bool {
+    @discardableResult public func semantic(
+        name: String, arguments: [String: Any], confirmed: Bool, privateNote: String? = nil
+    ) async -> Bool {
         guard confirmed, !isBusy, status == .ready else { return false }
         var applied = false
         await perform(allowRejectedAction: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
-            _ = try await replication.semantic(name: name, arguments: arguments, confirmed: true)
+            _ = try await replication.semantic(
+                name: name, arguments: arguments, confirmed: true, privateNote: privateNote)
             applied = true
             try await synchronizeActive(initial: false)
         }
         if applied, status != .ready { message = "The hosted change was applied. Local synchronization is pending." }
         return applied
+    }
+
+    public struct PlannerDayState: Sendable, Equatable {
+        public let version: String
+        public let completionChecked: Bool
+        public let placedBlockID: UUID?
+        public let decision: String?
+        public let baselineHash: String?
+    }
+    private struct PlannerDayResponse: Codable {
+        let kind: String
+        let day: String
+        let timeZone: String
+        let habit: AnchorHostedVersionedRecord?
+        let completion: AnchorHostedVersionedRecord?
+        let placedBlock: AnchorHostedVersionedRecord?
+        let confirmation: AnchorHostedVersionedRecord?
+        let baselineHash: String?
+        let version: String
+        let sequence: Int64
+    }
+    /// Day-level optimistic versions cover the related habit/rule/occurrence
+    /// or the complete baseline. Obtain the exact signed server observation
+    /// instead of inventing a version from a potentially stale local replica.
+    public func readPlannerDay(day: String, timeZone: String, habitID: UUID? = nil) async throws -> PlannerDayState {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" {
+            throw HostedJournalError.serviceUnavailable
+        }
+        #endif
+        guard status == .ready, !isBusy, let epoch = authority?.epoch else {
+            throw HostedJournalError.serviceUnavailable
+        }
+        var arguments: [String: Any] = ["day": day, "timeZone": timeZone]
+        if let habitID { arguments["habitID"] = habitID.uuidString.lowercased() }
+        let input = try JSONSerialization.data(
+            withJSONObject: ["epoch": epoch, "name": "anchor_hosted_get_planner_day", "arguments": arguments],
+            options: [.sortedKeys, .withoutEscapingSlashes])
+        let data = try await client.request(.semantic, payload: input, confirmed: true)
+        let result = try JSONDecoder().decode(PlannerDayResponse.self, from: data)
+        guard authority?.epoch == epoch, status == .ready, result.day == day, result.timeZone == timeZone,
+            result.version.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+        else { throw HostedJournalError.invalidResponse }
+        func fields(_ record: AnchorHostedVersionedRecord) throws -> [String: Any] {
+            guard let payload = record.payload,
+                let fields = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            else { throw HostedJournalError.invalidResponse }
+            return fields
+        }
+        if let habitID {
+            guard result.kind == "habit", result.habit?.kind == "scheduleTemplate",
+                result.habit?.id == habitID.uuidString.lowercased()
+            else { throw HostedJournalError.invalidResponse }
+            var checked = false
+            if let completion = result.completion {
+                let info = try fields(completion)
+                guard completion.kind == "habitCompletion",
+                    info["habitID"] as? String == habitID.uuidString.lowercased(),
+                    let value = info["isCompleted"] as? Bool
+                else { throw HostedJournalError.invalidResponse }
+                checked = value
+            }
+            var placedID: UUID?
+            if let placed = result.placedBlock {
+                let info = try fields(placed)
+                guard placed.kind == "planBlock", info["templateID"] as? String == habitID.uuidString.lowercased(),
+                    let id = UUID(uuidString: placed.id)
+                else { throw HostedJournalError.invalidResponse }
+                placedID = id
+            }
+            return .init(
+                version: result.version, completionChecked: checked, placedBlockID: placedID, decision: nil,
+                baselineHash: nil)
+        }
+        guard result.kind == "confirmation", let baseline = result.baselineHash,
+            baseline.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+        else { throw HostedJournalError.invalidResponse }
+        let decision = try result.confirmation.map { record -> String in
+            guard record.kind == "dayPlanConfirmation", let value = try fields(record)["decisionRaw"] as? String,
+                ["usual", "adjusted", "later"].contains(value)
+            else { throw HostedJournalError.invalidResponse }
+            return value
+        }
+        return .init(
+            version: result.version, completionChecked: false, placedBlockID: nil, decision: decision,
+            baselineHash: baseline)
     }
 
     public func materializeDay(_ day: String, timeZone: String, confirmed: Bool) async {
@@ -373,8 +459,8 @@ public final class AnchorHostedNativeWorkspace {
                 let receipt = try await replication.semantic(
                     name: "anchor_hosted_execute",
                     arguments: [
-                        "action": "materialize_day",
-                        "requestId": UUID().uuidString.lowercased(), "confirm": true, "day": day, "timeZone": timeZone,
+                        "action": "materialize_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                        "day": day, "timeZone": timeZone,
                     ], confirmed: true)
                 remaining = receipt.records.count == 20
                 batches += 1
@@ -500,6 +586,10 @@ public final class AnchorHostedNativeWorkspace {
                     try applier.apply(records)
                 })
         } while more || ledger.cursor < current.sequence
+        if let draft = ledger.appliedPrivateSemanticNote {
+            try privateAnnotations.applySemanticNote(draft)
+            try ledger.acceptPrivateNoteApplied(requestID: draft.requestID)
+        }
         // Restore source device-only integration identifiers exactly once,
         // after their corresponding hosted safe rows exist.
         if !ledger.sourceIntegrationRestored, let draft = try Self.readDraft(ownerFingerprint),

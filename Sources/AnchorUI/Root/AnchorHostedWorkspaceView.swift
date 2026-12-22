@@ -44,9 +44,8 @@ public struct AnchorHostedWorkspaceView: View {
     public var body: some View {
         Group {
             if let container = workspace.container, workspace.status == .ready {
-                HostedJournalContent(workspace: workspace, onRevoke: { showRevoke = true })
-                    .modelContainer(container).anchorAppearance()
-                    .environment(\.anchorHostedReplicaMode, true)
+                HostedJournalContent(workspace: workspace, onRevoke: { showRevoke = true }).modelContainer(container)
+                    .anchorAppearance().environment(\.anchorHostedReplicaMode, true)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.lg) {
@@ -57,8 +56,7 @@ public struct AnchorHostedWorkspaceView: View {
                         case .needsEnrollment:
                             Text(
                                 "Use an enrollment code from Anchor in ChatGPT. Your planner and history will sync through the hosted journal. Private notes continue through your private iCloud."
-                            )
-                            .font(.subheadline).foregroundStyle(.secondary)
+                            ).font(.subheadline).foregroundStyle(.secondary)
                             SecureField("Enrollment code", text: $ticket).textContentType(.oneTimeCode)
                             Button("Connect this device") {
                                 let code = ticket.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -94,20 +92,16 @@ public struct AnchorHostedWorkspaceView: View {
                         case .ready: EmptyView()
                         }
                     }.padding(Space.lg).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
-                }
-                .disabled(workspace.isBusy)
+                }.disabled(workspace.isBusy)
             }
-        }
-        .task(id: scenePhase) {
+        }.task(id: scenePhase) {
             guard scenePhase == .active else { return }
             if workspace.status != .ready { await workspace.restore() }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
                 if !Task.isCancelled, workspace.status == .ready { await workspace.syncNow() }
             }
-        }
-        .onChange(of: scenePhase) { _, phase in if phase == .background { workspace.suspend() } }
-        .confirmationDialog(
+        }.onChange(of: scenePhase) { _, phase in if phase == .background { workspace.suspend() } }.confirmationDialog(
             "Activate the verified hosted journal?", isPresented: $showActivation, titleVisibility: .visible
         ) {
             Button("Activate") { Task { await workspace.activate(confirmed: true) } }
@@ -115,13 +109,11 @@ public struct AnchorHostedWorkspaceView: View {
             Text(
                 "This selects the hosted planner and history as your current authority. Your original private iCloud source is retained. Private annotations stay in private iCloud."
             )
-        }
-        .confirmationDialog("Cancel this unactivated migration?", isPresented: $showAbort, titleVisibility: .visible) {
+        }.confirmationDialog("Cancel this unactivated migration?", isPresented: $showAbort, titleVisibility: .visible) {
             Button("Cancel migration", role: .destructive) { Task { await workspace.abortMigration(confirmed: true) } }
         } message: {
             Text("Anchor must verify that the hosted authority was cancelled before reopening the original journal.")
-        }
-        .confirmationDialog("Revoke this device's hosted access?", isPresented: $showRevoke, titleVisibility: .visible)
+        }.confirmationDialog("Revoke this device's hosted access?", isPresented: $showRevoke, titleVisibility: .visible)
         {
             Button("Revoke this device", role: .destructive) { Task { await workspace.revokeDevice(confirmed: true) } }
         } message: {
@@ -136,6 +128,8 @@ private struct HostedJournalContent: View {
     let onRevoke: () -> Void
     @State private var tab: Tab = .today
     @State private var checklistDrafts: [ChecklistEntryDraftKey: String] = [:]
+    @State private var showMetadata = false
+    @State private var showBehavior = false
     enum Tab: String, CaseIterable {
         case today = "Today"
         case focus = "Focus"
@@ -156,9 +150,10 @@ private struct HostedJournalContent: View {
                     Task { await workspace.syncNow() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                }
-                .accessibilityLabel("Sync hosted journal")
+                }.accessibilityLabel("Sync hosted journal")
                 Menu {
+                    Button("Projects & tags") { showMetadata = true }
+                    Button("Patterns & replacements") { showBehavior = true }
                     Button("Revoke this device", role: .destructive, action: onRevoke)
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -171,22 +166,31 @@ private struct HostedJournalContent: View {
                 switch tab {
                 case .today: TodayScreen(onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
                 case .focus: HostedLogicalFocus(workspace: workspace)
-                case .schedule: HostedPlanner(workspace: workspace)
+                case .schedule: HostedPlanner(workspace: workspace, onOpenFocus: { tab = .focus })
                 case .checklist: DailyChecklistScreen(textDrafts: $checklistDrafts)
                 case .history: AnalyticsScreen()
                 }
             }.disabled(workspace.isBusy)
-        }.background(theme.canvas)
+        }.background(theme.canvas).sheet(isPresented: $showMetadata) { MetadataLibraryEditor().anchorTheme() }.sheet(
+            isPresented: $showBehavior
+        ) { BehaviorProfileEditor().anchorTheme() }
     }
 }
 
 private struct HostedLogicalFocus: View {
     @Environment(\.anchorTheme) private var theme
     @Query(sort: \FocusSession.startedAt, order: .reverse) private var sessions: [FocusSession]
+    @Query(sort: \Goal.title) private var goals: [Goal]
+    @Query(sort: \Project.name) private var projects: [Project]
+    @Query(sort: \SavedTag.name) private var tags: [SavedTag]
     let workspace: AnchorHostedNativeWorkspace
     @State private var intent = ""
     @State private var minutes = 25
+    @State private var goalID: UUID?
+    @State private var projectID: UUID?
+    @State private var tagIDs: Set<UUID> = []
     @State private var showEnd = false
+    @State private var captureSession: FocusSession?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
@@ -207,6 +211,7 @@ private struct HostedLogicalFocus: View {
                             }
                             Text(session.state == .paused ? "Paused" : "Logical timer running").foregroundStyle(
                                 theme.textSecondary)
+                            Button("Capture a distraction") { captureSession = session }
                             if timer.capturePending {
                                 Text("Returning from a pause")
                                 Button("Nothing — just a break") { command("dismiss_capture", session: session) }
@@ -218,29 +223,40 @@ private struct HostedLogicalFocus: View {
                                 if session.state == .running, !session.account.isOpenEnded {
                                     Button("Add 5 minutes") { command("extend_focus", session: session, minutes: 5) }
                                 }
-                                Button("End session", role: .destructive) { showEnd = true }
-                                    .confirmationDialog(
-                                        "End this focus session?", isPresented: $showEnd, titleVisibility: .visible
-                                    ) { Button("End", role: .destructive) { command("end_focus", session: session) } }
+                                Button("End session", role: .destructive) { showEnd = true }.confirmationDialog(
+                                    "End this focus session?", isPresented: $showEnd, titleVisibility: .visible
+                                ) { Button("End", role: .destructive) { command("end_focus", session: session) } }
                             }
                         } else {
                             TextField("What would you like to focus on?", text: $intent)
                             Stepper(minutes == 0 ? "Open-ended" : "\(minutes) minutes", value: $minutes, in: 0...1440)
+                            Picker("Goal", selection: $goalID) {
+                                Text("None").tag(UUID?.none)
+                                ForEach(goals.filter { !$0.isArchived }) { Text($0.title).tag(Optional($0.id)) }
+                            }
+                            Picker("Project", selection: $projectID) {
+                                Text("None").tag(UUID?.none)
+                                ForEach(projects.filter { !$0.isArchived }) { Text($0.name).tag(Optional($0.id)) }
+                            }
+                            HostedTagChoices(tags: tags, selected: $tagIDs)
                             Button("Start focusing") { start() }.buttonStyle(.borderedProminent).disabled(
                                 intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
             }.padding(Space.lg).frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
+        }.sheet(item: $captureSession) { session in HostedDistractionEditor(workspace: workspace, sessionID: session.id)
         }
     }
     private func start() {
         guard let version = workspace.version(kind: "timerState", id: "active") else { return }
-        let args: [String: Any] = [
+        var args: [String: Any] = [
             "requestId": UUID().uuidString.lowercased(), "confirm": true, "action": "start_focus",
-            "expectedTimerVersion": version,
-            "sessionID": UUID().uuidString.lowercased(), "intent": intent, "minutes": minutes,
+            "expectedTimerVersion": version, "sessionID": UUID().uuidString.lowercased(), "intent": intent,
+            "minutes": minutes, "tagIDStrings": tagIDs.map { $0.uuidString.lowercased() }.sorted(),
         ]
+        if let goalID { args["goalID"] = goalID.uuidString.lowercased() }
+        if let projectID { args["projectID"] = projectID.uuidString.lowercased() }
         Task {
             if await workspace.semantic(name: "anchor_hosted_timer_command", arguments: args, confirmed: true) {
                 intent = ""
@@ -253,8 +269,8 @@ private struct HostedLogicalFocus: View {
         else { return }
         var args: [String: Any] = [
             "requestId": UUID().uuidString.lowercased(), "confirm": true, "action": action,
-            "expectedTimerVersion": timer,
-            "sessionID": session.id.uuidString.lowercased(), "expectedSessionVersion": version,
+            "expectedTimerVersion": timer, "sessionID": session.id.uuidString.lowercased(),
+            "expectedSessionVersion": version,
         ]
         if let minutes { args["minutes"] = minutes }
         Task { await workspace.semantic(name: "anchor_hosted_timer_command", arguments: args, confirmed: true) }
@@ -265,14 +281,119 @@ private struct HostedLogicalFocus: View {
     }
 }
 
+private struct HostedTagChoices: View {
+    let tags: [SavedTag]
+    @Binding var selected: Set<UUID>
+    var body: some View {
+        if tags.contains(where: { !$0.isArchived }) {
+            DisclosureGroup("Tags (\(selected.count))") {
+                ForEach(tags.filter { !$0.isArchived }) { tag in
+                    Toggle(
+                        tag.name,
+                        isOn: Binding(
+                            get: { selected.contains(tag.id) },
+                            set: { enabled in
+                                if enabled && selected.count < 50 {
+                                    selected.insert(tag.id)
+                                } else if !enabled {
+                                    selected.remove(tag.id)
+                                }
+                            }))
+                }
+            }
+        }
+    }
+}
+
+private struct HostedDistractionEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \SavedTag.name) private var tags: [SavedTag]
+    let workspace: AnchorHostedNativeWorkspace
+    let sessionID: UUID
+    @State private var id = UUID()
+    @State private var note = ""
+    @State private var category: DistractionKind?
+    @State private var tagIDs: Set<UUID> = []
+    @State private var returnToFocus = true
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Private note", text: $note, axis: .vertical).lineLimit(3...8)
+                Picker("Category", selection: $category) {
+                    Text("Uncategorized").tag(DistractionKind?.none)
+                    ForEach(DistractionKind.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                }
+                HostedTagChoices(tags: tags, selected: $tagIDs)
+                Toggle("Park and continue the session", isOn: $returnToFocus)
+                Text(workspace.message).font(.caption).foregroundStyle(.secondary)
+            }.navigationTitle("Capture a distraction").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(returnToFocus ? "Park" : "Capture and end") { save() }.disabled(workspace.isBusy)
+                }
+            }
+        }.frame(minWidth: 320, minHeight: 400)
+    }
+    private func save() {
+        guard let timer = try? workspace.logicalTimerState(), timer.sessionID == sessionID,
+            let version = workspace.version(kind: "focusSession", id: sessionID.uuidString.lowercased()),
+            let timerVersion = workspace.version(kind: "timerState", id: "active")
+        else { return }
+        var args: [String: Any] = [
+            "action": "record_distraction", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+            "sessionID": sessionID.uuidString.lowercased(), "expectedSessionVersion": version,
+            "expectedTimerVersion": timerVersion, "distractionID": id.uuidString.lowercased(),
+            "didReturnToFocus": returnToFocus, "tagIDStrings": tagIDs.map { $0.uuidString.lowercased() }.sorted(),
+        ]
+        if let category { args["kind"] = category.rawValue }
+        Task {
+            if await workspace.semantic(
+                name: "anchor_hosted_timer_command", arguments: args, confirmed: true, privateNote: note)
+            {
+                dismiss()
+            }
+        }
+    }
+}
+
+private func hostedDayKey(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = .current
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter.string(from: date)
+}
+private func hostedISO(_ date: Date) -> String {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter.string(from: date)
+}
+
 private struct HostedPlanner: View {
     @Environment(\.anchorTheme) private var theme
     @Query(sort: \PlanBlock.plannedStart) private var blocks: [PlanBlock]
+    @Query(sort: \ScheduleTemplate.createdAt) private var templates: [ScheduleTemplate]
+    @Query private var completions: [HabitCompletion]
     let workspace: AnchorHostedNativeWorkspace
+    let onOpenFocus: () -> Void
     @State private var day = Date()
     @State private var editing: PlanDraft?
+    @State private var editingLog: HostedTimeLogDraft?
+    @State private var editingTemplate: HostedTemplateDraft?
+    @State private var placement: HostedHabitPlacement?
+    @State private var confirmation: HostedDayConfirmationDraft?
     @State private var deleting: PlanBlock?
+    @State private var archiveTemplate: ScheduleTemplate?
     @State private var confirmDelete = false
+    @State private var confirmArchive = false
+    @State private var showCopy = false
+    @State private var notice: String?
+    private var dayKey: String { hostedDayKey(day) }
+    private var dateZone: String { TimeZone.current.identifier }
+    private var localHabits: [ScheduleTemplate] { templates.filter { $0.isActiveBehaviorHabit && $0.applies(to: day) } }
+    private var usualTemplates: [ScheduleTemplate] { templates.filter { !$0.isArchived && !$0.isBehaviorHabit } }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
@@ -280,17 +401,49 @@ private struct HostedPlanner: View {
                     Text("Schedule").font(AnchorTypography.pageTitle)
                     Spacer()
                     Button("Add block") { editing = PlanDraft(day: day) }
+                    Menu {
+                        Button("Log time") { editingLog = HostedTimeLogDraft(day: day) }
+                        Button("Usual week item") { editingTemplate = HostedTemplateDraft(day: day, habit: false) }
+                        Button("Habit") { editingTemplate = HostedTemplateDraft(day: day, habit: true) }
+                        Button("Copy day") { showCopy = true }
+                    } label: {
+                        Image(systemName: "plus.circle").accessibilityLabel("More schedule actions")
+                    }
                 }
                 DatePicker("Day", selection: $day, displayedComponents: .date)
-                Button("Refresh recurring plan") {
-                    let formatter = DateFormatter()
-                    formatter.calendar = Calendar(identifier: .gregorian)
-                    formatter.locale = Locale(identifier: "en_US_POSIX")
-                    formatter.timeZone = .current
-                    formatter.dateFormat = "yyyy-MM-dd"
-                    Task {
-                        await workspace.materializeDay(
-                            formatter.string(from: day), timeZone: TimeZone.current.identifier, confirmed: true)
+                HStack {
+                    Button("Refresh recurring plan") {
+                        Task { await workspace.materializeDay(dayKey, timeZone: dateZone, confirmed: true) }
+                    }
+                    Spacer()
+                    Button("Day check-in") { openDayConfirmation() }
+                }
+                if let notice { Text(notice).font(.caption).foregroundStyle(theme.textSecondary) }
+                if !localHabits.isEmpty {
+                    Text("Habits").font(.headline)
+                    ForEach(localHabits) { habit in
+                        Card {
+                            HStack {
+                                let checked = completed(habit)
+                                Button {
+                                    toggleHabit(habit, expected: checked)
+                                } label: {
+                                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                }.accessibilityLabel(checked ? "Uncheck \(habit.title)" : "Complete \(habit.title)")
+                                Text(habit.title).font(.headline)
+                                Spacer()
+                                Button("Place") { openPlacement(habit) }.disabled(isPlaced(habit))
+                                Menu {
+                                    Button("Edit") { editingTemplate = HostedTemplateDraft(day: day, template: habit) }
+                                    Button("Archive", role: .destructive) {
+                                        archiveTemplate = habit
+                                        confirmArchive = true
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                }
+                            }
+                        }
                     }
                 }
                 ForEach(blocks.filter { Calendar.current.isDate($0.plannedStart, inSameDayAs: day) }) { block in
@@ -304,8 +457,15 @@ private struct HostedPlanner: View {
                                 ).foregroundStyle(theme.textSecondary)
                             }
                             Spacer()
-                            if editable(block) {
-                                Button("Edit") { editing = PlanDraft(block: block) }
+                            if editable(block) || manual(block) {
+                                if block.isUnplannedTimeLog {
+                                    Button("Edit") { editingLog = HostedTimeLogDraft(block: block) }
+                                } else {
+                                    Button("Edit") { editing = PlanDraft(block: block) }
+                                    if let timer = try? workspace.logicalTimerState(), timer.sessionID == nil {
+                                        Button("Focus") { start(block) }
+                                    }
+                                }
                                 Button(role: .destructive) {
                                     deleting = block
                                     confirmDelete = true
@@ -318,22 +478,145 @@ private struct HostedPlanner: View {
                         }
                     }
                 }
+                if !usualTemplates.isEmpty {
+                    DisclosureGroup("Usual week") {
+                        ForEach(usualTemplates) { template in
+                            HStack {
+                                Text(template.title)
+                                Spacer()
+                                Button("Edit") { editingTemplate = HostedTemplateDraft(day: day, template: template) }
+                                Button("Apply") { reconcile(template) }
+                                Button("Archive", role: .destructive) {
+                                    archiveTemplate = template
+                                    confirmArchive = true
+                                }
+                            }.padding(.vertical, Space.xs)
+                        }
+                    }
+                }
             }.padding(Space.lg).frame(maxWidth: 780, alignment: .leading).frame(maxWidth: .infinity)
-        }.sheet(item: $editing) { draft in HostedPlanEditor(workspace: workspace, draft: draft) }
-            .confirmationDialog("Delete this planned block?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { if let deleting { delete(deleting) } }
-            }
+        }.sheet(item: $editing) { draft in HostedPlanEditor(workspace: workspace, draft: draft) }.sheet(
+            item: $editingLog
+        ) { draft in HostedTimeEditor(workspace: workspace, draft: draft) }.sheet(item: $editingTemplate) { draft in
+            HostedTemplateEditor(workspace: workspace, draft: draft)
+        }.sheet(item: $placement) { draft in HostedHabitPlacementEditor(workspace: workspace, draft: draft) }.sheet(
+            item: $confirmation
+        ) { draft in HostedDayConfirmationEditor(workspace: workspace, draft: draft) }.sheet(isPresented: $showCopy) {
+            HostedCopyDayEditor(workspace: workspace, source: day)
+        }.confirmationDialog("Delete this entry?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { if let deleting { delete(deleting) } }
+        }.confirmationDialog("Archive this recurring item?", isPresented: $confirmArchive, titleVisibility: .visible) {
+            Button("Archive", role: .destructive) { if let archiveTemplate { archive(archiveTemplate) } }
+        }
     }
     private func editable(_ block: PlanBlock) -> Bool {
-        block.stateRaw == "planned" && block.sessionID == nil && block.templateID == nil
-            && block.reminderExternalIdentifier == nil && block.externalEventKey == nil && !block.isUnplannedTimeLog
+        block.stateRaw == "planned" && block.sessionID == nil && block.templateID == nil && !block.isUnplannedTimeLog
             && !workspace.isIntegrationProtected(blockID: block.id)
+    }
+    private func manual(_ block: PlanBlock) -> Bool {
+        block.isUnplannedTimeLog && block.sessionID == nil && block.templateID == nil
+            && !workspace.isIntegrationProtected(blockID: block.id)
+    }
+    private func completed(_ habit: ScheduleTemplate) -> Bool {
+        completions.first { $0.habitID == habit.id && Calendar.current.isDate($0.day, inSameDayAs: day) }?.isCompleted
+            ?? false
+    }
+    private func isPlaced(_ habit: ScheduleTemplate) -> Bool {
+        blocks.contains {
+            $0.templateID == habit.id
+                && Calendar.current.isDate($0.templateOccurrenceDay ?? $0.plannedStart, inSameDayAs: day)
+        }
+    }
+    private func toggleHabit(_ habit: ScheduleTemplate, expected: Bool) {
+        let key = dayKey
+        let zone = dateZone
+        Task {
+            do {
+                let snapshot = try await workspace.readPlannerDay(day: key, timeZone: zone, habitID: habit.id)
+                guard snapshot.completionChecked == expected else {
+                    notice = "This habit changed. Review its current status."
+                    await workspace.syncNow()
+                    return
+                }
+                await workspace.semantic(
+                    name: "anchor_hosted_execute",
+                    arguments: [
+                        "action": "set_habit_completed", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                        "habitID": habit.id.uuidString.lowercased(), "day": key, "timeZone": zone, "checked": !expected,
+                        "expectedVersion": snapshot.version,
+                    ], confirmed: true)
+            } catch { notice = "Couldn’t verify this habit’s current status." }
+        }
+    }
+    private func openPlacement(_ habit: ScheduleTemplate) {
+        let selected = day
+        let key = dayKey
+        let zone = dateZone
+        Task {
+            do {
+                let snapshot = try await workspace.readPlannerDay(day: key, timeZone: zone, habitID: habit.id)
+                guard snapshot.placedBlockID == nil else {
+                    notice = "This habit is already placed."
+                    await workspace.syncNow()
+                    return
+                }
+                placement = HostedHabitPlacement(habit: habit, day: selected, version: snapshot.version)
+            } catch { notice = "Couldn’t verify this habit’s current schedule." }
+        }
+    }
+    private func openDayConfirmation() {
+        let key = dayKey
+        let zone = dateZone
+        Task {
+            do {
+                let snapshot = try await workspace.readPlannerDay(day: key, timeZone: zone)
+                confirmation = HostedDayConfirmationDraft(
+                    day: key, timeZone: zone, version: snapshot.version,
+                    decision: DayPlanConfirmationDecision(rawValue: snapshot.decision ?? "later") ?? .later)
+            } catch { notice = "Couldn’t verify the current usual week." }
+        }
+    }
+    private func start(_ block: PlanBlock) {
+        guard let timer = workspace.version(kind: "timerState", id: "active"),
+            let version = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
+        else { return }
+        Task {
+            if await workspace.semantic(
+                name: "anchor_hosted_timer_command",
+                arguments: [
+                    "action": "start_focus", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                    "sessionID": UUID().uuidString.lowercased(), "expectedTimerVersion": timer, "intent": block.title,
+                    "minutes": max(1, block.plannedSeconds / 60), "planBlockID": block.id.uuidString.lowercased(),
+                    "expectedPlanVersion": version,
+                ], confirmed: true)
+            {
+                onOpenFocus()
+            }
+        }
     }
     private func delete(_ block: PlanBlock) {
         guard let version = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()) else { return }
+        Task {
+            await workspace.semantic(
+                name: "anchor_hosted_execute",
+                arguments: [
+                    "action": block.isUnplannedTimeLog ? "delete_time_log" : "delete_plan_block",
+                    "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                    "id": block.id.uuidString.lowercased(), "expectedVersion": version,
+                ], confirmed: true)
+        }
+    }
+    private func reconcile(_ template: ScheduleTemplate) {
+        templateAction(template, action: "reconcile_schedule_template")
+    }
+    private func archive(_ template: ScheduleTemplate) { templateAction(template, action: "archive_schedule_template") }
+    private func templateAction(_ template: ScheduleTemplate, action: String) {
+        guard let version = workspace.version(kind: "scheduleTemplate", id: template.id.uuidString.lowercased()) else {
+            return
+        }
         let args: [String: Any] = [
-            "action": "delete_plan_block", "requestId": UUID().uuidString.lowercased(), "confirm": true,
-            "id": block.id.uuidString.lowercased(), "expectedVersion": version,
+            "action": action, "requestId": UUID().uuidString.lowercased(), "confirm": true,
+            "id": template.id.uuidString.lowercased(), "expectedVersion": version, "day": dayKey, "timeZone": dateZone,
         ]
         Task { await workspace.semantic(name: "anchor_hosted_execute", arguments: args, confirmed: true) }
     }
@@ -394,9 +677,7 @@ private struct HostedPlanEditor: View {
                     }
                 }
                 if !workspace.isBusy { Text(workspace.message).font(.caption).foregroundStyle(.secondary) }
-            }
-            .navigationTitle(draft.existing ? "Edit block" : "New block")
-            .toolbar {
+            }.navigationTitle(draft.existing ? "Edit block" : "New block").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(
@@ -414,9 +695,8 @@ private struct HostedPlanEditor: View {
         let args: [String: Any] = [
             "requestId": UUID().uuidString.lowercased(), "confirm": true, "action": "save_plan_block", "id": id,
             "expectedVersion": version as Any? ?? NSNull(), "title": draft.title,
-            "plannedStart": formatter.string(from: draft.start),
-            "plannedSeconds": draft.minutes * 60, "kindRaw": draft.kind.rawValue,
-            "flexibilityRaw": draft.flexibility.rawValue,
+            "plannedStart": formatter.string(from: draft.start), "plannedSeconds": draft.minutes * 60,
+            "kindRaw": draft.kind.rawValue, "flexibilityRaw": draft.flexibility.rawValue,
             "projectID": draft.projectID?.uuidString.lowercased() as Any? ?? NSNull(),
         ]
         Task {
@@ -424,6 +704,341 @@ private struct HostedPlanEditor: View {
         }
     }
 }
+
+private struct HostedTimeLogDraft: Identifiable {
+    let id: UUID
+    let existing: Bool
+    var title: String
+    var notes: String
+    var start: Date
+    var end: Date
+    var ongoing: Bool
+    var kind: PlanBlockKind
+    var projectID: UUID?
+    init(day: Date) {
+        id = UUID()
+        existing = false
+        title = ""
+        notes = ""
+        start = Calendar.current.isDateInToday(day) ? Date().addingTimeInterval(-900) : day
+        end = start.addingTimeInterval(900)
+        ongoing = false
+        kind = .focus
+        projectID = nil
+    }
+    init(block: PlanBlock) {
+        id = block.id
+        existing = true
+        title = block.title
+        notes = block.recordedNotes
+        start = block.actualStartedAt ?? block.plannedStart
+        end = block.actualEndedAt ?? Date()
+        ongoing = block.actualEndedAt == nil
+        kind = block.kind
+        projectID = block.projectID
+    }
+}
+private struct HostedTimeEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \Project.name) private var projects: [Project]
+    let workspace: AnchorHostedNativeWorkspace
+    @State var draft: HostedTimeLogDraft
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Activity", text: $draft.title)
+                DatePicker("Started", selection: $draft.start)
+                Toggle("Still happening", isOn: $draft.ongoing)
+                if !draft.ongoing { DatePicker("Ended", selection: $draft.end) }
+                Picker("Kind", selection: $draft.kind) {
+                    ForEach(PlanBlockKind.allCases, id: \.self) { Text($0.label) }
+                }
+                Picker("Project", selection: $draft.projectID) {
+                    Text("None").tag(UUID?.none)
+                    ForEach(projects.filter { !$0.isArchived || $0.id == draft.projectID }) {
+                        Text($0.name).tag(Optional($0.id))
+                    }
+                }
+                TextField("Private notes", text: $draft.notes, axis: .vertical).lineLimit(2...5)
+                Text(workspace.message).font(.caption).foregroundStyle(.secondary)
+            }.navigationTitle("Log time").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }.disabled(
+                        workspace.isBusy || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || (!draft.ongoing && draft.end <= draft.start))
+                }
+            }
+        }.frame(minWidth: 320, minHeight: 400)
+    }
+    private func save() {
+        let id = draft.id.uuidString.lowercased()
+        let version = workspace.version(kind: "planBlock", id: id)
+        guard !draft.existing || version != nil else { return }
+        let args: [String: Any] = [
+            "action": "save_time_log", "requestId": UUID().uuidString.lowercased(), "confirm": true, "id": id,
+            "expectedVersion": version as Any? ?? NSNull(), "title": draft.title, "start": hostedISO(draft.start),
+            "end": draft.ongoing ? NSNull() : hostedISO(draft.end) as Any, "kindRaw": draft.kind.rawValue,
+            "projectID": draft.projectID?.uuidString.lowercased() as Any? ?? NSNull(),
+        ]
+        Task {
+            if await workspace.semantic(
+                name: "anchor_hosted_execute", arguments: args, confirmed: true, privateNote: draft.notes)
+            {
+                dismiss()
+            }
+        }
+    }
+}
+
+private struct HostedTemplateDraft: Identifiable {
+    let id: UUID
+    let existing: Bool
+    let day: Date
+    var title: String
+    var projectID: UUID?
+    var kind: PlanBlockKind
+    var flexibility: ScheduleFlexibility
+    var start: Date
+    var minutes: Int
+    var weekdayMask: Int
+    var habit: Bool
+    var suggested: Bool
+    init(day: Date, habit: Bool) {
+        id = UUID()
+        existing = false
+        self.day = day
+        title = ""
+        projectID = nil
+        kind = habit ? .routine : .focus
+        flexibility = .flexible
+        start = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+        minutes = 25
+        weekdayMask = 0
+        self.habit = habit
+        suggested = habit
+    }
+    init(day: Date, template: ScheduleTemplate) {
+        id = template.id
+        existing = true
+        self.day = day
+        title = template.title
+        projectID = template.projectID
+        kind = template.kind
+        flexibility = template.flexibility
+        start =
+            Calendar.current.date(
+                byAdding: .minute, value: template.startMinutesFromMidnight, to: Calendar.current.startOfDay(for: day))
+            ?? day
+        minutes = max(1, template.plannedSeconds / 60)
+        weekdayMask = template.weekdayMask
+        habit = template.isBehaviorHabit
+        suggested = template.habitUsesSuggestedTime
+    }
+}
+private struct HostedTemplateEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \Project.name) private var projects: [Project]
+    let workspace: AnchorHostedNativeWorkspace
+    @State var draft: HostedTemplateDraft
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField(draft.habit ? "Habit" : "Routine", text: $draft.title)
+                if draft.habit { Toggle("Suggested time", isOn: $draft.suggested) }
+                if !draft.habit || draft.suggested {
+                    DatePicker("Time", selection: $draft.start, displayedComponents: .hourAndMinute)
+                }
+                Stepper("\(draft.minutes) minutes", value: $draft.minutes, in: 1...1440)
+                Picker("Kind", selection: $draft.kind) {
+                    ForEach(PlanBlockKind.allCases, id: \.self) { Text($0.label) }
+                }
+                Picker("Flexibility", selection: $draft.flexibility) {
+                    ForEach(ScheduleFlexibility.allCases, id: \.self) { Text($0.label) }
+                }
+                Picker("Project", selection: $draft.projectID) {
+                    Text("None").tag(UUID?.none)
+                    ForEach(projects.filter { !$0.isArchived || $0.id == draft.projectID }) {
+                        Text($0.name).tag(Optional($0.id))
+                    }
+                }
+                Section("Days") {
+                    ForEach(ScheduleWeekday.allCases, id: \.self) { weekday in
+                        Toggle(
+                            weekday.label,
+                            isOn: Binding(
+                                get: { draft.weekdayMask == 0 || draft.weekdayMask & weekday.bit != 0 },
+                                set: { enabled in
+                                    var mask = draft.weekdayMask == 0 ? 127 : draft.weekdayMask
+                                    if enabled { mask |= weekday.bit } else { mask &= ~weekday.bit }
+                                    if mask != 0 { draft.weekdayMask = mask == 127 ? 0 : mask }
+                                }))
+                    }
+                }
+                Text(workspace.message).font(.caption).foregroundStyle(.secondary)
+            }.navigationTitle(draft.habit ? "Habit" : "Usual week item").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }.disabled(
+                        workspace.isBusy || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }.frame(minWidth: 320, minHeight: 440)
+    }
+    private func save() {
+        let id = draft.id.uuidString.lowercased()
+        let version = workspace.version(kind: "scheduleTemplate", id: id)
+        guard !draft.existing || version != nil else { return }
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: draft.start)
+        let minutes = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        let args: [String: Any] = [
+            "action": "save_schedule_template", "requestId": UUID().uuidString.lowercased(), "confirm": true, "id": id,
+            "expectedVersion": version as Any? ?? NSNull(), "title": draft.title,
+            "projectID": draft.projectID?.uuidString.lowercased() as Any? ?? NSNull(), "kindRaw": draft.kind.rawValue,
+            "flexibilityRaw": draft.flexibility.rawValue, "startMinutesFromMidnight": minutes,
+            "plannedSeconds": draft.minutes * 60, "weekdayMask": draft.weekdayMask, "isBehaviorHabit": draft.habit,
+            "habitUsesSuggestedTime": draft.suggested, "day": hostedDayKey(draft.day),
+            "timeZone": TimeZone.current.identifier,
+        ]
+        Task {
+            if await workspace.semantic(name: "anchor_hosted_execute", arguments: args, confirmed: true) { dismiss() }
+        }
+    }
+}
+
+private struct HostedHabitPlacement: Identifiable {
+    let id = UUID()
+    let habitID: UUID
+    let title: String
+    let day: Date
+    let version: String
+    var start: Date
+    var minutes: Int
+    init(habit: ScheduleTemplate, day: Date, version: String) {
+        habitID = habit.id
+        title = habit.title
+        self.day = day
+        self.version = version
+        start =
+            Calendar.current.date(
+                byAdding: .minute, value: habit.startMinutesFromMidnight, to: Calendar.current.startOfDay(for: day))
+            ?? day
+        minutes = max(1, habit.plannedSeconds / 60)
+    }
+}
+private struct HostedHabitPlacementEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let workspace: AnchorHostedNativeWorkspace
+    @State var draft: HostedHabitPlacement
+    var body: some View {
+        NavigationStack {
+            Form {
+                Text(draft.title).font(.headline)
+                DatePicker("Place at", selection: $draft.start, displayedComponents: .hourAndMinute)
+                Stepper("\(draft.minutes) minutes", value: $draft.minutes, in: 1...1440)
+                Text(workspace.message).font(.caption).foregroundStyle(.secondary)
+            }.navigationTitle("Place habit").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Place") {
+                        Task {
+                            let args: [String: Any] = [
+                                "action": "place_habit", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                                "habitID": draft.habitID.uuidString.lowercased(), "id": UUID().uuidString.lowercased(),
+                                "day": hostedDayKey(draft.day), "timeZone": TimeZone.current.identifier,
+                                "plannedStart": hostedISO(draft.start), "plannedSeconds": draft.minutes * 60,
+                                "expectedVersion": draft.version,
+                            ]
+                            if await workspace.semantic(name: "anchor_hosted_execute", arguments: args, confirmed: true)
+                            {
+                                dismiss()
+                            }
+                        }
+                    }.disabled(workspace.isBusy)
+                }
+            }
+        }.frame(minWidth: 320, minHeight: 260)
+    }
+}
+
+private struct HostedDayConfirmationDraft: Identifiable {
+    let id = UUID()
+    let day: String
+    let timeZone: String
+    let version: String
+    var decision: DayPlanConfirmationDecision
+}
+private struct HostedDayConfirmationEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let workspace: AnchorHostedNativeWorkspace
+    @State var draft: HostedDayConfirmationDraft
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Today’s plan", selection: $draft.decision) {
+                    Text("Usual week").tag(DayPlanConfirmationDecision.usual)
+                    Text("Adjusted today").tag(DayPlanConfirmationDecision.adjusted)
+                    Text("Decide later").tag(DayPlanConfirmationDecision.later)
+                }
+                Text(workspace.message).font(.caption).foregroundStyle(.secondary)
+            }.navigationTitle("Day check-in").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            if await workspace.semantic(
+                                name: "anchor_hosted_execute",
+                                arguments: [
+                                    "action": "record_day_confirmation", "requestId": UUID().uuidString.lowercased(),
+                                    "confirm": true, "day": draft.day, "timeZone": draft.timeZone,
+                                    "decision": draft.decision.rawValue, "expectedVersion": draft.version,
+                                ], confirmed: true)
+                            {
+                                dismiss()
+                            }
+                        }
+                    }.disabled(workspace.isBusy)
+                }
+            }
+        }.frame(minWidth: 320, minHeight: 260)
+    }
+}
+private struct HostedCopyDayEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let workspace: AnchorHostedNativeWorkspace
+    let source: Date
+    @State private var target = Date()
+    var body: some View {
+        NavigationStack {
+            Form {
+                Text("Copy eligible planned entries from \(source.formatted(date:.abbreviated,time:.omitted)).")
+                DatePicker("Copy to", selection: $target, displayedComponents: .date)
+                Text(workspace.message).font(.caption).foregroundStyle(.secondary)
+            }.navigationTitle("Copy day").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Copy") {
+                        Task {
+                            if await workspace.semantic(
+                                name: "anchor_hosted_execute",
+                                arguments: [
+                                    "action": "copy_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                                    "day": hostedDayKey(source), "targetDay": hostedDayKey(target),
+                                    "timeZone": TimeZone.current.identifier,
+                                ], confirmed: true)
+                            {
+                                dismiss()
+                            }
+                        }
+                    }.disabled(workspace.isBusy || Calendar.current.isDate(source, inSameDayAs: target))
+                }
+            }
+        }.frame(minWidth: 320, minHeight: 260).onAppear {
+            target = Calendar.current.date(byAdding: .day, value: 1, to: source) ?? source
+        }
+    }
+}
+
 #endif
 
 #if !os(watchOS)
@@ -448,8 +1063,7 @@ public struct AnchorHostedMigrationConsentView: View {
                 )
                 Text(
                     "Private notes, learned keywords, and device integration identifiers never enter the hosted journal. Private annotations use your encrypted iCloud storage."
-                )
-                .foregroundStyle(.secondary)
+                ).foregroundStyle(.secondary)
                 SecureField("Hosted journal enrollment code from ChatGPT", text: $ticket)
                 Toggle("I’ve finished syncing and closed Anchor on my other Macs, iPhones and Watch", isOn: $quiesced)
                 if !sourceReady {
@@ -475,10 +1089,9 @@ public struct AnchorHostedMigrationConsentView: View {
                     !sourceReady || !quiesced || preparing
                         || ticket.trimmingCharacters(in: .whitespacesAndNewlines).count != 64)
                 Spacer(minLength: 0)
-            }.padding(Space.lg).frame(maxWidth: 560)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(preparing) }
-                }
+            }.padding(Space.lg).frame(maxWidth: 560).toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(preparing) }
+            }
         }.interactiveDismissDisabled(preparing)
     }
 }

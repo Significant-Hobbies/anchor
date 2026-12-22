@@ -6,8 +6,7 @@ import SwiftData
 /// feed page is one SwiftData save, including planner continuity changes.
 /// Existing private annotations and integration identifiers are never replaced
 /// from the safe server payload. The source iCloud store is never opened here.
-@MainActor
-final class AnchorHostedReplicaApplier {
+@MainActor final class AnchorHostedReplicaApplier {
     enum ApplyError: Swift.Error { case invalidRecord, missingReference, duplicateIdentity, unsafeStore }
     let container: ModelContainer
 
@@ -26,10 +25,9 @@ final class AnchorHostedReplicaApplier {
         context.autosaveEnabled = false
         let order = [
             "savedTag", "project", "goal", "scheduleTemplate", "focusSession", "distraction", "planBlock",
-            "habitCompletion",
-            "dayPlanConfirmation", "preferences", "machineActivityDay", "divergenceEvent", "threeThing",
-            "checklistItem",
-            "checklistCheck", "checklistNumber", "actualEntry", "plannerCheckIn", "plannerPreference", "timerState",
+            "habitCompletion", "dayPlanConfirmation", "preferences", "machineActivityDay", "divergenceEvent",
+            "threeThing", "checklistItem", "checklistCheck", "checklistNumber", "actualEntry", "plannerCheckIn",
+            "plannerPreference", "timerState",
         ]
         let latest = Dictionary(
             records.map { ($0.key, $0) },
@@ -287,6 +285,17 @@ final class AnchorHostedReplicaApplier {
             context.rollback()
             throw error
         }
+        // These continuity-backed screens read a fresh snapshot on the same
+        // notifications used by local planner actions. A local-only replica
+        // cannot depend on iCloud remote-store notifications.
+        let notifications: [(Set<String>, Notification.Name)] = [
+            (["threeThing"], .threeThingsChanged),
+            (["checklistItem", "checklistCheck", "checklistNumber"], .dailyChecklistChanged),
+            (["actualEntry"], .actualEntriesChanged), (["plannerCheckIn"], .plannerCheckInsChanged),
+        ]
+        for (kinds, notification) in notifications where !kinds.isDisjoint(with: grouped.keys) {
+            NotificationCenter.default.post(name: notification, object: nil)
+        }
     }
 
     private func identity(_ record: AnchorHostedVersionedRecord) throws -> UUID {
@@ -394,9 +403,7 @@ final class AnchorHostedReplicaApplier {
         if let value, !["none", "calendar", "reminder", "both"].contains(value) { throw ApplyError.invalidRecord }
         try AnchorContinuityRecords(container: container).transaction(
             in: .hostedIntegrationProtection, keys: [id], context: context, save: false
-        ) {
-            $0.put(try value.map(AnchorContinuityRecords.encode), for: id)
-        }
+        ) { $0.put(try value.map(AnchorContinuityRecords.encode), for: id) }
     }
     private func retainBlock(_ value: PlanBlock, context: ModelContext) throws {
         guard
@@ -405,9 +412,9 @@ final class AnchorHostedReplicaApplier {
         else { return }
         let retained = RetainedBlock(
             details: value.details, loggedTimeNotes: value.loggedTimeNotes,
-            reminderExternalIdentifier: value.reminderExternalIdentifier,
-            externalEventKey: value.externalEventKey, reminderLastSyncedAt: value.reminderLastSyncedAt,
-            behaviorPatternRaw: value.behaviorPatternRaw, lifeDirectionRaw: value.lifeDirectionRaw)
+            reminderExternalIdentifier: value.reminderExternalIdentifier, externalEventKey: value.externalEventKey,
+            reminderLastSyncedAt: value.reminderLastSyncedAt, behaviorPatternRaw: value.behaviorPatternRaw,
+            lifeDirectionRaw: value.lifeDirectionRaw)
         try retainPrivate(
             key: "planBlock/" + value.id.uuidString.lowercased(), payload: AnchorContinuityRecords.encode(retained),
             context: context)
@@ -418,9 +425,7 @@ final class AnchorHostedReplicaApplier {
         let key = key + "/" + AnchorHostedProjection.digest(payload)
         try AnchorContinuityRecords(container: container).transaction(
             in: .hostedPrivateRecovery, keys: [key], context: context, save: false
-        ) {
-            $0.put(payload, for: key)
-        }
+        ) { $0.put(payload, for: key) }
     }
 
     private func applyContinuity(_ kind: String, _ rows: [AnchorHostedVersionedRecord], context: ModelContext) throws {

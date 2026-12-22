@@ -39,8 +39,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
 /// native notes. No request may be sent until its reservation is persisted.
 /// A product applier must commit local records idempotently before accepting
 /// a reserved feed page. An interrupted import is delivered again verbatim.
-@MainActor
-final class AnchorHostedReplicaLedger {
+@MainActor final class AnchorHostedReplicaLedger {
     enum Phase: String, Codable { case staging, active, suspended }
     enum LedgerError: Swift.Error, Equatable {
         case identityMismatch, inconsistentReceipt, pendingRequest, invalidState, batchLimit
@@ -55,10 +54,18 @@ final class AnchorHostedReplicaLedger {
         let requestId: String
         let mutations: [AnchorHostedReplicaMutation]
     }
+    struct PrivateSemanticNote: Codable, Equatable {
+        let requestID: String
+        let kind: String
+        let recordID: UUID
+        let note: String
+    }
     struct SemanticRequest: Codable, Equatable {
         let name: String
         let requestId: String
         let bytes: Data
+        // Device-local only: never encoded into bytes sent to the service.
+        let privateSemanticNote: PrivateSemanticNote?
     }
     struct SemanticReceipt: Codable, Equatable {
         let state: String
@@ -85,6 +92,8 @@ final class AnchorHostedReplicaLedger {
         var suspendedFrom: Phase?
         var pendingCommit: CommitRequest?
         var pendingSemantic: SemanticRequest?
+        var appliedPrivateSemanticNote: PrivateSemanticNote?
+        var rejectedPrivateSemanticNotes: [PrivateSemanticNote] = []
         var pendingPage: AnchorHostedReplicaPage?
     }
 
@@ -98,6 +107,7 @@ final class AnchorHostedReplicaLedger {
     var pendingCommit: CommitRequest? { state.pendingCommit }
     var pendingPage: AnchorHostedReplicaPage? { state.pendingPage }
     var pendingSemantic: SemanticRequest? { state.pendingSemantic }
+    var appliedPrivateSemanticNote: PrivateSemanticNote? { state.appliedPrivateSemanticNote }
     var bootstrapComplete: Bool { state.bootstrapComplete }
     var bootstrapReady: Bool { state.bootstrapReady }
     var sourceIntegrationRestored: Bool { state.sourceIntegrationRestored }
@@ -182,8 +192,7 @@ final class AnchorHostedReplicaLedger {
     }
 
     func acceptStage(_ receipt: AnchorHostedReplicaReceipt) throws {
-        guard state.phase == .staging, let request = state.pendingStage,
-            receipt.records.count == request.records.count,
+        guard state.phase == .staging, let request = state.pendingStage, receipt.records.count == request.records.count,
             receipt.sequence == Int64(state.staged + request.records.count)
         else { throw LedgerError.inconsistentReceipt }
         for (source, stored) in zip(request.records, receipt.records) {
@@ -231,9 +240,7 @@ final class AnchorHostedReplicaLedger {
     /// changed projection while an exact earlier request is pending.
     func nativeMutations(snapshot: [AnchorHostedRecord]) throws -> [AnchorHostedReplicaMutation] {
         guard state.phase == .active, state.bootstrapComplete, state.pendingPage == nil, state.pendingSemantic == nil
-        else {
-            throw LedgerError.invalidState
-        }
+        else { throw LedgerError.invalidState }
         if let pending = state.pendingCommit { return pending.mutations }
         guard snapshot.count <= 20_000, Set(snapshot.map { $0.kind + "\t" + $0.id }).count == snapshot.count else {
             throw LedgerError.batchLimit
@@ -281,10 +288,9 @@ final class AnchorHostedReplicaLedger {
             // for typed date fields, never transform an arbitrary title.
             let names = [
                 "createdAt", "updatedAt", "archivedAt", "plannedStart", "templateOccurrenceDay", "actualStartedAt",
-                "actualEndedAt",
-                "graduatedAt", "habitLevelStartedAt", "lastProgressPromptedAt", "startedAt", "endedAt", "runningSince",
-                "pausedAt",
-                "capturedAt", "handledAt", "completedAt", "confirmedAt", "deferredAt", "occurredAt", "start", "end",
+                "actualEndedAt", "graduatedAt", "habitLevelStartedAt", "lastProgressPromptedAt", "startedAt", "endedAt",
+                "runningSince", "pausedAt", "capturedAt", "handledAt", "completedAt", "confirmedAt", "deferredAt",
+                "occurredAt", "start", "end",
             ]
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -350,19 +356,40 @@ final class AnchorHostedReplicaLedger {
 
     /// Semantic native UI actions use the same server-owned rules as MCP.
     /// Persist their exact canonical signed payload before sending anything.
-    func reserveSemantic(name: String, arguments: [String: Any]) throws -> SemanticRequest {
+    func reserveSemantic(name: String, arguments: [String: Any], privateNote: String? = nil) throws -> SemanticRequest {
         guard state.phase == .active, state.bootstrapComplete, state.pendingPage == nil, state.pendingCommit == nil
         else { throw LedgerError.invalidState }
         guard ["anchor_hosted_execute", "anchor_hosted_timer_command"].contains(name),
             let requestID = arguments["requestId"] as? String,
-            UUID(uuidString: requestID)?.uuidString.lowercased() == requestID,
-            arguments["confirm"] as? Bool == true, arguments["epoch"] == nil
+            UUID(uuidString: requestID)?.uuidString.lowercased() == requestID, arguments["confirm"] as? Bool == true,
+            arguments["epoch"] == nil
         else { throw LedgerError.inconsistentReceipt }
         let bytes = try JSONSerialization.data(
             withJSONObject: ["epoch": epoch, "name": name, "arguments": arguments],
             options: [.sortedKeys, .withoutEscapingSlashes])
         guard bytes.count <= 100_000 else { throw LedgerError.batchLimit }
-        let reservation = SemanticRequest(name: name, requestId: requestID, bytes: bytes)
+        let draft: PrivateSemanticNote?
+        if let privateNote {
+            let kind: String
+            let identifier: String?
+            switch (name, arguments["action"] as? String) {
+            case ("anchor_hosted_execute", "save_time_log"):
+                kind = "planBlock"
+                identifier = arguments["id"] as? String
+            case ("anchor_hosted_timer_command", "record_distraction"):
+                kind = "distraction"
+                identifier = arguments["distractionID"] as? String
+            default: throw LedgerError.inconsistentReceipt
+            }
+            guard let identifier, let recordID = UUID(uuidString: identifier),
+                recordID.uuidString.lowercased() == identifier, privateNote.utf8.count <= 100_000
+            else { throw LedgerError.inconsistentReceipt }
+            draft = .init(requestID: requestID, kind: kind, recordID: recordID, note: privateNote)
+        } else {
+            draft = nil
+        }
+        guard state.appliedPrivateSemanticNote == nil else { throw LedgerError.pendingRequest }
+        let reservation = SemanticRequest(name: name, requestId: requestID, bytes: bytes, privateSemanticNote: draft)
         if let pending = state.pendingSemantic {
             guard pending == reservation else { throw LedgerError.pendingRequest }
             return pending
@@ -374,9 +401,8 @@ final class AnchorHostedReplicaLedger {
     }
 
     func acceptSemantic(_ receipt: SemanticReceipt) throws {
-        guard state.phase == .active, let pending = state.pendingSemantic,
-            receipt.state == "applied", receipt.sequence >= state.cursor,
-            receipt.records.count <= 20, receipt.records.allSatisfy(Self.valid),
+        guard state.phase == .active, let pending = state.pendingSemantic, receipt.state == "applied",
+            receipt.sequence >= state.cursor, receipt.records.count <= 20, receipt.records.allSatisfy(Self.valid),
             Set(receipt.records.map(\.key)).count == receipt.records.count
         else { throw LedgerError.inconsistentReceipt }
         if pending.name == "anchor_hosted_timer_command" {
@@ -389,6 +415,14 @@ final class AnchorHostedReplicaLedger {
         // No optimistic local write occurred for a semantic command. Its
         // versions enter the replica only through the ordered, applied feed.
         var next = state
+        if let draft = pending.privateSemanticNote {
+            let id = draft.recordID.uuidString.lowercased()
+            guard
+                receipt.records.contains(where: { $0.kind == draft.kind && $0.id == id && $0.payload != nil })
+                    || (receipt.records.isEmpty && state.versions[draft.kind + "\t" + id]?.payload != nil)
+            else { throw LedgerError.inconsistentReceipt }
+            next.appliedPrivateSemanticNote = draft
+        }
         next.pendingSemantic = nil
         try persist(next)
     }
@@ -398,7 +432,15 @@ final class AnchorHostedReplicaLedger {
             throw LedgerError.inconsistentReceipt
         }
         var next = state
+        if let draft = state.pendingSemantic?.privateSemanticNote { next.rejectedPrivateSemanticNotes.append(draft) }
         next.pendingSemantic = nil
+        try persist(next)
+    }
+
+    func acceptPrivateNoteApplied(requestID: String) throws {
+        guard state.appliedPrivateSemanticNote?.requestID == requestID else { throw LedgerError.inconsistentReceipt }
+        var next = state
+        next.appliedPrivateSemanticNote = nil
         try persist(next)
     }
 
@@ -528,9 +570,7 @@ final class AnchorHostedReplicaLedger {
     /// authority status. A frozen/cancelled or revoked authority cannot resume.
     func resumeAfterVerifiedAuthority(epoch confirmedEpoch: String, active: Bool, nativeAllowed: Bool) throws {
         guard state.phase == .suspended, let previous = state.suspendedFrom, nativeAllowed, confirmedEpoch == epoch
-        else {
-            throw LedgerError.identityMismatch
-        }
+        else { throw LedgerError.identityMismatch }
         guard (previous == .active && active) || (previous == .staging && (!active || state.pendingActivation)) else {
             throw LedgerError.invalidState
         }

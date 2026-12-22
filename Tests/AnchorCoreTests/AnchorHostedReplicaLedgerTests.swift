@@ -3,16 +3,12 @@ import Foundation
 import Testing
 @testable import AnchorCore
 
-@Suite("Hosted Anchor per-device durable replication")
-@MainActor
-struct AnchorHostedReplicaLedgerTests {
+@Suite("Hosted Anchor per-device durable replication") @MainActor struct AnchorHostedReplicaLedgerTests {
     private let owner = String(repeating: "a", count: 64)
     private func uuid() -> String { UUID().uuidString.lowercased() }
     private func row(kind: String = "savedTag", id: String, payload: String?, modifiedAt: Int64)
         -> AnchorHostedVersionedRecord
-    {
-        AnchorHostedVersionedRecord(kind: kind, id: id, payload: payload, version: uuid(), modifiedAt: modifiedAt)
-    }
+    { AnchorHostedVersionedRecord(kind: kind, id: id, payload: payload, version: uuid(), modifiedAt: modifiedAt) }
     private func fixtureURL() -> URL {
         FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "replica.json")
     }
@@ -145,6 +141,44 @@ struct AnchorHostedReplicaLedgerTests {
         #expect(try ledger.pendingPageRecords() == [timer])
         try ledger.acceptAppliedPage(applied)
         #expect(ledger.version(kind: "timerState", id: "active") == timer.version)
+    }
+
+    @Test func semanticPrivateNotesNeverEnterSignedPayloadAndSurviveReceiptRestart() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        for kind in ["planBlock", "distraction"] {
+            let id = uuid()
+            let requestID = uuid()
+            let isLog = kind == "planBlock"
+            let name = isLog ? "anchor_hosted_execute" : "anchor_hosted_timer_command"
+            let args: [String: Any] = [
+                "requestId": requestID, "confirm": true, "action": isLog ? "save_time_log" : "record_distraction",
+                isLog ? "id" : "distractionID": id,
+            ]
+            let note = "PRIVATE_FIXTURE_NOTE_" + kind
+            let reservation = try ledger.reserveSemantic(name: name, arguments: args, privateNote: note)
+            #expect(!String(decoding: reservation.bytes, as: UTF8.self).contains(note))
+            #expect(reservation.privateSemanticNote?.note == note)
+            ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+            #expect(ledger.pendingSemantic == reservation)
+            let record = row(kind: kind, id: id, payload: "{}", modifiedAt: 1)
+            try ledger.acceptSemantic(
+                .init(
+                    state: "applied", records: [record], sequence: 1, logicalTimer: isLog ? nil : true,
+                    deviceEffectsConfirmed: isLog ? nil : false))
+            ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+            #expect(ledger.appliedPrivateSemanticNote?.note == note)
+            #expect(ledger.appliedPrivateSemanticNote?.recordID.uuidString.lowercased() == id)
+            #expect(ledger.pendingSemantic == nil)
+            try ledger.acceptPrivateNoteApplied(requestID: requestID)
+            #expect(ledger.appliedPrivateSemanticNote == nil)
+        }
     }
 
     @Test func recoversCommittedLocalDraftWhenOutboxReservationWasNotYetWritten() throws {

@@ -5,8 +5,7 @@ import SwiftData
 /// Private annotation values are never part of a hosted journal record. The
 /// direct encrypted iCloud annotation zone stores immutable revisions, while
 /// a local-only copy keeps previous versions recoverable on every replica.
-@MainActor
-struct AnchorPrivateAnnotations {
+@MainActor struct AnchorPrivateAnnotations {
     struct Revision: Codable, Equatable, Sendable {
         let key: String
         let id: UUID
@@ -246,6 +245,70 @@ struct AnchorPrivateAnnotations {
             })
     }
 
+    func applySemanticNote(_ draft: AnchorHostedReplicaLedger.PrivateSemanticNote) throws {
+        switch draft.kind {
+        case "planBlock": try applyTimeLogNote(blockID: draft.recordID, note: draft.note, requestID: draft.requestID)
+        case "distraction":
+            guard let requestID = UUID(uuidString: draft.requestID) else {
+                throw AnchorHostedProjection.Error.invalidSource
+            }
+            let key = "distraction/" + draft.recordID.uuidString
+            let value = StableDistraction(LocalDistractionNotes.Record(current: .init(note: draft.note, keywords: [])))
+            let payload = try AnchorContinuityRecords.encode(value)
+            if let prior = try revisions().first(where: { $0.id == requestID }) {
+                // The note's revision was retained before a crash. Verify its
+                // content, then replay the private overlay without duplicating it.
+                let saved = try JSONDecoder().decode(StableDistraction.self, from: prior.payload ?? Data())
+                guard prior.key == key, saved.current == value.current else {
+                    throw AnchorHostedProjection.Error.invalidSource
+                }
+            } else {
+                try retain([Revision(key: key, id: requestID, modifiedAt: Date(), payload: payload)])
+            }
+            try applyLatest()
+        default: throw AnchorHostedProjection.Error.invalidSource
+        }
+    }
+
+    /// The safe hosted manual-time mutation has a confirmed receipt and its
+    /// PlanBlock is already materialized. Persist the native private note and
+    /// any exact linked Review copy locally, then capture private revisions.
+    func applyTimeLogNote(blockID: UUID, note: String, requestID: String) throws {
+        let context = ModelContext(container)
+        let blocks = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == blockID }))
+        guard blocks.count <= 1 else { throw AnchorHostedProjection.Error.duplicateIdentity }
+        guard let block = blocks.first, block.isUnplannedTimeLog, block.sessionID == nil else {
+            // A later hosted deletion may precede this device's feed import.
+            // Preserve the committed user's private draft without resurrecting
+            // the deleted safe parent or blocking all subsequent sync.
+            guard let id = UUID(uuidString: requestID) else { throw AnchorHostedProjection.Error.invalidSource }
+            let key = "retainedTimeLogNote/" + blockID.uuidString
+            let payload = try AnchorContinuityRecords.encode(note)
+            if let existing = try revisions().first(where: { $0.id == id }) {
+                guard existing.key == key, existing.payload == payload else {
+                    throw AnchorHostedProjection.Error.invalidSource
+                }
+            } else {
+                try retain([Revision(key: key, id: id, modifiedAt: Date(), payload: payload)])
+            }
+            return
+        }
+        block.recordedNotes = note
+        let key = blockID.uuidString
+        let continuity = AnchorContinuityRecords(container: container)
+        try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { transaction in
+            if let bytes = transaction.payloads[key] {
+                var entry = try JSONDecoder().decode(DayLedgerEntry.self, from: bytes)
+                if entry.id == blockID {
+                    entry.notes = note
+                    transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
+                }
+            }
+        }
+        if context.hasChanges { try context.save() }
+        _ = try captureEdits()
+    }
+
     /// Apply the latest immutable private annotations after the safe hosted
     /// parent graph is materialized. Missing parents retain their private
     /// events without resurrecting hosted deleted records.
@@ -388,7 +451,18 @@ struct AnchorPrivateAnnotations {
                     transaction.put(value, for: native)
                 }
             }
-            if context.hasChanges { try context.save() }
+            if context.hasChanges {
+                try context.save()
+                if latest.keys.contains(where: { $0.hasPrefix("checklist/") }) {
+                    NotificationCenter.default.post(name: .dailyChecklistChanged, object: nil)
+                }
+                if latest.keys.contains(where: { $0.hasPrefix("actualEntry/") }) {
+                    NotificationCenter.default.post(name: .actualEntriesChanged, object: nil)
+                }
+                if latest.keys.contains(where: { $0.hasPrefix("plannerCheckIn/") }) {
+                    NotificationCenter.default.post(name: .plannerCheckInsChanged, object: nil)
+                }
+            }
         } catch {
             context.rollback()
             throw error

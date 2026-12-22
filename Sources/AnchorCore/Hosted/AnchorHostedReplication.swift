@@ -11,8 +11,7 @@ extension HostedJournalClient: AnchorHostedTransport {}
 /// Shared signed transport plus Anchor's exact durable request and cursor
 /// protocol. Product integration must supply a local-only replica applier and
 /// fence the old native writers before calling migration operations.
-@MainActor
-final class AnchorHostedReplication {
+@MainActor final class AnchorHostedReplication {
     private struct Activation: Codable {
         let epoch: String
         let count: Int
@@ -49,12 +48,9 @@ final class AnchorHostedReplication {
         defer { busy = false }
         let manifest = try ledger.reserveActivation()
         let authority: HostedJournalAuthority = try await request(
-            .activate,
-            Activation(epoch: ledger.epoch, count: manifest.count, digest: manifest.digest), confirmed: true)
+            .activate, Activation(epoch: ledger.epoch, count: manifest.count, digest: manifest.digest), confirmed: true)
         guard authority.isValid, authority.state == .active, authority.nativeAllowed, authority.epoch == ledger.epoch
-        else {
-            throw HostedJournalError.invalidResponse
-        }
+        else { throw HostedJournalError.invalidResponse }
         try ledger.acceptActivation(confirmedEpoch: authority.epoch)
     }
 
@@ -71,13 +67,13 @@ final class AnchorHostedReplication {
 
     /// An explicit native action is sent through the same hosted semantic
     /// operation as ChatGPT. A lost response keeps its exact reservation.
-    func semantic(name: String, arguments: [String: Any], confirmed: Bool) async throws
+    func semantic(name: String, arguments: [String: Any], confirmed: Bool, privateNote: String? = nil) async throws
         -> AnchorHostedReplicaLedger.SemanticReceipt
     {
         guard confirmed else { throw HostedJournalError.confirmationRequired }
         try begin()
         defer { busy = false }
-        let reservation = try ledger.reserveSemantic(name: name, arguments: arguments)
+        let reservation = try ledger.reserveSemantic(name: name, arguments: arguments, privateNote: privateNote)
         return try await sendSemantic(reservation)
     }
 
@@ -176,8 +172,7 @@ final class AnchorHostedReplication {
     }
 
     private func request<Input: Encodable, Output: Decodable>(
-        _ operation: HostedJournalOperation, _ input: Input,
-        confirmed: Bool = false
+        _ operation: HostedJournalOperation, _ input: Input, confirmed: Bool = false
     ) async throws -> Output {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
