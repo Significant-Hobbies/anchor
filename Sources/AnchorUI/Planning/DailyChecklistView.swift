@@ -299,6 +299,7 @@ private struct DailyChecklistView: View {
                     noteButton(for: item, key: key, note: note)
                 }
 
+                if !isEditing { GoalBadge(item.title) }
                 if isEditing {
                     Button("Rename \(item.title)", systemImage: "pencil") {
                         itemToRename = item

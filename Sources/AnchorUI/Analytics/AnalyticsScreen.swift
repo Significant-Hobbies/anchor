@@ -174,7 +174,7 @@ public struct AnalyticsScreen: View {
 
     private var pagePicker: some View {
         Picker("Analysis view", selection: $page) {
-            Text("Overview").tag(Page.overview)
+            Text("Drift").tag(Page.overview)
             Text("History").tag(Page.history)
             Text("Checklist").tag(Page.checklist)
             Text(focusPageLabel).accessibilityLabel("Focus trends").tag(Page.focusTrends)
@@ -222,19 +222,10 @@ public struct AnalyticsScreen: View {
                         finishedBy: now,
                         matches: { $0.atMinutePrecision.matches($1.atMinutePrecision) }
                     )
-                    Card {
-                        if comparison.plans.isEmpty && comparison.actuals.isEmpty {
-                            VStack(alignment: .leading, spacing: Space.xxs) {
-                                Text("Plan vs. actual").font(AnchorTypography.sectionTitle)
-                                Text("Your finished time blocks will appear here.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(theme.textSecondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            LedgerSummary(data: comparison, title: "Plan vs. actual")
-                        }
-                    }
+                    DriftView(report: ScheduleDrift(comparison, period: DateInterval(start: periodStart, end: now)),
+                              range: range.label)
+                } else {
+                    Text("Recorded time is unavailable.")
                 }
                 let layout = workspaceMaxWidth >= 880 && !typeSize.isAccessibilitySize
                     ? AnyLayout(HStackLayout(alignment: .top, spacing: Space.md))

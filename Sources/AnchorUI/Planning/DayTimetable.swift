@@ -293,6 +293,7 @@ struct DayTimetable: View {
                     Text(item.title)
                         .font(calendarEntryTitleFont(height: height, compact: compact))
                         .lineLimit(height < 56 ? 1 : 2)
+                    GoalBadge(item.title)
                 }
                 .inlineSlotTime(SlotTimeRange(category: category, start: item.start, end: item.end),
                                 when: height < 38 && actuals.recordedIDs.contains(item.id))
@@ -662,6 +663,7 @@ private struct TimetableBlockCard: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(actionLabel)
                     .accessibilityValue(category.rawValue.capitalized)
+                    GoalBadge(block.title).allowsHitTesting(false)
                     if !compact && height >= 38 { actionsButton }
 
                 }

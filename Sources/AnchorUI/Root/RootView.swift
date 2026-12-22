@@ -58,6 +58,7 @@ public struct FocusScreen: View {
                         Card {
                             VStack(alignment: .leading, spacing: Space.md) {
                                 if let block = slot, replacingID != block.id {
+                                    GoalBadge(block.title)
                                     Button("Start focusing") { start(block) }
                                         .buttonStyle(PrimaryButtonStyle())
                                     Button("Do something else") {
@@ -85,6 +86,7 @@ public struct FocusScreen: View {
                                         }
                                         .submitLabel(.go)
                                         .onSubmit { startActivity(expectedSlot: slot?.id) }
+                                    if !trimmedActivity.isEmpty { GoalBadge(trimmedActivity) }
                                     if slot == nil {
                                         sessionOptions
                                     }
@@ -374,9 +376,9 @@ enum PlanBlockFocusStarter {
 
 /// Primary destinations shared by the Mac and iPhone shells.
 public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
-    case focus, today, schedule, checklist, history
+    case focus, today, schedule, checklist, goals, history
 
-    static let destinations: [AnchorTab] = [.today, .schedule, .focus, .checklist, .history]
+    static let destinations: [AnchorTab] = [.today, .schedule, .focus, .checklist, .goals, .history]
 
     public var id: String { rawValue }
 
@@ -386,6 +388,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
         case .today: "Today"
         case .schedule: "Schedule"
         case .checklist: "Checklist"
+        case .goals: "Goals"
         case .history: "Analysis"
         }
     }
@@ -396,6 +399,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
         case .today: "sun.max"
         case .schedule: "calendar"
         case .checklist: "checklist"
+        case .goals: "target"
         case .history: "chart.bar.xaxis"
         }
     }
@@ -446,6 +450,7 @@ public struct RootView: View {
     @AppStorage("anchor.product-tour.seen.v4") private var unifiedOnboardingSeen = false
     private var calendarVisibility = CalendarBlockVisibility()
     @AppStorage(PlannerStartReminder.leadKey) private var localReminderLead = PlannerStartReminder.defaultLead
+    @Query(QuarterGoals.descriptor) private var goalRecords: [AnchorContinuityRecord]
     @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
     private var reminderLead: Int {
         PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: plannerPreferences).flatMap { Int(exactly: $0) } ?? localReminderLead
@@ -482,6 +487,7 @@ public struct RootView: View {
                 appShell
             }
         }
+        .environment(\.quarterGoals, QuarterGoals(records: goalRecords))
         .safeAreaInset(edge: .top) {
             if let warning = AnchorStore.privateNoteStorageWarning {
                 Text(warning).font(.caption).padding().accessibilityIdentifier("anchor.private-notes.storage-warning")
@@ -691,6 +697,7 @@ public struct RootView: View {
                     navigation.select(.focus)
                 }
             case .checklist: DailyChecklistScreen(textDrafts: $checklistTextDrafts)
+            case .goals: GoalsScreen()
             case .history: AnalyticsScreen()
             }
         }

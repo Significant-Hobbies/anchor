@@ -208,6 +208,7 @@ public struct TodayScreen: View {
             nextHeading
             if let block {
                 Text(block.title).font(.title2.weight(.semibold))
+                GoalBadge(block.title)
                 blockMetadata(block)
             } else {
                 Text(scheduleNotice ?? "Nothing else scheduled today").font(.title3.weight(.semibold))
@@ -437,6 +438,7 @@ public struct TodayScreen: View {
                 .foregroundStyle(dimmed || placeholder ? theme.textSecondary : theme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if !placeholder { GoalBadge(title) }
             if let detail { progressLabel(detail) }
         }
         .font(AnchorTypography.detail)
