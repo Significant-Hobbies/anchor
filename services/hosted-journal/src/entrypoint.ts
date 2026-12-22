@@ -13,6 +13,7 @@ export class AnchorHostedJournalEntrypoint extends WorkerEntrypoint<AnchorHosted
   activate(principal:HostedPrincipal,input:unknown){return this.#service().activate(principal,input);}
   nativeCommit(principal:HostedPrincipal,input:unknown){return this.#service().nativeCommit(principal,input);}
   changes(principal:HostedPrincipal,input:unknown){return this.#service().changes(principal,input);}
+  nativeSemantic(principal:HostedPrincipal,input:unknown){return this.#service().nativeSemantic(principal,input);}
   abort(principal:HostedPrincipal,input:unknown){return this.#service().abort(principal,input);}
   erase(principal:HostedPrincipal,input:unknown){return this.#service().erase(principal,input);}
   authorizeMcp(principal:HostedPrincipal,input:unknown){return this.#service().authorizeMcp(principal,input);}

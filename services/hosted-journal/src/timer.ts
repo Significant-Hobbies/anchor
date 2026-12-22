@@ -147,7 +147,7 @@ export class AnchorLogicalTimer {
     }
     return this.store.mutate(principal, async owner => {
       requireEpoch(owner, input.epoch); await authorize(owner);
-    }, `timer:request:${input.requestId}`, raw, async owner => {
+    }, `anchor:request:${input.requestId}`, raw, async owner => {
       const current = await this.active(owner);
       if (current.timer.record.version !== input.expectedTimerVersion) conflict();
       if (input.action === 'start_focus') {

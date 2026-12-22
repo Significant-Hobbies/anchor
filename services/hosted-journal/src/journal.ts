@@ -5,6 +5,7 @@ import { HostedStore, HostedReplicaSync, HostedJournalError, newRecord, authorit
 import { anchorPolicy, anchorGraph, kinds, parsePayload, type AnchorKind, type Payload } from './policy';
 import { AnchorLogicalTimer } from './timer';
 import { AnchorReplicaGrants } from './replicas';
+import { AnchorHostedStructured } from './structured';
 
 const uuid = z.string().refine(value => validUUID(value) && value === value.toLowerCase());
 const version = uuid;
@@ -46,12 +47,14 @@ export class AnchorHostedJournal {
   readonly replica: HostedReplicaSync<AnchorKind>;
   readonly timer: AnchorLogicalTimer;
   readonly grants: AnchorReplicaGrants;
+  readonly structured: AnchorHostedStructured;
 
   constructor(db: D1Database, cipher: JournalCipher, private readonly clock: () => number = Date.now) {
     this.store = new HostedStore(db,cipher,'anchor',anchorPolicy);
     this.replica = new HostedReplicaSync(this.store,anchorGraph);
     this.timer = new AnchorLogicalTimer(this.store,clock);
     this.grants = new AnchorReplicaGrants(db,this.store);
+    this.structured = new AnchorHostedStructured(this.store,clock);
   }
 
   async authority(principal: HostedPrincipal, authorize: ReplicaAuthorization) {
@@ -73,7 +76,7 @@ export class AnchorHostedJournal {
     requireActive(owner,requestedEpoch); await authorize(owner);
     const record = await this.store.read(owner,kind,id);
     await this.store.assertUnchanged(owner);
-    return {record:record?.payload == null ? null : record, sequence:owner.sequence};
+    return {record:record?.payload == null ? null : record,tombstoneVersion:record?.payload===null?record.version:null,sequence:owner.sequence};
   }
 
   async list(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization) {
@@ -92,7 +95,7 @@ export class AnchorHostedJournal {
 
   async execute(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization) {
     const parsed = journalAction.safeParse(raw);
-    if (!parsed.success) throw new HostedJournalError('invalid_input','Invalid Anchor journal operation.');
+    if (!parsed.success) return this.structured.execute(principal,raw,authorize);
     const input = parsed.data;
     const now = this.clock();
     return this.store.mutate(principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},

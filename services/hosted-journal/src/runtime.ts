@@ -26,6 +26,7 @@ const stage=z.strictObject({grant,epoch,requestId:z.uuid(),records:z.array(z.str
 const activate=z.strictObject({grant,epoch,count:z.number().int().min(1).max(20_000),digest:key});
 const commit=z.strictObject({grant,epoch,requestId:z.uuid(),mutations:z.array(z.strictObject({...nativeRecord,expectedVersion:z.uuid().nullable()})).min(1).max(20)});
 const changes=z.strictObject({grant,epoch,cursor:z.number().int().safe().nonnegative(),limit:z.number().int().min(1).max(20)});
+const semantic=z.strictObject({grant,epoch,name:z.enum(['anchor_hosted_execute','anchor_hosted_timer_command']),arguments:z.record(z.string(),z.unknown())});
 const terminal=z.strictObject({grant,epoch});
 const authorizeMcp=z.strictObject({grant,epoch,expectedConsentRevision:revision});
 const erase=z.strictObject({grant,epoch,sequence:z.number().int().safe().nonnegative(),count:z.number().int().min(0).max(20_000),digest:key});
@@ -127,9 +128,19 @@ export class AnchorHostedRuntime {
     });
   }
   changes(principal:HostedPrincipal,raw:unknown) {
-    return this.run(principal,false,journal=>{
+    return this.run(principal,false,async journal=>{
       const {grant:proof,...input}=parse(changes,raw);
-      return journal.replica.changes(principal,input,this.authorization(journal,proof,input.epoch));
+      const authorize=this.authorization(journal,proof,input.epoch);
+      await journal.timer.status(principal,input.epoch,authorize);
+      return journal.replica.changes(principal,input,authorize);
+    });
+  }
+  nativeSemantic(principal:HostedPrincipal,raw:unknown) {
+    return this.run(principal,false,journal=>{
+      const input=parse(semantic,raw),authorize=this.authorization(journal,input.grant,input.epoch);
+      if(Object.hasOwn(input.arguments,'epoch'))throw new HostedJournalError('invalid_input',messages.invalid_input!);
+      const args={...input.arguments,epoch:input.epoch};
+      return input.name==='anchor_hosted_timer_command'?journal.timer.execute(principal,args,authorize):journal.execute(principal,args,authorize);
     });
   }
   abort(principal:HostedPrincipal,raw:unknown) {
@@ -179,6 +190,7 @@ export class AnchorHostedRuntime {
         this.fence(owner,input.epoch);
         if(owner.state!=='active'||owner.mcp_allowed!==1||owner.consent_revision!==input.consentRevision)throw new HostedJournalError('consent_changed',messages.consent_changed!);
       };
+      if(Object.hasOwn(input.arguments,'epoch'))throw new HostedJournalError('invalid_input',messages.invalid_input!);
       const args={...input.arguments,epoch:input.epoch};
       switch(input.name){
         case 'anchor_hosted_get_record':return journal.get(principal,args,authorize);
