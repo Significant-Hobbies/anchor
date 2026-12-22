@@ -209,7 +209,7 @@ execution again.
 
 The fallback supports `anchor_get_native_state`, `anchor_get_native_plan_block`
 by exact UUID, `anchor_get_native_records`, `anchor_get_three_things`, `anchor_get_checklist`,
-`anchor_get_planner_day`, and `anchor_execute_command` using the preceding action and argument contracts. A native block read returns the committed millisecond
+`anchor_get_planner_day`, `anchor_get_native_analytics`, and `anchor_execute_command` using the preceding action and argument contracts. A native block read returns the committed millisecond
 `updatedAt` value as `expectedUpdatedAt` for later edits. It exposes the same
 planner metadata as direct iCloud, without private details or integration IDs.
 The native executor, version checks, empty-capture protection and linked
@@ -241,6 +241,12 @@ and optional `habitID`. It reports the current day's confirmation when the habit
 is omitted, or the specific habit, its completion and placed occurrence when
 provided. Its composite version includes the observed schedule baseline but
 never returns the raw revision string or private notes.
+The native analytics read accepts a half-open `from`/`to` date-time interval of
+at most 366 days, `timeZone` (IANA zone), `metric`, and optional `offset` and
+`limit`. Metrics are `overview`, `project`, `tag`, `goal`, `distraction`, `hour`,
+`weekday`, `day`, `distractionTiming` and `machinePresence`. It returns rows
+and `nextOffset` using the existing `AnalyticsEngine` calculations on sanitised
+session snapshots. Private keyword and note analysis stays on-device.
 For planner edit preconditions, continue to use `data.updatedAt` or the
 `expectedUpdatedAt` from the existing exact block read rather than the new
 safe-projection hash. Direct iCloud remains the journal's source and ordinary
