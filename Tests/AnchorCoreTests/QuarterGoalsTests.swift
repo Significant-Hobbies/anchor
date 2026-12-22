@@ -10,7 +10,8 @@ struct QuarterGoalsTests {
             try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
         }
         let goal = QuarterGoal(.learning, outcome: "Build a search engine", commitment: "Debug one query")
-        try QuarterGoals.save([goal], in: container, onlyIfEmpty: true)
+        let defaults = Pillar.presets.map { $0 == .learning ? goal : QuarterGoal($0, outcome: $0.rawValue) }
+        try QuarterGoals.save(defaults, in: container, onlyIfEmpty: true)
         #expect(throws: CocoaError.self) {
             try QuarterGoals.save([QuarterGoal(.learning)], in: container, onlyIfEmpty: true)
         }
@@ -37,6 +38,7 @@ struct QuarterGoalsTests {
         func read() throws -> QuarterGoals {
             try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
         }
+        try QuarterGoals.save(Pillar.presets.map { QuarterGoal($0, outcome: $0.rawValue) }, in: container)
         let date = DailyChecklist.dateKey(for: Date())
         let store = ThreeThingsStore(container: container)
         let empty = try #require(try store.load(days: [date])[date])
@@ -65,6 +67,63 @@ struct QuarterGoalsTests {
         #expect(try read().assignment(for: recurring.id) == .unrelated)
         try QuarterGoals.assign(nil, to: recurring.id, in: container)
         #expect(try read().assignment(for: recurring.id) == nil)
+    }
+
+    @MainActor @Test func goalLifecycleKeepsLinksOnRenameAndDetachesOnlyDeletedGoal() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        func read() throws -> QuarterGoals {
+            try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
+        }
+        let legacy = Data(#"{"pillar":"Fitness","outcome":"Run 5K","commitment":"Run twice"}"#.utf8)
+        let fitness = try JSONDecoder().decode(QuarterGoal.self, from: legacy)
+        #expect(fitness.pillar == .fitness)
+        try QuarterGoals.save([fitness], in: container)
+        let original = QuarterGoal(.custom(), name: "Music", outcome: "Play live", commitment: "Practice twice")
+        try QuarterGoals.commit(original, replacing: nil, in: container)
+        #expect(try read().pillars.count == 2)
+        #expect(try read().link("Music lesson") == .goal(original.pillar))
+        #expect(throws: QuarterGoals.EditError.duplicate) {
+            try QuarterGoals.commit(QuarterGoal(.custom(), name: " MUSIC ", outcome: "Learn"),
+                                    replacing: nil, in: container)
+        }
+        let item = UUID()
+        try QuarterGoals.correct("Rehearsal", to: .goal(original.pillar), in: container)
+        try QuarterGoals.assign(.goal(original.pillar), to: item, in: container)
+        try QuarterGoals.correct("Run club", to: .goal(.fitness), in: container)
+        var updated = original
+        updated.name = "Performance"
+        updated.outcome = "Play a festival"
+        try QuarterGoals.commit(updated, replacing: original, in: container)
+        let renamed = try read()
+        #expect(renamed.label(renamed.link("REHEARSAL")) == "Performance")
+        #expect(renamed.assignment(for: item) == .goal(original.pillar))
+        #expect(throws: QuarterGoals.EditError.changed) { try QuarterGoals.delete(original, in: container) }
+        try QuarterGoals.delete(updated, in: container)
+        let after = try read()
+        #expect(after.pillars == [.fitness])
+        #expect(after.link("Rehearsal") == .review)
+        #expect(after.assignment(for: item) == nil)
+        #expect(after.link("Run club") == .goal(.fitness))
+        #expect(throws: QuarterGoals.EditError.changed) {
+            try QuarterGoals.commit(original, replacing: updated, in: container)
+        }
+        try QuarterGoals.delete(fitness, in: container)
+        #expect(try read().link("Gym") == .review)
+        #expect(try read().isEmpty)
+    }
+
+    @MainActor @Test func reviewRuleAppliesImmediatelyWithoutReplacingIndependentItems() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let first = UUID(), second = UUID()
+        try QuarterGoals.save([QuarterGoal(.learning, outcome: "Learn systems")], in: container)
+        try QuarterGoals.assign(.review, to: first, in: container)
+        try QuarterGoals.assign(.unrelated, to: second, in: container)
+        try QuarterGoals.correct("Book club", to: .goal(.learning), clearingOverride: first, in: container)
+        let read = try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
+        #expect(read.link("  BOOK   club ") == .goal(.learning))
+        #expect(read.link("Book club party") == .review)
+        #expect(read.assignment(for: first) == nil)
+        #expect(read.assignment(for: second) == .unrelated)
     }
 
     private func item(_ title: String, _ start: Int, _ end: Int, _ plan: DayLedgerEntry? = nil) -> DayLedgerEntry {

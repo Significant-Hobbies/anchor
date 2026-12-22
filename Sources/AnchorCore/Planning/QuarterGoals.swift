@@ -1,18 +1,37 @@
 import Foundation
 import SwiftData
 
-public enum Pillar: String, Codable, CaseIterable, Sendable {
-    case pay = "Pay", learning = "Learning", fitness = "Fitness"
-    case relationships = "Relationships", personal = "Personal life"
+/// Existing records encode the original five identifiers as single strings.
+/// New pillars use an opaque ID, keeping editable names in encrypted payloads.
+public struct Pillar: RawRepresentable, Hashable, Codable, Sendable {
+    public let rawValue: String
+    private init(_ value: String) { rawValue = value }
+    public static let pay = Pillar("Pay")
+    public static let learning = Pillar("Learning")
+    public static let fitness = Pillar("Fitness")
+    public static let relationships = Pillar("Relationships")
+    public static let personal = Pillar("Personal life")
+    public static let presets: [Self] = [.pay, .learning, .fitness, .relationships, .personal]
+
+    public init?(rawValue: String) {
+        guard Self.presets.contains(where: { $0.rawValue == rawValue }) ||
+                UUID(uuidString: rawValue)?.uuidString == rawValue else { return nil }
+        self.rawValue = rawValue
+    }
+
+    public static func custom() -> Self { Pillar(UUID().uuidString) }
 }
 
 public struct QuarterGoal: Codable, Equatable, Sendable {
     public let pillar: Pillar
+    public var name: String?
+    public var title: String { name ?? (Pillar.presets.contains(pillar) ? pillar.rawValue : "") }
     public var outcome: String
     public var commitment: String
 
-    public init(_ pillar: Pillar, outcome: String = "", commitment: String = "") {
+    public init(_ pillar: Pillar, name: String? = nil, outcome: String = "", commitment: String = "") {
         self.pillar = pillar
+        self.name = name
         self.outcome = outcome
         self.commitment = commitment
     }
@@ -23,7 +42,7 @@ public enum GoalLink: Codable, Equatable, Sendable {
 
     public var label: String {
         switch self {
-        case .goal(let pillar): pillar.rawValue
+        case .goal(let pillar): Pillar.presets.contains(pillar) ? pillar.rawValue : "Goal"
         case .unrelated: "No goal"
         case .review: "Needs review"
         }
@@ -67,8 +86,71 @@ public struct QuarterGoals: Sendable {
         }
     }
 
+    public var pillars: [Pillar] {
+        let custom = goals.keys.filter { !Pillar.presets.contains($0) }.sorted {
+            let a = self[$0].title, b = self[$1].title
+            return a == b ? $0.rawValue < $1.rawValue : a.localizedStandardCompare(b) == .orderedAscending
+        }
+        return Pillar.presets.filter { goals[$0] != nil } + custom
+    }
+
+    public var modelContext: [String] {
+        pillars.flatMap { [$0.rawValue, self[$0].title, self[$0].outcome] }
+    }
+
+    public func label(_ link: GoalLink) -> String {
+        if case .goal(let pillar) = link { return goals[pillar]?.title ?? GoalLink.review.label }
+        return link.label
+    }
+
     public subscript(_ pillar: Pillar) -> QuarterGoal { goals[pillar] ?? QuarterGoal(pillar) }
     public var isEmpty: Bool { goals.isEmpty }
+
+    public enum EditError: Error { case changed, duplicate, invalid }
+
+    private static func key(_ pillar: Pillar) -> String { "2027Q1." + pillar.rawValue }
+
+    private static func existing(_ data: Data?) throws -> QuarterGoal? {
+        guard let data else { return nil }
+        guard case .goal(let goal) = try JSONDecoder().decode(Edit.self, from: data) else { throw EditError.invalid }
+        return goal
+    }
+
+    private static func validate(_ goal: QuarterGoal, in tx: AnchorContinuityRecords.Transaction) throws {
+        let name = normalize(goal.title)
+        guard !name.isEmpty, !goal.outcome.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !["needs review", "no goal", "automatic"].contains(name) else { throw EditError.invalid }
+        for (key, data) in tx.payloads where key.hasPrefix("2027Q1.") {
+            if let stored = try existing(data), stored.pillar != goal.pillar, normalize(stored.title) == name {
+                throw EditError.duplicate
+            }
+        }
+    }
+
+    public static func commit(_ goal: QuarterGoal, replacing previous: QuarterGoal?, in container: ModelContainer) throws {
+        try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals) { tx in
+            let key = key(goal.pillar)
+            guard try existing(tx.payloads[key]) == previous else { throw EditError.changed }
+            try validate(goal, in: tx)
+            tx.put(try AnchorContinuityRecords.encode(Edit.goal(goal)), for: key)
+        }
+    }
+
+    /// Remove references in the same transaction, leaving planner activity intact.
+    public static func delete(_ goal: QuarterGoal, in container: ModelContainer) throws {
+        try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals) { tx in
+            let key = key(goal.pillar)
+            guard try existing(tx.payloads[key]) == goal else { throw EditError.changed }
+            for (id, data) in tx.payloads {
+                switch try JSONDecoder().decode(Edit.self, from: data) {
+                case .rule(_, .goal(let pillar)), .item(_, .goal(let pillar)):
+                    if pillar == goal.pillar { tx.put(nil, for: id) }
+                default: break
+                }
+            }
+            tx.put(nil, for: key)
+        }
+    }
 
     public static func save(_ goals: [QuarterGoal], in container: ModelContainer, onlyIfEmpty: Bool = false) throws {
         try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals) { tx in
@@ -76,14 +158,20 @@ public struct QuarterGoals: Sendable {
                 throw CocoaError(.fileWriteFileExists)
             }
             for goal in goals {
-                tx.put(try AnchorContinuityRecords.encode(Edit.goal(goal)), for: "2027Q1." + goal.pillar.rawValue)
+                try validate(goal, in: tx)
+                tx.put(try AnchorContinuityRecords.encode(Edit.goal(goal)), for: key(goal.pillar))
             }
         }
     }
 
     /// Priorities receive a new ID when replaced. A checklist item keeps its
     /// ID across renames and daily check-ins. Neither changes a title rule.
-    public func assignment(for id: UUID) -> GoalLink? { items[id] }
+    private func active(_ link: GoalLink?) -> GoalLink? {
+        if case .goal(let id) = link, goals[id] == nil { return nil }
+        return link
+    }
+
+    public func assignment(for id: UUID) -> GoalLink? { active(items[id]) }
 
     public static func assign(_ link: GoalLink?, to id: UUID, in container: ModelContainer) throws {
         let key = "item." + id.uuidString
@@ -92,10 +180,11 @@ public struct QuarterGoals: Sendable {
         }
     }
 
-    public static func correct(_ title: String, to link: GoalLink?, in container: ModelContainer) throws {
+    public static func correct(_ title: String, to link: GoalLink?, clearingOverride item: UUID? = nil, in container: ModelContainer) throws {
         let name = normalize(title)
         guard !name.isEmpty else { return }
         try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals) { tx in
+            if let item { tx.put(nil, for: "item." + item.uuidString) }
             var keys = tx.payloads.compactMap { key, data -> String? in
                 guard case .rule(let value, _) = try? JSONDecoder().decode(Edit.self, from: data),
                       value == name else { return nil }
@@ -111,7 +200,7 @@ public struct QuarterGoals: Sendable {
         title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    public func isManual(_ title: String) -> Bool { rules[Self.normalize(title)] != nil }
+    public func isManual(_ title: String) -> Bool { active(rules[Self.normalize(title)]) != nil }
 
     private static let cues: [Pillar: [String]] = [
         .pay: ["job search", "apply for", "job application", "applications", "resume", "salary", "compensation", "interview prep"],
@@ -123,10 +212,16 @@ public struct QuarterGoals: Sendable {
 
     public func link(_ title: String) -> GoalLink {
         let name = Self.normalize(title)
-        if let manual = rules[name] { return manual }
+        if let manual = active(rules[name]) { return manual }
         let words = " " + name.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
-        let matches = Pillar.allCases.filter { pillar in
-            Self.cues[pillar]?.contains { words.contains(" " + $0 + " ") } == true
+        let matches = goals.keys.filter { pillar in
+            let label = Self.normalize(self[pillar].title)
+            let preset = Pillar.presets.first { Self.normalize($0.rawValue) == label }
+            if let cues = Self.cues[preset ?? pillar], cues.contains(where: { words.contains(" " + $0 + " ") }) {
+                return true
+            }
+            let phrase = label.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+            return !phrase.isEmpty && words.contains(" " + phrase + " ")
         }
         if matches.count == 1 { return .goal(matches[0]) }
         if matches.isEmpty && ActivityCategory.isPersonalCare(title) { return .unrelated }

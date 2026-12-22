@@ -17,7 +17,7 @@ import UniformTypeIdentifiers
     func link(_ title: String, in goals: QuarterGoals) -> GoalLink {
         let base = goals.link(title)
         guard base == .review, !goals.isManual(title),
-              outcomes == Pillar.allCases.map({ goals[$0].outcome }) else { return base }
+              outcomes == goals.modelContext else { return base }
         return results[title] ?? base
     }
 
@@ -25,7 +25,7 @@ import UniformTypeIdentifiers
         guard !goals.isEmpty, goals.link(title) == .review, !goals.isManual(title),
               TaggingService.availability.isAvailable else { return }
         latest = goals
-        let current = Pillar.allCases.map { goals[$0].outcome }
+        let current = goals.modelContext
         if outcomes != current {
             outcomes = current
             results.removeAll()
@@ -60,6 +60,7 @@ extension Pillar {
         case .fitness: Color(red: 0.45, green: 0.86, blue: 0.69)
         case .relationships: Color(red: 1, green: 0.61, blue: 0.75)
         case .personal: Color(red: 0.96, green: 0.75, blue: 0.47)
+        default: Color(red: 0.45, green: 0.83, blue: 0.94)
         }
     }
 }
@@ -99,16 +100,18 @@ struct GoalBadge: View {
         case .goal(.fitness): theme.positive
         case .goal(.relationships): .pink
         case .goal(.personal): theme.caution
+        case .goal: theme.accent
         case .unrelated, .review: theme.textSecondary
         }
     }
 
     var body: some View {
-        Text(link.label).font(.caption.weight(.semibold)).lineLimit(1)
+        Text(goals.label(link)).font(.caption.weight(.semibold)).lineLimit(1)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 7).padding(.vertical, 3)
             .foregroundStyle(tint).background(tint.opacity(0.12), in: .rect(cornerRadius: 6))
-            .help(link.label)
-            .task(id: [title, assignment?.label ?? ""] + Pillar.allCases.map { goals[$0].outcome }) {
+            .help(goals.label(link))
+            .task(id: [title, assignment?.label ?? ""] + goals.modelContext) {
                 guard pillar == nil, assignment == nil, let suggestions, !goals.isEmpty,
                       goals.link(title) == .review, !goals.isManual(title) else { return }
                 try? await Task.sleep(for: .milliseconds(500))
@@ -127,15 +130,22 @@ struct GoalItemMenu: View {
 
     var body: some View {
         Menu {
-            Section("Goal for this item") {
-                ForEach(Pillar.allCases, id: \.self) { choice(.goal($0)) }
+            Section("This item only") {
+                ForEach(goals.pillars, id: \.self) { choice(.goal($0)) }
                 choice(.unrelated)
                 choice(.review)
                 choice(nil)
             }
+            Menu("All matching titles") {
+                ForEach(goals.pillars, id: \.self) { pillar in
+                    Button(goals[pillar].title) { remember(.goal(pillar)) }
+                }
+                Button("No goal") { remember(.unrelated) }
+                Button("Forget title rule") { remember(nil) }
+            }
         } label: {
             HStack(spacing: 3) {
-                GoalBadge(title, itemID: itemID)
+                GoalBadge(title, itemID: itemID).frame(maxWidth: 122)
                 Image(systemName: "chevron.down").font(.caption2)
             }
             .contentShape(Rectangle())
@@ -153,17 +163,112 @@ struct GoalItemMenu: View {
         .alert("Couldn’t save the goal for this item", isPresented: $failed) {}
     }
 
+    private func remember(_ link: GoalLink?) {
+        do { try QuarterGoals.correct(title, to: link, clearingOverride: link == nil ? nil : itemID, in: context.container) }
+        catch { failed = true }
+    }
+
     private func choice(_ link: GoalLink?) -> some View {
         Button {
             do { try QuarterGoals.assign(link, to: itemID, in: context.container) }
             catch { failed = true }
         } label: {
-            let label = link?.label ?? "Automatic"
+            let label = link.map(goals.label) ?? "Automatic"
             if goals.assignment(for: itemID) == link {
                 Label(label, systemImage: "checkmark")
             } else {
                 Text(label)
             }
+        }
+    }
+}
+
+private struct GoalEdit: Identifiable {
+    let id = UUID()
+    let original: QuarterGoal?
+}
+
+struct QuarterGoalEditor: View {
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.anchorTheme) private var theme
+    let original: QuarterGoal?
+    @State private var name: String
+    @State private var outcome: String
+    @State private var commitment: String
+    @State private var confirmingDelete = false
+    @State private var message: String?
+
+    init(original: QuarterGoal?) {
+        self.original = original
+        _name = State(initialValue: original?.title ?? "")
+        _outcome = State(initialValue: original?.outcome ?? "")
+        _commitment = State(initialValue: original?.commitment ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Text(original == nil ? "Add goal" : "Edit goal").font(AnchorTypography.sectionTitle)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Pillar")
+                TextField("Pillar name", text: $name)
+            }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Outcome by March 31, 2027")
+                TextField("What do you want to achieve?", text: $outcome, axis: .vertical).lineLimit(2...8)
+            }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Weekly commitment")
+                TextField("What will you do each week?", text: $commitment, axis: .vertical).lineLimit(2...6)
+            }
+            if let message { Text(message).font(.callout).foregroundStyle(theme.caution) }
+            HStack {
+                if original != nil {
+                    Button("Delete goal", role: .destructive) { confirmingDelete = true }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(trimmed(name).isEmpty || trimmed(outcome).isEmpty)
+            }
+        }
+        .textFieldStyle(.roundedBorder).padding(Space.lg)
+        #if os(macOS)
+        .frame(width: 480)
+        #endif
+        .alert("Delete this goal?", isPresented: $confirmingDelete) {
+            Button("Delete goal", role: .destructive) {
+                guard let original else { return }
+                change { try QuarterGoals.delete(original, in: context.container) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Activities stay in your planner. Links and title rules for this goal will be removed.")
+        }
+    }
+
+    private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func save() {
+        let title = trimmed(name)
+        let goal = QuarterGoal(original?.pillar ?? .custom(), name: title,
+                               outcome: trimmed(outcome), commitment: trimmed(commitment))
+        change { try QuarterGoals.commit(goal, replacing: original, in: context.container) }
+    }
+
+    private func change(_ write: () throws -> Void) {
+        do {
+            try write()
+            dismiss()
+        } catch QuarterGoals.EditError.duplicate {
+            message = "This pillar already has a goal."
+        } catch QuarterGoals.EditError.changed {
+            message = "This goal changed. Close and reopen it to see the latest version."
+        } catch QuarterGoals.EditError.invalid {
+            message = "Choose a different pillar name."
+        } catch {
+            message = "Couldn’t save changes. Try again."
         }
     }
 }
@@ -186,8 +291,7 @@ struct GoalsScreen: View {
     @Environment(\.dynamicTypeSize) private var type
     @Query(sort: \PlanBlock.plannedStart) private var plans: [PlanBlock]
     @Query(sort: \FocusSession.startedAt) private var sessions: [FocusSession]
-    @State private var editor: Pillar?
-    @State private var draft = QuarterGoal(.pay)
+    @State private var editor: GoalEdit?
     @State private var importing = false
     @State private var failed = false
     @State private var review = false
@@ -213,6 +317,17 @@ struct GoalsScreen: View {
                             Text(review ? "Weekly review" : "Goals").font(AnchorTypography.pageTitle)
                         }
                         Spacer()
+                        if !review {
+                            Button { editor = GoalEdit(original: nil) } label: {
+                                if wide {
+                                    Label("Add goal", systemImage: "plus")
+                                } else {
+                                    Label("Add goal", systemImage: "plus").labelStyle(.iconOnly)
+                                }
+                            }
+                            .buttonStyle(QuietButtonStyle(expands: false))
+                            .accessibilityIdentifier("anchor.goals.add")
+                        }
                         Button(review ? "Back to goals" : "Weekly review") {
                             if review { date = Date() }
                             review.toggle()
@@ -223,18 +338,17 @@ struct GoalsScreen: View {
                         if goals.isEmpty {
                             Button("Import goals", systemImage: "square.and.arrow.down") { importing = true }
                         }
-                        if wide {
+                        if wide && !goals.isEmpty {
                             HStack {
                                 Text("Pillar").frame(width: 132, alignment: .leading)
                                 Text("Outcome by March 31").frame(maxWidth: .infinity, alignment: .leading)
                                 Text("Weekly commitment").frame(width: 242, alignment: .leading)
                             }.font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
                         }
-                        ForEach(Pillar.allCases, id: \.self) { pillar in
+                        ForEach(goals.pillars, id: \.self) { pillar in
                             Divider()
                             Button {
-                                draft = goals[pillar]
-                                editor = pillar
+                                editor = GoalEdit(original: goals[pillar])
                             } label: {
                                 goalRow(goals[pillar], wide: wide)
                             }.buttonStyle(.plain)
@@ -255,7 +369,7 @@ struct GoalsScreen: View {
         .task(id: week.start) { reload() }
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
         .onReceive(NotificationCenter.default.publisher(for: .threeThingsChanged)) { _ in reload() }
-        .task(id: saved.map(\.title) + Pillar.allCases.map { goals[$0].outcome }) {
+        .task(id: saved.map(\.title) + goals.modelContext) {
             guard let suggestions else { return }
             for item in saved where item.itemID.flatMap({ goals.assignment(for: $0) }) == nil {
                 guard !Task.isCancelled else { return }
@@ -267,29 +381,8 @@ struct GoalsScreen: View {
             reload()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reload() }
-        .sheet(isPresented: Binding(get: { editor != nil }, set: { if !$0 { editor = nil } })) {
-            VStack(alignment: .leading, spacing: Space.md) {
-                Text(draft.pillar.rawValue).font(AnchorTypography.sectionTitle)
-                Text("Outcome by March 31")
-                TextField("Outcome", text: $draft.outcome, axis: .vertical).lineLimit(2...8)
-                Text("Weekly commitment")
-                TextField("Commitment", text: $draft.commitment, axis: .vertical).lineLimit(2...6)
-                HStack {
-                    Button("Cancel") { editor = nil }
-                    Spacer()
-                    Button("Save") {
-                        do {
-                            try QuarterGoals.save([draft], in: context.container)
-                            editor = nil
-                        } catch { failed = true }
-                    }.keyboardShortcut(.defaultAction)
-                }
-            }
-            .textFieldStyle(.roundedBorder).padding(Space.lg)
-            #if os(macOS)
-            .frame(width: 460)
-            #endif
-            .alert("Couldn’t save changes", isPresented: $failed) {}
+        .sheet(item: $editor) { edit in
+            QuarterGoalEditor(original: edit.original)
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
             guard case .success(let url) = result else { return }
@@ -297,7 +390,7 @@ struct GoalsScreen: View {
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             do {
                 let imported = try JSONDecoder().decode([QuarterGoal].self, from: Data(contentsOf: url))
-                guard imported.count == 5, Set(imported.map(\.pillar)).count == 5 else { failed = true; return }
+                guard !imported.isEmpty, Set(imported.map(\.pillar)).count == imported.count else { failed = true; return }
                 try QuarterGoals.save(imported, in: context.container, onlyIfEmpty: true)
             } catch { failed = true }
         }
@@ -391,8 +484,8 @@ struct GoalsScreen: View {
     private func titleMenu(_ row: GoalActivity) -> some View {
         Menu {
             Section("All items with this title") {
-                ForEach(Pillar.allCases, id: \.self) { pillar in
-                    Button(pillar.rawValue) { assign(row.title, .goal(pillar)) }
+                ForEach(goals.pillars, id: \.self) { pillar in
+                    Button(goals[pillar].title) { assign(row.title, .goal(pillar)) }
                 }
                 Button("No goal") { assign(row.title, .unrelated) }
                 Button("Needs review") { assign(row.title, .review) }
@@ -401,7 +494,7 @@ struct GoalsScreen: View {
         } label: {
             HStack {
                 Image(systemName: goals.isManual(row.title) ? "person" : "wand.and.stars")
-                GoalBadge(row.title)
+                GoalBadge(row.title).frame(maxWidth: 122)
             }
         }.fixedSize()
         #if os(macOS)
