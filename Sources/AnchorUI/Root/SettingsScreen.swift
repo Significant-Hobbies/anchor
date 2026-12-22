@@ -17,6 +17,7 @@ public struct SettingsScreen: View {
     @Environment(AnchorDeviceCommands.self) private var deviceCommands: AnchorDeviceCommands?
     @Environment(ICloudDeviceRenewalController.self) private var iCloudRenewal: ICloudDeviceRenewalController?
     @Environment(AnchorDeviceExecutionAccess.self) private var deviceExecution: AnchorDeviceExecutionAccess?
+    @Environment(\.anchorHostedMigrationRequest) private var hostedMigrationRequest
     @Query(sort: \AnchorPreferences.updatedAt, order: .reverse)
     private var preferences: [AnchorPreferences]
     @State private var detail: Detail?
@@ -215,6 +216,10 @@ public struct SettingsScreen: View {
             if let deviceCommands {
                 PreferenceDivider()
                 remoteCommandsSettings(deviceCommands)
+            }
+            if let hostedMigrationRequest, storeKind == .persistent {
+                PreferenceDivider()
+                PreferenceActionRow(systemImage:"externaldrive.connected.to.line.below",title:"Hosted journal",detail:"Planner and history access while your devices are offline") {hostedMigrationRequest()}
             }
         }
     }

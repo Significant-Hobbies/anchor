@@ -1,0 +1,140 @@
+#if !os(watchOS)
+import Foundation
+import SwiftData
+import Testing
+@testable import AnchorCore
+
+@Suite("Hosted Anchor local-only materialization")
+@MainActor
+struct AnchorHostedReplicaApplierTests {
+    private func version(_ row: AnchorHostedRecord, payload: String? = nil) -> AnchorHostedVersionedRecord {
+        .init(
+            kind: row.kind, id: row.id, payload: payload ?? row.payload, version: UUID().uuidString.lowercased(),
+            modifiedAt: row.sourceModifiedAt)
+    }
+    private func rewrite(_ row: AnchorHostedRecord, _ edits: [String: Any]) throws -> AnchorHostedVersionedRecord {
+        var fields = try #require(JSONSerialization.jsonObject(with: Data(row.payload!.utf8)) as? [String: Any])
+        for (key, value) in edits { fields[key] = value }
+        return version(
+            row,
+            payload: String(
+                decoding: try JSONSerialization.data(
+                    withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self))
+    }
+
+    @Test func appliesSafeUpdatesAndRetainsPrivateContentsOnExactTombstone() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "replica.store")
+        let applier = try AnchorHostedReplicaApplier(replicaURL: url)
+        let context = applier.container.mainContext
+        let date = Date(timeIntervalSince1970: 1_000_000)
+        let project = Project(name: "Fixture project", notes: "PRIVATE_PROJECT", createdAt: date)
+        let block = PlanBlock(
+            projectID: project.id, title: "Fixture block", details: "PRIVATE_BLOCK", plannedStart: date,
+            plannedSeconds: 60)
+        let session = FocusSession(
+            goal: nil, intent: "Fixture focus", project: project, notes: "PRIVATE_SESSION", plannedSeconds: 60,
+            startedAt: date)
+        session.stateRaw = "finished"
+        session.runningSince = nil
+        session.endedAt = date.addingTimeInterval(60)
+        session.bankedSeconds = 60
+        context.insert(project)
+        context.insert(block)
+        context.insert(session)
+        try context.save()
+        let ledger = DayLedgerStore(storeURL: url, container: applier.container)
+        let actual = DayLedgerEntry(
+            title: "Actual fixture", start: date, end: date.addingTimeInterval(60), notes: "PRIVATE_ACTUAL")
+        try ledger.save(actual, replacing: nil)
+        let snapshot = try AnchorHostedProjection(container: applier.container, storeURL: url).snapshot()
+        let projectRow = try #require(snapshot.first { $0.kind == "project" })
+        let blockRow = try #require(snapshot.first { $0.kind == "planBlock" })
+        let sessionRow = try #require(snapshot.first { $0.kind == "focusSession" })
+        let actualRow = try #require(snapshot.first { $0.kind == "actualEntry" })
+        let updated = [
+            try rewrite(projectRow, ["name": "Hosted project"]),
+            try rewrite(blockRow, ["title": "Hosted block", "integrationProtection": "calendar"]),
+            try rewrite(sessionRow, ["intent": "Hosted intent"]), try rewrite(actualRow, ["title": "Hosted actual"]),
+        ]
+        try applier.apply(updated)
+        try applier.apply(updated)
+        let fresh = ModelContext(applier.container)
+        #expect(try fresh.fetch(FetchDescriptor<Project>()).first?.name == "Hosted project")
+        #expect(try fresh.fetch(FetchDescriptor<Project>()).first?.notes == "PRIVATE_PROJECT")
+        #expect(try fresh.fetch(FetchDescriptor<FocusSession>()).first?.notes == "PRIVATE_SESSION")
+        #expect(try fresh.fetch(FetchDescriptor<PlanBlock>()).first?.details == "PRIVATE_BLOCK")
+        #expect(try ledger.load().entries.first?.notes == "PRIVATE_ACTUAL")
+        let projected = try AnchorHostedProjection(container: applier.container, storeURL: url).snapshot()
+        #expect(
+            projected.first { $0.kind == "planBlock" }?.payload?.contains("\"integrationProtection\":\"calendar\"")
+                == true)
+        // A tombstone retains private contents in a local-only recovery domain.
+        let tombstone = AnchorHostedVersionedRecord(
+            kind: "planBlock", id: blockRow.id, payload: nil, version: UUID().uuidString.lowercased(), modifiedAt: 2)
+        try applier.apply([tombstone])
+        try applier.apply([tombstone])
+        #expect(try ModelContext(applier.container).fetch(FetchDescriptor<PlanBlock>()).isEmpty)
+        let privateRecovery = try AnchorContinuityRecords(container: applier.container).inspect(
+            in: .hostedPrivateRecovery
+        ) { $0.payloads }
+        #expect(privateRecovery.count == 1)
+        #expect(privateRecovery.values.contains { String(decoding: $0, as: UTF8.self).contains("PRIVATE_BLOCK") })
+        #expect(
+            !(try AnchorHostedProjection(container: applier.container, storeURL: url).snapshot()).contains {
+                $0.payload?.contains("PRIVATE_BLOCK") == true
+            })
+    }
+
+    @Test func createsReferencedHistoryAndStructuredContinuityFromCompleteReplicaAndRollsBackMalformedPage() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try AnchorStore.makeContainer(kind: .inMemory)
+        let sourceURL = root.appending(path: "source.store")
+        let date = Date(timeIntervalSince1970: 1_000_000)
+        let day = DailyChecklist.dateKey(for: date, timeZone: .gmt)
+        let goal = Goal(title: "Fixture goal")
+        let project = Project(name: "Fixture project")
+        let session = FocusSession(
+            goal: goal, intent: "Fixture focus", project: project, plannedSeconds: 60, startedAt: date)
+        session.stateRaw = "finished"
+        session.runningSince = nil
+        session.endedAt = date.addingTimeInterval(60)
+        session.bankedSeconds = 60
+        source.mainContext.insert(goal)
+        source.mainContext.insert(project)
+        source.mainContext.insert(session)
+        try source.mainContext.save()
+        let list = DailyChecklistStore(storeURL: sourceURL, container: source)
+        let item = try list.add("Measure fixture", kind: .number).items.last!
+        _ = try list.setNumber(0, itemID: item.id, on: day, now: { date }, timeZone: { .gmt })
+        let priorities = ThreeThingsStore(container: source)
+        let original = try #require(priorities.load(days: [day])[day])
+        _ = try priorities.saveTitles([0: "Three Things fixture"], from: original)
+        let rows = try AnchorHostedProjection(container: source, storeURL: sourceURL).snapshot()
+        let url = root.appending(path: "replica.store")
+        let applier = try AnchorHostedReplicaApplier(replicaURL: url)
+        try applier.apply(rows.reversed().map { version($0) })
+        let local = try #require(ModelContext(applier.container).fetch(FetchDescriptor<FocusSession>()).first)
+        #expect(local.goal?.id == goal.id)
+        #expect(local.project?.id == project.id)
+        #expect(
+            try DailyChecklistStore(storeURL: url, container: applier.container).load().items.first?.number(on: day)
+                == 0)
+        #expect(
+            try ThreeThingsStore(container: applier.container).load(days: [day])[day]?.things[0]?.title
+                == "Three Things fixture")
+        let projectRow = try #require(rows.first { $0.kind == "project" })
+        let malformed = AnchorHostedVersionedRecord(
+            kind: "focusSession", id: session.id.uuidString.lowercased(), payload: "{}",
+            version: UUID().uuidString.lowercased(), modifiedAt: 2)
+        #expect(throws: AnchorHostedReplicaApplier.ApplyError.invalidRecord) {
+            try applier.apply([try rewrite(projectRow, ["name": "Must rollback"]), malformed])
+        }
+        #expect(try ModelContext(applier.container).fetch(FetchDescriptor<Project>()).first?.name == "Fixture project")
+    }
+}
+#endif

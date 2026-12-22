@@ -10,6 +10,7 @@ public struct TodayScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.anchorHostedReplicaMode) private var hostedReplica
     @Query(sort: \PlanBlock.plannedStart) private var blocks: [PlanBlock]
 
     @State private var checklist: DailyChecklist?
@@ -464,12 +465,14 @@ public struct TodayScreen: View {
     }
 
     private func refresh() {
-        do {
-            // Use the same recurring-block materialization as Schedule and Focus.
-            try DayPlanService(context: ModelContext(context.container)).materialize(day: Date())
-            scheduleNotice = nil
-        } catch {
-            scheduleNotice = "Schedule couldn’t refresh."
+        if !hostedReplica {
+            do {
+                // Use the same recurring-block materialization as Schedule and Focus.
+                try DayPlanService(context: ModelContext(context.container)).materialize(day: Date())
+                scheduleNotice = nil
+            } catch {
+                scheduleNotice = "Schedule couldn’t refresh."
+            }
         }
         loadRecordedSchedule()
         loadChecklist()

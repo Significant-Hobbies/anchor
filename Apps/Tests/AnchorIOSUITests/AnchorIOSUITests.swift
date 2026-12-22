@@ -6,6 +6,28 @@ final class AnchorIOSUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testHostedReplicaSurfacesRenderUsingSyntheticLocalStore() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_HOSTED_FIXTURE"] = "1"
+        app.launchEnvironment["ANCHOR_DEMO_DATA"] = "1"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Hosted journal is synced."].waitForExistence(timeout: 10))
+        let tabs = app.segmentedControls["anchor.hosted.tabs"]
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        for tab in ["Today", "Focus", "Schedule", "Checklist", "Analysis"] {
+            let button = tabs.buttons[tab]
+            XCTAssertTrue(button.waitForExistence(timeout: 4))
+            button.tap()
+            if tab == "Focus" { XCTAssertTrue(app.buttons["Start focusing"].waitForExistence(timeout: 4)) }
+            if tab == "Schedule" { XCTAssertTrue(app.buttons["Add block"].waitForExistence(timeout: 4)) }
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = "Hosted Anchor \(tab)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     func testDayBriefKeepsTodayAndTomorrowSeparateAndOpensSchedule() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-day-brief-\(UUID().uuidString).store"

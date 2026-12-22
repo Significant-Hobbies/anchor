@@ -1,0 +1,208 @@
+#if !os(watchOS)
+import Foundation
+import Testing
+@testable import AnchorCore
+
+@Suite("Hosted Anchor per-device durable replication")
+@MainActor
+struct AnchorHostedReplicaLedgerTests {
+    private let owner = String(repeating: "a", count: 64)
+    private func uuid() -> String { UUID().uuidString.lowercased() }
+    private func row(kind: String = "savedTag", id: String, payload: String?, modifiedAt: Int64)
+        -> AnchorHostedVersionedRecord
+    {
+        AnchorHostedVersionedRecord(kind: kind, id: id, payload: payload, version: uuid(), modifiedAt: modifiedAt)
+    }
+    private func fixtureURL() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "replica.json")
+    }
+
+    @Test func exactStageAndActivationRecoverWithSameReservation() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        let id = uuid()
+        let snapshot = [try AnchorHostedRecord(kind: "savedTag", id: id, fields: ["name": "Fixture"])]
+        var ledger = try AnchorHostedReplicaLedger(
+            url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: snapshot)
+        let pending = try #require(try ledger.reserveStageBatch())
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(try ledger.reserveStageBatch() == pending)
+        let record = row(id: id, payload: snapshot[0].payload, modifiedAt: 0)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.inconsistentReceipt) {
+            try ledger.acceptStage(.init(records: [record], sequence: 2))
+        }
+        try ledger.acceptStage(.init(records: [record], sequence: 1))
+        #expect(try ledger.reserveStageBatch() == nil)
+        let manifest = try ledger.reserveActivation()
+        #expect(manifest.count == 1)
+        #expect(manifest.digest == AnchorHostedProjection.manifest(snapshot))
+        try ledger.suspend()
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        try ledger.resumeAfterVerifiedAuthority(epoch: epoch, active: true, nativeAllowed: true)
+        #expect(ledger.phase == .active)
+        #expect(ledger.cursor == 0)
+        #expect(ledger.version(kind: "savedTag", id: id) == record.version)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.identityMismatch) {
+            try AnchorHostedReplicaLedger(
+                url: url, ownerFingerprint: String(repeating: "b", count: 64), epoch: epoch, frozenSnapshot: nil)
+        }
+    }
+
+    @Test func outboxAndFeedCrashRecoverWithoutRewritingNewerReceipt() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        let id = uuid()
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let first = row(id: id, payload: #"{"name":"First"}"#, modifiedAt: 1)
+        let firstPage = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 1, record: first)], nextCursor: 1, hasMore: false)
+        try ledger.reservePage(firstPage)
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(ledger.cursor == 0)
+        #expect(ledger.pendingPage == firstPage)
+        #expect(try ledger.pendingPageRecords() == [first])
+        try ledger.acceptBootstrapPage(firstPage)
+        #expect(ledger.bootstrapReady)
+        #expect(try ledger.bootstrapRecords() == [first])
+        try ledger.acceptBootstrapApplied()
+        let mutation = AnchorHostedReplicaMutation(
+            kind: "savedTag", id: id, expectedVersion: first.version, payload: #"{"name":"Edited"}"#)
+        let pending = try ledger.reserveCommit([mutation])
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(try ledger.reserveCommit([mutation]) == pending)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.pendingRequest) {
+            try ledger.reserveCommit([.init(kind: "savedTag", id: uuid(), expectedVersion: nil, payload: nil)])
+        }
+        let edited = row(id: id, payload: mutation.payload, modifiedAt: 3)
+        try ledger.acceptCommit(.init(records: [edited], sequence: 3))
+        #expect(ledger.cursor == 1)
+        let intervening = row(id: id, payload: #"{"name":"Earlier"}"#, modifiedAt: 2)
+        let nextPage = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 2, record: intervening), .init(sequence: 3, record: edited)], nextCursor: 3,
+            hasMore: false)
+        try ledger.reservePage(nextPage)
+        #expect(try ledger.pendingPageRecords().isEmpty)
+        try ledger.acceptAppliedPage(nextPage)
+        #expect(ledger.cursor == 3)
+        #expect(ledger.version(kind: "savedTag", id: id) == edited.version)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.inconsistentReceipt) {
+            try ledger.reserveCommit([mutation])
+        }
+        try ledger.suspend()
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.identityMismatch) {
+            try ledger.resumeAfterVerifiedAuthority(epoch: epoch, active: true, nativeAllowed: false)
+        }
+        #expect(ledger.phase == .suspended)
+    }
+    @Test func bootstrapAcrossDependenciesAndSemanticReservationSurviveRestart() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        let parent = uuid()
+        let child = uuid()
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let dependent = row(kind: "distraction", id: child, payload: #"{"kindRaw":null}"#, modifiedAt: 1)
+        let first = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 1, record: dependent)], nextCursor: 1, hasMore: true)
+        try ledger.reservePage(first)
+        try ledger.acceptBootstrapPage(first)
+        #expect(!ledger.bootstrapReady)
+        #expect(!ledger.bootstrapComplete)
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let parentRecord = row(kind: "focusSession", id: parent, payload: #"{"intent":"Fixture"}"#, modifiedAt: 2)
+        let second = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 2, record: parentRecord)], nextCursor: 2, hasMore: false)
+        try ledger.reservePage(second)
+        try ledger.acceptBootstrapPage(second)
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(ledger.bootstrapReady)
+        #expect(Set(try ledger.bootstrapRecords().map(\.id)) == Set([parent, child]))
+        try ledger.acceptBootstrapApplied()
+        #expect(ledger.bootstrapComplete)
+        let id = uuid()
+        let args: [String: Any] = [
+            "action": "start_focus", "requestId": id, "confirm": true, "sessionID": uuid(),
+            "expectedTimerVersion": uuid(), "minutes": 1, "intent": "Fixture",
+        ]
+        let pending = try ledger.reserveSemantic(name: "anchor_hosted_timer_command", arguments: args)
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(ledger.pendingSemantic == pending)
+        #expect(try ledger.reserveSemantic(name: pending.name, arguments: args) == pending)
+        let timer = row(kind: "timerState", id: "active", payload: #"{"capturePending":false}"#, modifiedAt: 3)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.inconsistentReceipt) {
+            try ledger.acceptSemantic(
+                .init(state: "applied", records: [timer], sequence: 3, logicalTimer: true, deviceEffectsConfirmed: true)
+            )
+        }
+        try ledger.acceptSemantic(
+            .init(state: "applied", records: [timer], sequence: 3, logicalTimer: true, deviceEffectsConfirmed: false))
+        #expect(ledger.version(kind: "timerState", id: "active") == nil)
+        let applied = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 3, record: timer)], nextCursor: 3, hasMore: false)
+        try ledger.reservePage(applied)
+        #expect(try ledger.pendingPageRecords() == [timer])
+        try ledger.acceptAppliedPage(applied)
+        #expect(ledger.version(kind: "timerState", id: "active") == timer.version)
+    }
+
+    @Test func recoversCommittedLocalDraftWhenOutboxReservationWasNotYetWritten() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        let id = uuid()
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let old = row(id: id, payload: #"{"name":"Before","tintIndex":0}"#, modifiedAt: 1)
+        let page = AnchorHostedReplicaPage(changes: [.init(sequence: 1, record: old)], nextCursor: 1, hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptBootstrapPage(page)
+        try ledger.acceptBootstrapApplied()
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let local = try AnchorHostedRecord(kind: "savedTag", id: id, fields: ["tintIndex": 0, "name": "After"])
+        let recovered = try ledger.nativeMutations(snapshot: [local])
+        #expect(recovered.count == 1)
+        #expect(recovered[0].expectedVersion == old.version)
+        let request = try ledger.reserveCommit(recovered)
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(try ledger.nativeMutations(snapshot: [local]) == request.mutations)
+        #expect(try ledger.reserveCommit(recovered) == request)
+    }
+    @Test func onlyUnactivatedStagingReservationCanRecoverToDistinctDeviceGrant() throws {
+        let old = fixtureURL()
+        let new = fixtureURL()
+        let other = fixtureURL()
+        defer {
+            for url in [old, new, other] { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        }
+        let epoch = uuid()
+        let first = String(repeating: "b", count: 64)
+        let second = String(repeating: "c", count: 64)
+        let snapshot = [
+            try AnchorHostedRecord(
+                kind: "timerState", id: "active",
+                fields: ["activeSessionID": NSNull(), "planBlockID": NSNull(), "capturePending": false])
+        ]
+        let ledger = try AnchorHostedReplicaLedger(
+            url: old, ownerFingerprint: owner, epoch: epoch, deviceID: first, frozenSnapshot: snapshot)
+        let pending = try #require(try ledger.reserveStageBatch())
+        try AnchorHostedReplicaLedger.recoverStaging(
+            from: old, to: new, ownerFingerprint: owner, epoch: epoch, oldDeviceID: first, newDeviceID: second)
+        let recovered = try AnchorHostedReplicaLedger(
+            url: new, ownerFingerprint: owner, epoch: epoch, deviceID: second, frozenSnapshot: nil)
+        #expect(try recovered.reserveStageBatch() == pending)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.identityMismatch) {
+            try AnchorHostedReplicaLedger(
+                url: new, ownerFingerprint: owner, epoch: epoch, deviceID: first, frozenSnapshot: nil)
+        }
+        let record = row(kind: "timerState", id: "active", payload: snapshot[0].payload, modifiedAt: 0)
+        try recovered.acceptStage(.init(records: [record], sequence: 1))
+        _ = try recovered.reserveActivation()
+        try recovered.acceptActivation(confirmedEpoch: epoch)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.identityMismatch) {
+            try AnchorHostedReplicaLedger.recoverStaging(
+                from: new, to: other, ownerFingerprint: owner, epoch: epoch, oldDeviceID: second, newDeviceID: first)
+        }
+    }
+}
+#endif

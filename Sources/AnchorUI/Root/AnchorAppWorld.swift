@@ -40,6 +40,7 @@ public final class AnchorAppWorld {
     #if os(macOS)
     private let machineActivityMonitor: MachineActivityMonitor
     @ObservationIgnored private var deviceCommandPollTask: Task<Void, Never>?
+    @ObservationIgnored private var backgroundPlannerReminderTask: Task<Void, Never>?
     #endif
 
     public init(persistenceMode: PersistenceMode = .automatic) {
@@ -113,7 +114,7 @@ public final class AnchorAppWorld {
         }
         if storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
            PlannerStartReminder.allowsSystemScheduling() {
-            Task { [weak self] in
+            backgroundPlannerReminderTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))
                     guard let self else { return }
@@ -179,6 +180,21 @@ public final class AnchorAppWorld {
         deviceExecution?.accountChanged()
         stopRenewal()
         if renewalPhase == .active { startRenewal() }
+    }
+
+    public var canPrepareHostedMigration: Bool {
+        storeKind == .persistent && !DemoData.isRequested && !CloudKitSchemaSeed.isRequested &&
+            iCloudStatus?.canPrepareHostedMigration == true && !controller.hasSession && !controller.isCapturing && !controller.hasCaptureDraft && !container.mainContext.hasChanges
+    }
+
+    public func prepareHostedMigrationSource() throws {
+        guard canPrepareHostedMigration else {throw CocoaError(.fileWriteUnknown)}
+        suspendConnectedAccess()
+        #if os(macOS)
+        machineActivityMonitor.stop()
+        backgroundPlannerReminderTask?.cancel()
+        backgroundPlannerReminderTask=nil
+        #endif
     }
 
     public func suspendConnectedAccess() {
@@ -318,6 +334,7 @@ private final class MachineActivityMonitor {
     }
 
     deinit { task?.cancel() }
+    func stop() {task?.cancel();task=nil}
 
     private func sample(at timestamp: Date = Date()) {
         guard let controller else { return }

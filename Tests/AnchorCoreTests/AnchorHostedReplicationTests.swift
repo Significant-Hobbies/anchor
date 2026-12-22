@@ -1,0 +1,96 @@
+#if !os(watchOS)
+import Foundation
+import PersonalSyncKit
+import Testing
+@testable import AnchorCore
+
+@Suite("Anchor hosted signed transport recovery")
+@MainActor
+struct AnchorHostedReplicationTests {
+    actor Transport: AnchorHostedTransport {
+        enum Reply: Sendable {
+            case success(Data)
+            case lost
+        }
+        let current: HostedJournalAuthority
+        var replies: [Reply]
+        var sent: [Data] = []
+        init(current: HostedJournalAuthority, replies: [Reply]) {
+            self.current = current
+            self.replies = replies
+        }
+        func authority() async throws -> HostedJournalAuthority { current }
+        func request(_ operation: HostedJournalOperation, payload: Data, confirmed: Bool) async throws -> Data {
+            sent.append(payload)
+            guard !replies.isEmpty else { throw HostedJournalError.invalidResponse }
+            switch replies.removeFirst() {
+            case .lost: throw HostedJournalError.networkUnavailable
+            case .success(let data): return data
+            }
+        }
+        func requests() -> [Data] { sent }
+    }
+    private func authority(epoch: String) throws -> HostedJournalAuthority {
+        try JSONDecoder().decode(
+            HostedJournalAuthority.self,
+            from: JSONSerialization.data(withJSONObject: [
+                "epoch": epoch, "state": "active", "consentRevision": 2, "nativeRevision": 1, "sequence": 2,
+                "mcpAllowed": true, "nativeAllowed": true,
+            ]))
+    }
+    @Test func lostSemanticAcknowledgmentRetriesExactSignedBytesAndImportsOnlyConfirmedFeed() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "ledger.json")
+        let epoch = UUID().uuidString.lowercased()
+        let owner = String(repeating: "a", count: 64)
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let timer = AnchorHostedVersionedRecord(
+            kind: "timerState", id: "active",
+            payload: #"{"activeSessionID":null,"planBlockID":null,"capturePending":false}"#,
+            version: UUID().uuidString.lowercased(), modifiedAt: 1)
+        let initial = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 1, record: timer)], nextCursor: 1, hasMore: false)
+        try ledger.reservePage(initial)
+        try ledger.acceptBootstrapPage(initial)
+        try ledger.acceptBootstrapApplied()
+        let sessionID = UUID().uuidString.lowercased()
+        let requestID = UUID().uuidString.lowercased()
+        let updated = AnchorHostedVersionedRecord(
+            kind: "timerState", id: "active",
+            payload: #"{"activeSessionID":"\#(sessionID)","planBlockID":null,"capturePending":false}"#,
+            version: UUID().uuidString.lowercased(), modifiedAt: 2)
+        let receipt = AnchorHostedReplicaLedger.SemanticReceipt(
+            state: "applied", records: [updated], sequence: 2, logicalTimer: true, deviceEffectsConfirmed: false)
+        let page = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 2, record: updated)], nextCursor: 2, hasMore: false)
+        let transport = Transport(
+            current: try authority(epoch: epoch),
+            replies: [.lost, .success(try JSONEncoder().encode(receipt)), .success(try JSONEncoder().encode(page))])
+        var engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        let args: [String: Any] = [
+            "action": "start_focus", "requestId": requestID, "confirm": true, "sessionID": sessionID,
+            "expectedTimerVersion": timer.version, "minutes": 25, "intent": "Fixture",
+        ]
+        do {
+            _ = try await engine.semantic(name: "anchor_hosted_timer_command", arguments: args, confirmed: false)
+            Issue.record("Unconfirmed semantic action was sent")
+        } catch { #expect(await transport.requests().isEmpty) }
+        do {
+            _ = try await engine.semantic(name: "anchor_hosted_timer_command", arguments: args, confirmed: true)
+            Issue.record("Expected lost acknowledgment")
+        } catch { #expect(ledger.pendingSemantic != nil) }
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        #expect(try await engine.retryPendingSemantic() == receipt)
+        let sent = await transport.requests()
+        #expect(sent.count == 2)
+        #expect(sent[0] == sent[1])
+        #expect(ledger.version(kind: "timerState", id: "active") == timer.version)
+        var materialized: [AnchorHostedVersionedRecord] = []
+        #expect(try await engine.pullNext(apply: { materialized += $0 }) == false)
+        #expect(materialized == [updated])
+        #expect(ledger.version(kind: "timerState", id: "active") == updated.version)
+    }
+}
+#endif
