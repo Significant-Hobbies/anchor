@@ -286,7 +286,10 @@ struct DayTimetable: View {
         return Button { if interaction.acceptsTap { actuals.edit(item) } } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 3) {
-                    Image(systemName: category.calendarSymbol(for: item.title)).font(.caption2).accessibilityHidden(true)
+                    Image(systemName: category.calendarSymbol(for: item.title))
+                        .font(.caption2)
+                        .foregroundStyle(category.calendarTint(in: theme))
+                        .accessibilityHidden(true)
                     Text(item.title)
                         .font(calendarEntryTitleFont(height: height, compact: compact))
                         .lineLimit(height < 56 ? 1 : 2)
@@ -306,8 +309,8 @@ struct DayTimetable: View {
             .padding(.vertical, height < 38 ? 0 : Space.xxs)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.leading, Space.xxs)
-            .foregroundStyle(Color.black.opacity(0.91))
-            .background(category.calendarColor, in: .rect(cornerRadius: Radius.sm))
+            .foregroundStyle(theme.textPrimary.opacity(0.91))
+            .background { CalendarCardBackground(category: category) }
 
         }
         .help(category.rawValue.capitalized)
@@ -641,9 +644,14 @@ private struct TimetableBlockCard: View {
                     CalendarCheckButton(block: block, data: actuals, rowHeight: height < 38 ? height : compact && height < 56 ? 18 : nil,
                                         showsLabel: !compact && height >= 38 && block.plannedEnd <= Date(), acceptsTap: { interaction.acceptsTap })
                     Button { if interaction.acceptsTap { showsActions = true } } label: {
-                        Label(block.title, systemImage: category.calendarSymbol(for: block.title))
+                        Label {
+                            Text(block.title)
+                        } icon: {
+                            Image(systemName: category.calendarSymbol(for: block.title))
+                                .foregroundStyle(category.calendarTint(in: theme))
+                        }
                             .font(calendarEntryTitleFont(height: height, compact: compact))
-                            .foregroundStyle(Color.black.opacity(0.91))
+                            .foregroundStyle(theme.textPrimary.opacity(0.91))
                             .lineLimit(height < 56 ? 1 : 2)
                             .multilineTextAlignment(.leading)
                             .inlineSlotTime(SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd),
@@ -659,7 +667,7 @@ private struct TimetableBlockCard: View {
                 }
                 if height >= (compact ? 38 : 56) {
                     SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
-                        .foregroundStyle(Color.black.opacity(0.76))
+                        .foregroundStyle(theme.textPrimary.opacity(0.76))
                 }
                 if height >= 92 {
                     metaLine
@@ -672,7 +680,7 @@ private struct TimetableBlockCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             Button { if interaction.acceptsTap { showsActions = true } } label: {
-                RoundedRectangle(cornerRadius: Radius.sm).fill(category.calendarColor)
+                CalendarCardBackground(category: category)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHidden(true)
         }
@@ -687,7 +695,7 @@ private struct TimetableBlockCard: View {
                 ).allowsHitTesting(false)
         }
         .help(category.rawValue.capitalized)
-        .foregroundStyle(Color.black.opacity(0.91))
+        .foregroundStyle(theme.textPrimary.opacity(0.91))
         .opacity(cardOpacity)
         .popover(isPresented: $showsActions, arrowEdge: actionsArrow) {
             VStack(alignment: .leading, spacing: Space.xxs) {
@@ -735,7 +743,7 @@ private struct TimetableBlockCard: View {
     private var actionsButton: some View {
         Button { if interaction.acceptsTap { showsActions = true } } label: {
             Image(systemName: "ellipsis")
-                .foregroundStyle(Color.black.opacity(0.72))
+                .foregroundStyle(theme.textPrimary.opacity(0.72))
                 .frame(width: 32, height: 32)
                 .contentShape(.rect)
         }
@@ -772,7 +780,7 @@ private struct TimetableBlockCard: View {
             }
         }
         .font(.caption2)
-        .foregroundStyle(Color.black.opacity(0.76))
+        .foregroundStyle(theme.textPrimary.opacity(0.76))
         .lineLimit(1)
     }
 
@@ -820,8 +828,7 @@ private struct TimetableBlockCard: View {
     private var cardOpacity: Double {
         guard dimsFinished else { return 1 }
         return switch block.state {
-        case .completed: 0.62
-        case .skipped, .moved: 0.45
+        case .completed, .skipped, .moved: 0.83
         default: 1
         }
     }

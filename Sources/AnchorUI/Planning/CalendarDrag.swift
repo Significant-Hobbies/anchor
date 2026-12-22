@@ -17,6 +17,7 @@ final class CalendarEntryInteraction {
 }
 
 struct CalendarEntryGesture: ViewModifier {
+    @Environment(\.anchorTheme) private var theme
     let interaction: CalendarEntryInteraction
     var startInset: CGFloat = 0
     let commit: (CGPoint, Bool, Bool) -> Void
@@ -48,11 +49,15 @@ struct CalendarEntryGesture: ViewModifier {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                Image(systemName: "arrow.up.and.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .padding(.horizontal, 5)
-                    .offset(y: resizing ? previewHeight - frame.screen.height : 0)
-                    .allowsHitTesting(false)
+                VStack(spacing: 2) {
+                    Capsule().frame(width: 10, height: 1.3)
+                    Capsule().frame(width: 10, height: 1.3)
+                }
+                .foregroundStyle(theme.textPrimary.opacity(resizing ? 0.85 : 0.47))
+                .frame(width: 21, height: 12)
+                .offset(y: resizing ? previewHeight - frame.screen.height : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             .offset(x: drag.map { resizing ? 0 : $0.translation.width } ?? 0,
                     y: drag.map { resizing ? 0 : $0.translation.height } ?? 0)
