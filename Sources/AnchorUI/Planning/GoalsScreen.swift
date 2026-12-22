@@ -5,7 +5,50 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Share suggestions between the timetable, review and checklist. Only one
+/// inference runs at a time, even when many rows become visible together.
+@MainActor @Observable final class GoalSuggestions {
+    private var results: [String: GoalLink] = [:]
+    @ObservationIgnored private var pending: [String] = []
+    @ObservationIgnored private var processing = false
+    private var outcomes: [String] = []
+    @ObservationIgnored private var latest = QuarterGoals()
+
+    func link(_ title: String, in goals: QuarterGoals) -> GoalLink {
+        let base = goals.link(title)
+        guard base == .review, !goals.isManual(title),
+              outcomes == Pillar.allCases.map({ goals[$0].outcome }) else { return base }
+        return results[title] ?? base
+    }
+
+    func request(_ title: String, in goals: QuarterGoals) async {
+        guard !goals.isEmpty, goals.link(title) == .review, !goals.isManual(title),
+              TaggingService.availability.isAvailable else { return }
+        latest = goals
+        let current = Pillar.allCases.map { goals[$0].outcome }
+        if outcomes != current {
+            outcomes = current
+            results.removeAll()
+            pending.removeAll()
+        }
+        guard results[title] == nil, !pending.contains(title), pending.count < 256 else { return }
+        pending.append(title)
+        guard !processing else { return }
+        processing = true
+        defer { processing = false }
+        while !pending.isEmpty {
+            let next = pending.removeFirst()
+            let snapshot = outcomes
+            let result = await TaggingService().suggestPillar(title: next, goals: latest)
+            guard snapshot == outcomes else { continue }
+            if results.count >= 512 { results.removeAll() }
+            results[next] = result
+        }
+    }
+}
+
 extension EnvironmentValues {
+    @Entry var goalSuggestions: GoalSuggestions?
     @Entry var quarterGoals = QuarterGoals()
 }
 
@@ -24,6 +67,7 @@ extension Pillar {
 struct GoalBadge: View {
     @Environment(\.quarterGoals) private var goals
     @Environment(\.anchorTheme) private var theme
+    @Environment(\.goalSuggestions) private var suggestions
     let title: String
     var pillar: Pillar?
 
@@ -32,7 +76,7 @@ struct GoalBadge: View {
         self.pillar = pillar
     }
 
-    private var link: GoalLink { pillar.map(GoalLink.goal) ?? goals.link(title) }
+    private var link: GoalLink { pillar.map(GoalLink.goal) ?? suggestions?.link(title, in: goals) ?? goals.link(title) }
 
     @Environment(\.colorScheme) private var scheme
 
@@ -57,6 +101,13 @@ struct GoalBadge: View {
             .padding(.horizontal, 7).padding(.vertical, 3)
             .foregroundStyle(tint).background(tint.opacity(0.12), in: .rect(cornerRadius: 6))
             .help(link.label)
+            .task(id: [title] + Pillar.allCases.map { goals[$0].outcome }) {
+                guard pillar == nil, let suggestions, !goals.isEmpty,
+                      goals.link(title) == .review, !goals.isManual(title) else { return }
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                Task { await suggestions.request(title, in: goals) }
+            }
     }
 }
 
@@ -68,6 +119,7 @@ private struct GoalActivity: Identifiable {
 }
 
 struct GoalsScreen: View {
+    @Environment(\.goalSuggestions) private var suggestions
     @Environment(\.quarterGoals) private var goals
     @Environment(\.modelContext) private var context
     @Environment(\.anchorTheme) private var theme
@@ -273,7 +325,7 @@ struct GoalsScreen: View {
             let title = session.intent.isEmpty ? session.goal?.title ?? "Focus" : session.intent
             result.append(.init(title: title, source: "Focus", date: session.startedAt))
         }
-        return result.filter { !needsReview || goals.link($0.title) == .review }.sorted { $0.date > $1.date }
+        return result.filter { !needsReview || (suggestions?.link($0.title, in: goals) ?? goals.link($0.title)) == .review }.sorted { $0.date > $1.date }
     }
 
     private func reload() {

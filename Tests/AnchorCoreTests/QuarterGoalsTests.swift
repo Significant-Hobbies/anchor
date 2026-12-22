@@ -4,7 +4,7 @@ import Testing
 @testable import AnchorCore
 
 struct QuarterGoalsTests {
-    @MainActor @Test func correctionsAndOutcomesSurviveFreshContext() throws {
+    @MainActor @Test func correctionsAndOutcomesSurviveFreshContext() async throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         func read() throws -> QuarterGoals {
             try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
@@ -16,6 +16,11 @@ struct QuarterGoalsTests {
         }
         try QuarterGoals.correct("Gym", to: .unrelated, in: container)
         #expect(try read().link("  GYM ") == .unrelated)
+        let rules = TaggingService(allowsOnDeviceModel: false)
+        let corrected = try read()
+        #expect(await rules.suggestPillar(title: "Gym", goals: corrected) == .unrelated)
+        #expect(await rules.suggestPillar(title: "Open time", goals: corrected) == .review)
+        #expect(await rules.suggestPillar(title: "SQL", goals: corrected) == .goal(.learning))
         #expect(try read()[.learning] == goal)
         try QuarterGoals.correct("gym", to: nil, in: container)
         #expect(try read().link("Gym") == .goal(.fitness))

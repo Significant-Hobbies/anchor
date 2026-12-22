@@ -450,6 +450,7 @@ public struct RootView: View {
     @AppStorage("anchor.product-tour.seen.v4") private var unifiedOnboardingSeen = false
     private var calendarVisibility = CalendarBlockVisibility()
     @AppStorage(PlannerStartReminder.leadKey) private var localReminderLead = PlannerStartReminder.defaultLead
+    @State private var goalSuggestions = GoalSuggestions()
     @Query(QuarterGoals.descriptor) private var goalRecords: [AnchorContinuityRecord]
     @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
     private var reminderLead: Int {
@@ -487,6 +488,7 @@ public struct RootView: View {
                 appShell
             }
         }
+        .environment(\.goalSuggestions, goalSuggestions)
         .environment(\.quarterGoals, QuarterGoals(records: goalRecords))
         .safeAreaInset(edge: .top) {
             if let warning = AnchorStore.privateNoteStorageWarning {
