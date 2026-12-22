@@ -244,6 +244,16 @@ struct AnchorNativeExecutionAdapterTests {
         context.insert(project); context.insert(tag); context.insert(goal); context.insert(session); context.insert(distraction)
         context.insert(SavedTag(name: "Another tag"))
         try context.save()
+        let block = PlanBlock(title: "Fixture block", details: "PRIVATE-BLOCK-DETAILS", plannedStart: .now, plannedSeconds: 300)
+        let template = ScheduleTemplate(title: "Fixture template", details: "PRIVATE-TEMPLATE-DETAILS", startMinutesFromMidnight: 60, plannedSeconds: 300)
+        let completion = HabitCompletion(habitID: template.id, day: .now)
+        let confirmation = DayPlanConfirmation(day: .now, decision: .usual, baselineRevision: "PRIVATE-BASELINE")
+        let preferences = AnchorPreferences()
+        let machine = MachineActivityDay(day: .now, activeSeconds: 10, trackedSeconds: 5)
+        let divergence = DivergenceEvent(blockID: block.id, kind: .unknown, note: "PRIVATE-DIVERGENCE-NOTE")
+        context.insert(block); context.insert(template); context.insert(completion); context.insert(confirmation)
+        context.insert(preferences); context.insert(machine); context.insert(divergence)
+        try context.save()
         let tool = "anchor_get_native_records"
         func exact(_ kind: String, _ id: UUID) throws -> [String: Any] {
             let outcome = call(fixture, try json(["kind": kind, "id": id.uuidString]), tool: tool)
@@ -262,6 +272,10 @@ struct AnchorNativeExecutionAdapterTests {
         #expect(try exact("distraction", distraction.id)["id"] as? String == distraction.id.uuidString)
         #expect(try exact("project", project.id)["id"] as? String == project.id.uuidString)
         #expect(try exact("goal", goal.id)["id"] as? String == goal.id.uuidString)
+        let remainingKinds: [(String, UUID)] = [("planBlock", block.id), ("scheduleTemplate", template.id),
+            ("habitCompletion", completion.id), ("dayPlanConfirmation", confirmation.id), ("preferences", preferences.id),
+            ("machineActivityDay", machine.id), ("divergenceEvent", divergence.id)]
+        for (kind, id) in remainingKinds { #expect(try exact(kind, id)["id"] as? String == id.uuidString) }
         let page = try read(call(fixture, try json(["kind": "savedTag", "limit": 1]), tool: tool))
         #expect((page["records"] as? [[String: Any]])?.count == 1)
         #expect(page["nextOffset"] as? Int == 1)
@@ -276,6 +290,16 @@ struct AnchorNativeExecutionAdapterTests {
         #expect(call(fixture, try json(["kind": "savedTag", "limit": 21]), tool: tool) == .rejected("invalid_arguments"))
         #expect(call(fixture, try json(["kind": "distraction", "id": distraction.id.uuidString, "notes": true]), tool: tool) == .rejected("invalid_arguments"))
         #expect(call(fixture, try json(["kind": "behaviorProfile"]), tool: tool) == .rejected("invalid_arguments"))
+        for index in 0..<20 { context.insert(SavedTag(name: "Long \(index) " + String(repeating: "x", count: 1_200))) }
+        let huge = SavedTag(name: String(repeating: "x", count: 12_000))
+        try context.save()
+        let bounded = try read(call(fixture, try json(["kind": "savedTag", "limit": 20]), tool: tool))
+        let returned = try #require((bounded["records"] as? [[String: Any]])?.count)
+        #expect(returned > 0 && returned < 20)
+        #expect(bounded["nextOffset"] as? Int == returned)
+        context.insert(huge)
+        try context.save()
+        #expect(call(fixture, try json(["kind": "savedTag", "id": huge.id.uuidString]), tool: tool) == .rejected("protected_record"))
         tag.name = "Unsaved"
         #expect(call(fixture, try json(["kind": "savedTag"]), tool: tool) == .rejected("unsaved_local_edits"))
         context.rollback()
@@ -312,6 +336,23 @@ struct AnchorNativeExecutionAdapterTests {
         _ = try applied(call(fixture, try command(.setThreeThingTitle, args: ["dayKey": isoDay, "slot": 0, "title": "", "expectedVersion": finalVersion])))
         #expect(try store.load(days: [day])[day]?.things.isEmpty == true)
         #expect(call(fixture, try json(["day": "2026-02-30"]), tool: "anchor_get_three_things") == .rejected("invalid_arguments"))
+        #expect(AnchorNativeRecords.nativeDayKey("2026-01-05") == "2026-1-5")
+        let sample = ThreeThingsDay(dateKey: "2026-1-5")
+        #expect(AnchorNativeRecords.threeThingsSnapshot(sample)["day"] as? String == "2026-01-05")
+        let tomorrowDate = try #require(Calendar.current.date(byAdding: .day, value: 1, to: .now))
+        let tomorrow = DailyChecklist.dateKey(for: tomorrowDate)
+        let tomorrowParts = tomorrow.split(separator: "-").compactMap { Int($0) }
+        let tomorrowISO = String(format: "%04d-%02d-%02d", tomorrowParts[0], tomorrowParts[1], tomorrowParts[2])
+        let tomorrowSnapshot = try read(call(fixture, try json(["day": tomorrowISO]), tool: "anchor_get_three_things"))
+        let tomorrowVersion = try #require(tomorrowSnapshot["version"] as? String)
+        _ = try applied(call(fixture, try command(.setThreeThingTitle, args: ["dayKey": tomorrowISO, "slot": 0,
+            "title": "Tomorrow priority", "expectedVersion": tomorrowVersion])))
+        let tomorrowChanged = try read(call(fixture, try json(["day": tomorrowISO]), tool: "anchor_get_three_things"))
+        let tomorrowChangedVersion = try #require(tomorrowChanged["version"] as? String)
+        let invalidComplete = call(fixture, try command(.setThreeThingDone, args: ["dayKey": tomorrowISO, "slot": 0,
+            "checked": true, "expectedVersion": tomorrowChangedVersion]))
+        guard case .rejected(let tomorrowCode, _) = invalidComplete else { throw AnchorCommandError.save }
+        #expect(tomorrowCode == "protected_record")
         let old = call(fixture, try command(.setThreeThingTitle, args: ["dayKey": "2020-01-01", "slot": 0, "title": "Old", "expectedVersion": version]))
         guard case .rejected(let oldCode, _) = old else { throw AnchorCommandError.save }
         #expect(oldCode == "protected_record")
@@ -341,6 +382,7 @@ struct AnchorNativeExecutionAdapterTests {
         let edit = try command(.updateSessionMetadata, args: ["sessionID": session.id.uuidString, "intent": "Revised",
             "projectID": project.id.uuidString, "tagIDStrings": [tag.id.uuidString], "expectedVersion": sessionVersion])
         _ = try applied(call(fixture, edit))
+        #expect(call(fixture, edit) == .indeterminate("execution_unconfirmed"))
         let fresh = ModelContext(fixture.container)
         let loaded = try #require(try fresh.fetch(FetchDescriptor<FocusSession>()).first)
         #expect(loaded.intent == "Revised" && loaded.project?.id == project.id && loaded.tagIDStrings == [tag.id.uuidString, "PRIVATE-LEGACY-TAG"])
@@ -349,6 +391,35 @@ struct AnchorNativeExecutionAdapterTests {
             "tagIDStrings": [], "expectedVersion": sessionVersion]))
         guard case .rejected(let staleCode, _) = stale else { throw AnchorCommandError.save }
         #expect(staleCode == "record_changed")
+        // Already-assigned archived metadata may be retained, but new
+        // archived assignments must be rejected.
+        project.archivedAt = .now
+        tag.archivedAt = .now
+        let otherProject = Project(name: "Other archived")
+        otherProject.archivedAt = .now
+        let otherTag = SavedTag(name: "Other archived tag")
+        otherTag.archivedAt = .now
+        context.insert(otherProject); context.insert(otherTag)
+        try context.save()
+        _ = try applied(call(fixture, try command(.updateSessionMetadata, args: ["sessionID": session.id.uuidString,
+            "intent": "Retain archived", "projectID": project.id.uuidString, "tagIDStrings": [tag.id.uuidString],
+            "expectedVersion": version("focusSession", session.id)])))
+        let badProject = call(fixture, try command(.updateSessionMetadata, args: ["sessionID": session.id.uuidString,
+            "intent": "No", "projectID": otherProject.id.uuidString, "tagIDStrings": [tag.id.uuidString],
+            "expectedVersion": version("focusSession", session.id)]))
+        guard case .rejected(let projectCode, _) = badProject else { throw AnchorCommandError.save }
+        #expect(projectCode == "reference_missing")
+        let badArchivedTag = call(fixture, try command(.updateSessionMetadata, args: ["sessionID": session.id.uuidString,
+            "intent": "No", "tagIDStrings": [otherTag.id.uuidString], "expectedVersion": version("focusSession", session.id)]))
+        guard case .rejected(let tagCode, _) = badArchivedTag else { throw AnchorCommandError.save }
+        #expect(tagCode == "reference_missing")
+        _ = try applied(call(fixture, try command(.updateSessionMetadata, args: ["sessionID": session.id.uuidString,
+            "intent": "", "tagIDStrings": [], "expectedVersion": version("focusSession", session.id)])))
+        let cleared = try #require(try ModelContext(fixture.container).fetch(FetchDescriptor<FocusSession>()).first)
+        #expect(cleared.project == nil && cleared.intent.isEmpty && cleared.tagIDStrings == ["PRIVATE-LEGACY-TAG"])
+        #expect(cleared.notes == "PRIVATE-SESSION-NOTE")
+        tag.archivedAt = nil
+        try context.save()
         let distractionVersion = try version("distraction", distraction.id)
         let update = try command(.updateDistractionMetadata, args: ["distractionID": distraction.id.uuidString,
             "tagIDStrings": [tag.id.uuidString], "distractionKind": "otherWork", "handled": true, "expectedVersion": distractionVersion])
@@ -358,11 +429,39 @@ struct AnchorNativeExecutionAdapterTests {
         #expect(loadedDistraction.kind == .otherWork && loadedDistraction.kindIsUserSet && loadedDistraction.kindConfidence == 1)
         #expect(loadedDistraction.isHandled && loadedDistraction.tagIDStrings == [tag.id.uuidString])
         #expect(loadedDistraction.privateNote == "PRIVATE-DISTRACTION-NOTE" && loadedDistraction.privateKeywords == ["PRIVATE-KEYWORD"])
+        _ = try applied(call(fixture, try command(.updateDistractionMetadata, args: ["distractionID": distraction.id.uuidString,
+            "tagIDStrings": [tag.id.uuidString], "handled": false, "expectedVersion": version("distraction", distraction.id)])))
+        let unhandled = try #require(try ModelContext(fixture.container).fetch(FetchDescriptor<Distraction>()).first)
+        #expect(!unhandled.isHandled && unhandled.kind == .otherWork && unhandled.kindIsUserSet && unhandled.kindConfidence == 1)
         let current = try version("distraction", distraction.id)
         let bad = call(fixture, try command(.updateDistractionMetadata, args: ["distractionID": distraction.id.uuidString,
             "tagIDStrings": [UUID().uuidString], "handled": false, "expectedVersion": current]))
         guard case .rejected(let badCode, _) = bad else { throw AnchorCommandError.save }
         #expect(badCode == "reference_missing")
+    }
+
+    @Test("Metadata commands refuse to edit running or paused sessions and their distractions")
+    func activeHistoryProtected() throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let context = fixture.container.mainContext
+        _ = try applied(call(fixture, try command(.start, args: ["intent": "Active fixture", "minutes": 10])))
+        let active = try #require(fixture.controller.session)
+        let distraction = Distraction(note: "Private", session: active)
+        context.insert(distraction)
+        try context.save()
+        for shouldPause in [false, true] {
+            if shouldPause { fixture.controller.pause() }
+            let metadata = call(fixture, try command(.updateSessionMetadata, args: ["sessionID": active.id.uuidString,
+                "intent": "Forbidden edit", "tagIDStrings": [], "expectedVersion": String(repeating: "a", count: 64)]))
+            let distractionMetadata = call(fixture, try command(.updateDistractionMetadata, args: ["distractionID": distraction.id.uuidString,
+                "tagIDStrings": [], "handled": true, "expectedVersion": String(repeating: "a", count: 64)]))
+            for result in [metadata, distractionMetadata] {
+                guard case .rejected(let code, _) = result else { throw AnchorCommandError.save }
+                #expect(code == "session_state_changed")
+            }
+            #expect(active.intent == "Active fixture" && !distraction.isHandled)
+        }
     }
 
 }
