@@ -140,6 +140,11 @@ the device refuses remote dismissal while any such draft exists.
 | set_three_thing_done | dayKey, slot, checked, expectedVersion | None |
 | update_session_metadata | sessionID, intent, tagIDStrings, expectedVersion | projectID |
 | update_distraction_metadata | distractionID, tagIDStrings, handled, expectedVersion | distractionKind |
+| add_checklist_item | itemID, dayKey, title, checklistKind, expectedVersion | None |
+| rename_checklist_item | itemID, dayKey, title, expectedVersion | None |
+| remove_checklist_item | itemID, dayKey, expectedVersion | None |
+| set_checklist_checked | itemID, dayKey, checked, expectedVersion | None |
+| set_checklist_number | itemID, dayKey, number (number or null), expectedVersion | None |
 
 The editable-field update commands take a full replacement for the listed
 fields. A missing projectID clears the project. Private details and behavior
@@ -159,6 +164,12 @@ change tags, handled state and an explicitly chosen category. Private note
 content, learned keywords, integration identities and unexposed legacy tag
 values remain private. An omitted project clears the project. An omitted
 distractionKind preserves the current classification and its lock.
+Checklist commands accept the complete structured-day snapshot version from
+`anchor_get_checklist`, an ISO `dayKey`, and a stable item UUID. Checkbox and
+number items follow the existing native edit date window and archival rules.
+Explicit null clears a numeric reading; zero is a valid reading. Removed item
+identities cannot be reused; previous readings and private notes stay archived.
+Text checklist items and notes remain private.
 
 ### Device execution fallback
 
@@ -175,7 +186,7 @@ is unknown or cannot be verified, quit and reopen Anchor before enabling
 execution again.
 
 The fallback supports `anchor_get_native_state`, `anchor_get_native_plan_block`
-by exact UUID, `anchor_get_native_records`, `anchor_get_three_things`, and
+by exact UUID, `anchor_get_native_records`, `anchor_get_three_things`, `anchor_get_checklist`, and
 `anchor_execute_command` using the preceding action and argument contracts. A native block read returns the committed millisecond
 `updatedAt` value as `expectedUpdatedAt` for later edits. It exposes the same
 planner metadata as direct iCloud, without private details or integration IDs.
@@ -195,7 +206,12 @@ contains `id`, a deterministic safe-projection SHA256 `version`, and allowlisted
 `data`. Exact reads reject ambiguous or missing IDs. An oversized page is
 shortened to the transport limit, with further rows available by offset. The
 Three Things read takes `day` (ISO date) and returns that day, its optimistic
-version, and the set slots. Neither read accesses private note text.
+version, and the set slots. The checklist read takes `day` (ISO date), optional `offset` and `limit`, and
+returns the full structured-day snapshot version, `items` and `nextOffset`.
+Items expose ID, title, checkbox/number kind, archival state and that day's
+checked or numeric reading. Archived items appear only for days with a recorded
+structured reading. The read previews local legacy imports without committing
+changes; private text items and note contents are excluded from every result.
 For planner edit preconditions, continue to use `data.updatedAt` or the
 `expectedUpdatedAt` from the existing exact block read rather than the new
 safe-projection hash. Direct iCloud remains the journal's source and ordinary
