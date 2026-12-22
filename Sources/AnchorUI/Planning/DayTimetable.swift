@@ -286,7 +286,7 @@ struct DayTimetable: View {
         return Button { if interaction.acceptsTap { actuals.edit(item) } } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 3) {
-                    Image(systemName: category.calendarSymbol).font(.caption2).accessibilityHidden(true)
+                    Image(systemName: category.calendarSymbol(for: item.title)).font(.caption2).accessibilityHidden(true)
                     Text(item.title)
                         .font(calendarEntryTitleFont(height: height, compact: compact))
                         .lineLimit(height < 56 ? 1 : 2)
@@ -641,7 +641,7 @@ private struct TimetableBlockCard: View {
                     CalendarCheckButton(block: block, data: actuals, rowHeight: height < 38 ? height : compact && height < 56 ? 18 : nil,
                                         showsLabel: !compact && height >= 38 && block.plannedEnd <= Date(), acceptsTap: { interaction.acceptsTap })
                     Button { if interaction.acceptsTap { showsActions = true } } label: {
-                        Label(block.title, systemImage: category.calendarSymbol)
+                        Label(block.title, systemImage: category.calendarSymbol(for: block.title))
                             .font(calendarEntryTitleFont(height: height, compact: compact))
                             .foregroundStyle(Color.black.opacity(0.91))
                             .lineLimit(height < 56 ? 1 : 2)

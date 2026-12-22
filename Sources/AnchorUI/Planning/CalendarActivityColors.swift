@@ -7,7 +7,7 @@ extension EnvironmentValues {
 }
 
 extension ActivityCategory {
-    var calendarSymbol: String {
+    func calendarSymbol(for title: String) -> String {
         switch self {
         case .meeting: "person.2"
         case .fitness: "figure.run"
@@ -15,7 +15,7 @@ extension ActivityCategory {
         case .leisure: "gamecontroller"
         case .rest: "moon"
         case .work: "briefcase"
-        case .personal: "person"
+        case .personal: Self.isPersonalCare(title) ? "shower" : "person"
         case .other: "calendar"
         }
     }
