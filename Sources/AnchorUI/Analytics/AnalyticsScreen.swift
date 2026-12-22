@@ -145,6 +145,9 @@ public struct AnalyticsScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             if scenePhase == .active { loadPriorityHistory() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .threeThingsChanged)) { _ in
+            if scenePhase == .active { loadPriorityHistory() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in
             if scenePhase == .active { loadPriorityHistory() }
         }

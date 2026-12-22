@@ -145,6 +145,16 @@ the device refuses remote dismissal while any such draft exists.
 | remove_checklist_item | itemID, dayKey, expectedVersion | None |
 | set_checklist_checked | itemID, dayKey, checked, expectedVersion | None |
 | set_checklist_number | itemID, dayKey, number (number or null), expectedVersion | None |
+| create_actual_entry | entryID, title, startedAt, endedAt | None |
+| update_actual_entry | entryID, title, startedAt, endedAt, expectedVersion | None |
+| delete_actual_entry | entryID, expectedVersion | None |
+| create_time_log | blockID, title, startedAt, endedAt (timestamp or null), kind | projectID |
+| update_time_log | blockID, title, startedAt, endedAt (timestamp or null), kind, expectedUpdatedAt | projectID |
+| delete_time_log | blockID, expectedUpdatedAt | None |
+| set_habit_completed | habitID, dayKey, timeZone, checked, expectedVersion | None |
+| place_habit | habitID, blockID, dayKey, timeZone, plannedStart, plannedSeconds, expectedVersion | None |
+| record_day_confirmation | dayKey, timeZone, decision, expectedVersion | None |
+| save_planner_check_in | blockID, outcome, expectedUpdatedAt, expectedVersion (version or null) | None |
 
 The editable-field update commands take a full replacement for the listed
 fields. A missing projectID clears the project. Private details and behavior
@@ -170,6 +180,18 @@ number items follow the existing native edit date window and archival rules.
 Explicit null clears a numeric reading; zero is a valid reading. Removed item
 identities cannot be reused; previous readings and private notes stay archived.
 Text checklist items and notes remain private.
+Manual actual entries are independent Review copies. Their title and time can
+be written using the safe record version, with any private reflection preserved.
+Deleting an unseen reflection requires the native editor. Timetable time logs
+use the existing wall-clock `Log time` behavior, with explicit null `endedAt`
+for an ongoing span; the edit updates the same independent Review copy if one
+already exists. Timer-, template- or integration-owned spans remain protected.
+The habit and day-confirmation actions require the day-level version from
+`anchor_get_planner_day` and use the native schedule, placement and completion
+services. Check-ins support the structured `Successful` and `Unsuccessful`
+outcomes. A new check-in uses explicit null `expectedVersion`; an existing
+check-in uses its exact safe record version. The blocked outcome and its
+explanation remain available in the private native editor.
 
 ### Device execution fallback
 
@@ -186,8 +208,8 @@ is unknown or cannot be verified, quit and reopen Anchor before enabling
 execution again.
 
 The fallback supports `anchor_get_native_state`, `anchor_get_native_plan_block`
-by exact UUID, `anchor_get_native_records`, `anchor_get_three_things`, `anchor_get_checklist`, and
-`anchor_execute_command` using the preceding action and argument contracts. A native block read returns the committed millisecond
+by exact UUID, `anchor_get_native_records`, `anchor_get_three_things`, `anchor_get_checklist`,
+`anchor_get_planner_day`, and `anchor_execute_command` using the preceding action and argument contracts. A native block read returns the committed millisecond
 `updatedAt` value as `expectedUpdatedAt` for later edits. It exposes the same
 planner metadata as direct iCloud, without private details or integration IDs.
 The native executor, version checks, empty-capture protection and linked
@@ -198,8 +220,10 @@ return at most 250 affected UUIDs and retain the complete affected count.
 The bounded native record read accepts `kind` and an exact UUID `id`, or a
 paginated list with optional `offset` (0–10,000) and `limit` (1–20). Kinds
 `planBlock`, `focusSession`, `distraction`, `habitCompletion`,
-`dayPlanConfirmation`, `machineActivityDay` and `divergenceEvent` require a
+`dayPlanConfirmation`, `machineActivityDay`, `divergenceEvent`, `actualEntry`
+and `plannerCheckIn` require a
 half-open `from`/`to` ISO date-time interval of at most 366 days when listing.
+Manual actual entries include spans that overlap that interval.
 Kinds `savedTag`, `project`, `goal`, `scheduleTemplate` and `preferences` list
 without dates. The response contains `records` and `nextOffset`; each record
 contains `id`, a deterministic safe-projection SHA256 `version`, and allowlisted
@@ -212,6 +236,11 @@ Items expose ID, title, checkbox/number kind, archival state and that day's
 checked or numeric reading. Archived items appear only for days with a recorded
 structured reading. The read previews local legacy imports without committing
 changes; private text items and note contents are excluded from every result.
+The planner-day read accepts `day` (ISO calendar date), `timeZone` (IANA zone)
+and optional `habitID`. It reports the current day's confirmation when the habit
+is omitted, or the specific habit, its completion and placed occurrence when
+provided. Its composite version includes the observed schedule baseline but
+never returns the raw revision string or private notes.
 For planner edit preconditions, continue to use `data.updatedAt` or the
 `expectedUpdatedAt` from the existing exact block read rather than the new
 safe-projection hash. Direct iCloud remains the journal's source and ordinary

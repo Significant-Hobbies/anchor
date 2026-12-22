@@ -547,5 +547,147 @@ struct AnchorNativeExecutionAdapterTests {
         #expect(pastCode == "protected_record")
     }
 
+    @Test("Actual entry and timetable log operations preserve independent private reflections and reject stale writes")
+    func actualTimeParity() throws {
+        let fixture = try Fixture(persistentFixture: true)
+        defer { fixture.clean() }
+        let context = fixture.container.mainContext
+        let store = DayLedgerStore(storeURL: fixture.root.appending(path: "anchor.store"), container: fixture.container)
+        let now = Date()
+        let start = now.addingTimeInterval(-1_800)
+        let end = now.addingTimeInterval(-900)
+        func exact(_ kind: String, _ id: UUID) throws -> [String: Any] {
+            let outcome = call(fixture, try json(["kind": kind, "id": id.uuidString]), tool: "anchor_get_native_records")
+            guard case .read(let raw) = outcome else { throw AnchorCommandError.save }
+            #expect(!raw.contains("PRIVATE-"))
+            return try #require((try object(raw)["records"] as? [[String: Any]])?.first)
+        }
+        func version(_ kind: String, _ id: UUID) throws -> String { try #require(try exact(kind, id)["version"] as? String) }
+        let entryID = UUID()
+        _ = try applied(call(fixture, try command(.createActualEntry, args: ["entryID": entryID.uuidString, "title": "Actual fixture",
+            "startedAt": timestamp(start), "endedAt": timestamp(end)])))
+        let entryVersion = try version("actualEntry", entryID)
+        _ = try applied(call(fixture, try command(.updateActualEntry, args: ["entryID": entryID.uuidString, "title": "Updated actual",
+            "startedAt": timestamp(start), "endedAt": timestamp(now), "expectedVersion": entryVersion])))
+        let stale = call(fixture, try command(.deleteActualEntry, args: ["entryID": entryID.uuidString, "expectedVersion": entryVersion]))
+        guard case .rejected(let staleCode, _) = stale else { throw AnchorCommandError.save }
+        #expect(staleCode == "record_changed")
+        _ = try applied(call(fixture, try command(.deleteActualEntry, args: ["entryID": entryID.uuidString,
+            "expectedVersion": version("actualEntry", entryID)])))
+        #expect(call(fixture, try json(["kind": "actualEntry", "id": entryID.uuidString]), tool: "anchor_get_native_records") == .rejected("reference_missing"))
+        let privateEntry = DayLedgerEntry(title: "Private reflection fixture", start: start, end: end, notes: "PRIVATE-REFLECTION")
+        try store.save(privateEntry, replacing: nil)
+        _ = try applied(call(fixture, try command(.updateActualEntry, args: ["entryID": privateEntry.id.uuidString, "title": "Edit without note",
+            "startedAt": timestamp(start), "endedAt": timestamp(now), "expectedVersion": version("actualEntry", privateEntry.id)])))
+        #expect(try store.load().entries.first(where: { $0.id == privateEntry.id })?.notes == "PRIVATE-REFLECTION")
+        let protected = call(fixture, try command(.deleteActualEntry, args: ["entryID": privateEntry.id.uuidString,
+            "expectedVersion": version("actualEntry", privateEntry.id)]))
+        guard case .rejected(let protectedCode, _) = protected else { throw AnchorCommandError.save }
+        #expect(protectedCode == "protected_record")
+        let blockID = UUID()
+        _ = try applied(call(fixture, try command(.createTimeLog, args: ["blockID": blockID.uuidString, "title": "Ongoing fixture",
+            "startedAt": timestamp(start), "endedAt": NSNull(), "kind": "focus"])))
+        let block = try #require(try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == blockID })).first)
+        #expect(block.isUnplannedTimeLog && block.state == .inProgress && block.actualEndedAt == nil)
+        let current = try #require((try exact("planBlock", blockID)["data"] as? [String: Any])?["updatedAt"] as? String)
+        let copy = DayLedgerEntry(id: blockID, title: "Review copy", start: start, end: end, notes: "PRIVATE-REVIEW", sourcePlanID: blockID)
+        try store.save(copy, replacing: nil)
+        _ = try applied(call(fixture, try command(.updateTimeLog, args: ["blockID": blockID.uuidString, "title": "Finished fixture",
+            "startedAt": timestamp(start), "endedAt": timestamp(end), "kind": "focus", "expectedUpdatedAt": current])))
+        let persisted = try #require(try ModelContext(fixture.container).fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == blockID })).first)
+        #expect(persisted.state == .completed && persisted.actualEndedAt != nil)
+        let copyAfter = try #require(try store.load().entries.first(where: { $0.id == blockID }))
+        #expect(copyAfter.title == "Finished fixture" && copyAfter.notes == "PRIVATE-REVIEW")
+        let final = try #require((try exact("planBlock", blockID)["data"] as? [String: Any])?["updatedAt"] as? String)
+        _ = try applied(call(fixture, try command(.deleteTimeLog, args: ["blockID": blockID.uuidString, "expectedUpdatedAt": final])))
+        #expect(try store.load().entries.first(where: { $0.id == blockID })?.notes == "PRIVATE-REVIEW")
+        #expect(call(fixture, try json(["kind": "planBlock", "id": blockID.uuidString]), tool: "anchor_get_native_records") == .rejected("reference_missing"))
+        let invalid = call(fixture, try command(.createTimeLog, args: ["blockID": UUID().uuidString, "title": "Future log",
+            "startedAt": timestamp(now.addingTimeInterval(3600)), "endedAt": NSNull(), "kind": "focus"]))
+        guard case .rejected(let invalidCode, _) = invalid else { throw AnchorCommandError.save }
+        #expect(invalidCode == "invalid_arguments")
+    }
+
+    @Test("Habit and day confirmation commands use exact structured native day preconditions")
+    func habitAndConfirmation() throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let context = fixture.container.mainContext
+        let habit = ScheduleTemplate(title: "Fixture habit", details: "PRIVATE-HABIT-NOTE", startMinutesFromMidnight: 540,
+            plannedSeconds: 600, isBehaviorHabit: true)
+        let ordinary = ScheduleTemplate(title: "Ordinary", startMinutesFromMidnight: 600, plannedSeconds: 1200)
+        context.insert(habit); context.insert(ordinary); try context.save()
+        let zone = TimeZone.current.identifier
+        let day = DailyChecklist.dateKey(for: .now)
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        let isoDay = String(format: "%04d-%02d-%02d", parts[0], parts[1], parts[2])
+        func snapshot(habitID: UUID? = nil) throws -> [String: Any] {
+            var args: [String: Any] = ["day": isoDay, "timeZone": zone]
+            if let habitID { args["habitID"] = habitID.uuidString }
+            let result = call(fixture, try json(args), tool: "anchor_get_planner_day")
+            guard case .read(let raw) = result else { throw AnchorCommandError.save }
+            #expect(!raw.contains("PRIVATE-"))
+            return try object(raw)
+        }
+        func version(habitID: UUID? = nil) throws -> String { try #require(try snapshot(habitID: habitID)["version"] as? String) }
+        let first = try version(habitID: habit.id)
+        _ = try applied(call(fixture, try command(.setHabitCompleted, args: ["habitID": habit.id.uuidString, "dayKey": isoDay,
+            "timeZone": zone, "checked": true, "expectedVersion": first])))
+        let completed = try #require((try snapshot(habitID: habit.id)["completion"] as? [String: Any])?["data"] as? [String: Any])
+        #expect(completed["isCompleted"] as? Bool == true)
+        let stale = call(fixture, try command(.setHabitCompleted, args: ["habitID": habit.id.uuidString, "dayKey": isoDay,
+            "timeZone": zone, "checked": false, "expectedVersion": first]))
+        guard case .rejected(let staleCode, _) = stale else { throw AnchorCommandError.save }
+        #expect(staleCode == "record_changed")
+        let blockID = UUID()
+        _ = try applied(call(fixture, try command(.placeHabit, args: ["habitID": habit.id.uuidString, "blockID": blockID.uuidString,
+            "dayKey": isoDay, "timeZone": zone, "plannedStart": timestamp(.now), "plannedSeconds": 600,
+            "expectedVersion": version(habitID: habit.id)])))
+        #expect((try snapshot(habitID: habit.id)["placedBlock"] as? [String: Any])?["id"] as? String == blockID.uuidString)
+        let baseline = try version()
+        ordinary.updatedAt = .now.addingTimeInterval(1)
+        try context.save()
+        let drift = call(fixture, try command(.recordDayConfirmation, args: ["dayKey": isoDay, "timeZone": zone, "decision": "usual", "expectedVersion": baseline]))
+        guard case .rejected(let driftCode, _) = drift else { throw AnchorCommandError.save }
+        #expect(driftCode == "record_changed")
+        _ = try applied(call(fixture, try command(.recordDayConfirmation, args: ["dayKey": isoDay, "timeZone": zone,
+            "decision": "adjusted", "expectedVersion": version()])))
+        let confirmation = try #require((try snapshot()["confirmation"] as? [String: Any])?["data"] as? [String: Any])
+        #expect(confirmation["decisionRaw"] as? String == "adjusted")
+        #expect(try snapshot().keys.contains("baseline") == false)
+    }
+
+    @Test("Planner check-ins expose outcomes and preserve private blocker explanations")
+    func plannerCheckIn() throws {
+        let fixture = try Fixture(persistentFixture: true)
+        defer { fixture.clean() }
+        let context = fixture.container.mainContext
+        let block = PlanBlock(title: "Check in fixture", plannedStart: .now, plannedSeconds: 600)
+        let blocked = PlanBlock(title: "Blocked fixture", plannedStart: .now, plannedSeconds: 600)
+        context.insert(block); context.insert(blocked); try context.save()
+        let store = PlannerCheckInStore(storeURL: fixture.root.appending(path: "anchor.store"), container: fixture.container)
+        let blockedRecord = PlannerCheckIn(id: blocked.id, title: blocked.title, plannedStart: blocked.plannedStart, outcome: .blocked, reason: "PRIVATE-BLOCKER")
+        try store.save(blockedRecord)
+        func readCheckIn(_ id: UUID) throws -> [String: Any] {
+            let outcome = call(fixture, try json(["kind": "plannerCheckIn", "id": id.uuidString]), tool: "anchor_get_native_records")
+            guard case .read(let raw) = outcome else { throw AnchorCommandError.save }
+            #expect(!raw.contains("PRIVATE-"))
+            return try #require((try object(raw)["records"] as? [[String: Any]])?.first)
+        }
+        _ = try applied(call(fixture, try command(.savePlannerCheckIn, args: ["blockID": block.id.uuidString, "outcome": "Successful",
+            "expectedUpdatedAt": timestamp(block.updatedAt), "expectedVersion": NSNull()])))
+        let originalVersion = try #require(try readCheckIn(block.id)["version"] as? String)
+        _ = try applied(call(fixture, try command(.savePlannerCheckIn, args: ["blockID": block.id.uuidString, "outcome": "Unsuccessful",
+            "expectedUpdatedAt": timestamp(block.updatedAt), "expectedVersion": originalVersion])))
+        #expect(try store.load().records[block.id]?.outcome == .unsuccessful)
+        let protected = call(fixture, try command(.savePlannerCheckIn, args: ["blockID": blocked.id.uuidString, "outcome": "Successful",
+            "expectedUpdatedAt": timestamp(blocked.updatedAt), "expectedVersion": try #require(try readCheckIn(blocked.id)["version"] as? String)]))
+        guard case .rejected(let protectedCode, _) = protected else { throw AnchorCommandError.save }
+        #expect(protectedCode == "protected_record")
+        #expect(try store.load().records[blocked.id]?.reason == "PRIVATE-BLOCKER")
+        #expect(call(fixture, try command(.savePlannerCheckIn, args: ["blockID": block.id.uuidString, "outcome": "Blocked",
+            "expectedUpdatedAt": timestamp(block.updatedAt), "expectedVersion": NSNull()])) == .rejected("invalid_arguments"))
+    }
+
 }
 #endif

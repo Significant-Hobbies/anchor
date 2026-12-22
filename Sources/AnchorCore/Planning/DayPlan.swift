@@ -484,6 +484,15 @@ public final class PlanBlock {
 
     public var plannedEnd: Date { plannedStart.addingTimeInterval(Double(plannedSeconds)) }
 
+    /// Records the wall-clock span chosen in Log time. The scheduled fields
+    /// remain independent from the owner-entered actual span.
+    public func recordManualTime(start: Date, end: Date?, updatedAt now: Date) {
+        actualStartedAt = start
+        actualEndedAt = end
+        state = end == nil ? .inProgress : .completed
+        updatedAt = now
+    }
+
     public func begin(at date: Date = Date()) {
         actualStartedAt = date
         actualEndedAt = nil
@@ -808,6 +817,55 @@ extension DayPlanService {
     private func agentVersionMatches(_ date: Date, expected: Date?) -> Bool {
         guard let expected else { return false }
         return abs(date.timeIntervalSince(expected)) < 0.001
+    }
+
+    func applyAgentTimeLog(_ command: AnchorDeviceCommand, now: Date, ledger: DayLedgerStore) throws -> [UUID] {
+        let args = command.args
+        guard let id = args.blockID else { throw AnchorCommandError.invalidArguments }
+        let matches = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        let creating = command.action == .createTimeLog
+        let block: PlanBlock
+        if creating {
+            guard matches.isEmpty, try !ledger.hasActualIdentity(id) else { throw AnchorCommandError.stale }
+            let start = args.startedAt!
+            let finish = args.endedAt ?? now
+            let duration = finish.timeIntervalSince(start)
+            guard duration >= 0, duration < Double(Int.max) else { throw AnchorCommandError.invalidArguments }
+            block = PlanBlock(id: id, projectID: args.projectID, title: args.title!.trimmingCharacters(in: .whitespacesAndNewlines),
+                plannedStart: start, plannedSeconds: max(60, Int(duration)), kind: args.kind!)
+            block.isUnplannedTimeLog = true
+            context.insert(block)
+        } else {
+            guard matches.count == 1, let existing = matches.first else { throw AnchorCommandError.reference }
+            guard agentVersionMatches(existing.updatedAt, expected: args.expectedUpdatedAt) else { throw AnchorCommandError.stale }
+            guard existing.isUnplannedTimeLog, existing.sessionID == nil, existing.templateID == nil,
+                  existing.externalEventKey == nil, existing.reminderExternalIdentifier == nil else { throw AnchorCommandError.protected }
+            block = existing
+        }
+        if command.action == .deleteTimeLog {
+            // A separately authored Review copy is an independent record.
+            // Leave it intact, and don't delete unseen private reflections.
+            guard block.recordedNotes.isEmpty, block.retainedRecordedNotes.isEmpty else { throw AnchorCommandError.protected }
+            context.delete(block)
+        } else {
+            let start = args.startedAt!
+            if let end = args.endedAt {
+                guard end > start, end <= now.addingTimeInterval(60) else { throw AnchorCommandError.invalidArguments }
+            } else {
+                guard start <= now else { throw AnchorCommandError.invalidArguments }
+            }
+            let title = args.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            let changedTitle = block.title != title
+            block.title = title
+            block.projectID = args.projectID
+            block.kind = args.kind!
+            block.recordManualTime(start: start, end: args.endedAt, updatedAt: now)
+            if !creating, let end = args.endedAt {
+                try ledger.stageLinkedTimeLog(id: id, title: title, titleChanged: changedTitle, start: start, end: end, context: context)
+            }
+        }
+        try context.save()
+        return [id]
     }
 
     func applyAgentBlock(_ command: AnchorDeviceCommand, now: Date,

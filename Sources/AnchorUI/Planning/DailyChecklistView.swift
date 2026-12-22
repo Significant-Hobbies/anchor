@@ -4,10 +4,6 @@ import CoreData
 import SwiftData
 import SwiftUI
 
-extension Notification.Name {
-    static let dailyChecklistChanged = Self("anchor.dailyChecklist.changed")
-}
-
 struct ChecklistEntryDraftKey: Hashable {
     let item: UUID
     let date: String
