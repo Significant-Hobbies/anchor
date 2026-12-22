@@ -8,7 +8,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "significant-hobbies-hub": "git+https://github.com/Significant-Hobbies/significanthobbies.git#c31ed6b456f4d5e5f672560788225e5ecb05757b",
+    "significant-hobbies-hub": "git+https://github.com/Significant-Hobbies/significanthobbies.git#818f8d3631f09804d4f121e835a492ef31502568",
     "zod": "4.6.5"
   },
   "devDependencies": {
