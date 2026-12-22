@@ -159,6 +159,10 @@ function logicalIdentity(record:NativeRecord<AnchorKind>):string|null {
   return null;
 }
 
+function privateProtectionDowngraded(previous:boolean|undefined,next:boolean|undefined) {
+  return previous===true?next!==true:previous===undefined&&next===false;
+}
+
 async function validateLogicalIdentities(owner:Owner,store:HostedStore<AnchorKind>,records:readonly NativeRecord<AnchorKind>[]) {
   const identities=new Set<string>(),changed=new Set(records.map(record=>`${record.kind}/${record.id}`));
   const relevant=new Set<AnchorKind>();
@@ -248,7 +252,7 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
         if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
           throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');
         }
-        if(prior?.data.privateDeletionProtected===true&&next&&next.privateDeletionProtected!==true) {
+        if(prior&&next&&privateProtectionDowngraded(prior.data.privateDeletionProtected,next.privateDeletionProtected)) {
           throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
         }
       }
@@ -271,7 +275,7 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
         if(next&&(prior?.data.templateID||next.templateID)&&(!prior||logicalIdentity(prior.record)!==logicalIdentity(record))) {
           throw new HostedJournalError('protected_record','Use the confirmed planner-day operation to materialize or place an occurrence.');
         }
-        if(prior?.data.privateDeletionProtected===true&&next&&next.privateDeletionProtected!==true) {
+        if(prior&&next&&privateProtectionDowngraded(prior.data.privateDeletionProtected,next.privateDeletionProtected)) {
           throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
         }
         if (record.id === timer.data.planBlockID) throw new HostedJournalError('protected_record', 'The active logical timer owns this block.');

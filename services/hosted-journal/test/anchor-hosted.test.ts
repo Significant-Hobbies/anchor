@@ -294,9 +294,18 @@ describe('Anchor planner day and manual time parity',()=>{
     expect(deleted.records[0]?.payload).toBeNull();
   });
   it('protects private-bearing or legacy unknown deletions from MCP and denies forged native consent',async()=>{
-    const id=requestId(),{journal,principal,epoch,clock,staged}=await qualify([fixtureRecord('actualEntry',id,{title:'Existing synthetic history',start:'2026-11-01T17:00:00Z',end:'2026-11-01T18:00:00Z',sourcePlanID:null})]);
+    const id=requestId(),legacyBlockID=requestId(),{journal,principal,epoch,clock,staged}=await qualify([
+      fixtureRecord('actualEntry',id,{title:'Existing synthetic history',start:'2026-11-01T17:00:00Z',end:'2026-11-01T18:00:00Z',sourcePlanID:null}),
+      fixtureRecord('planBlock',legacyBlockID,{...plan,createdAt:sourceDate,updatedAt:sourceDate,stateRaw:'planned',templateID:null,
+        templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none'})]);
     clock(now);
     const current=staged.records.find(record=>record.id===id)!;
+    const legacyBlock=staged.records.find(record=>record.id===legacyBlockID)!;
+    for(const record of [current,legacyBlock]) {
+      await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:record.kind,id:record.id,expectedVersion:record.version,
+        payload:JSON.stringify({...JSON.parse(record.payload!),privateDeletionProtected:false})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+      await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:record.kind,id:record.id,expectedVersion:record.version,payload:null}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    }
     const deletion={epoch,requestId:requestId(),confirm:true,action:'delete_actual_entry',id,expectedVersion:current.version};
     await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id,expectedVersion:current.version,payload:null}]},authorized)).rejects.toMatchObject({code:'protected_record'});
     await expect(journal.execute(principal,deletion,mcp)).rejects.toMatchObject({code:'protected_record'});
