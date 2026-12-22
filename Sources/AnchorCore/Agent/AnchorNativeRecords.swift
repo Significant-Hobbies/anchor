@@ -185,6 +185,12 @@ struct AnchorNativeRecords {
         return try context.fetch(page).map(project)
     }
 
+    static func plannerStoreURL(_ container: ModelContainer) -> URL? {
+        guard container.configurations.count == 1, let configuration = container.configurations.first,
+              !configuration.isStoredInMemoryOnly else { return nil }
+        return configuration.url
+    }
+
     static func bytes(_ object: [String: Any]) throws -> Data {
         try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }

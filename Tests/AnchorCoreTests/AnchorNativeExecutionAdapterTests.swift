@@ -16,8 +16,13 @@ struct AnchorNativeExecutionAdapterTests {
         let generation = UUID()
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
 
-        @MainActor init() throws {
-            container = try AnchorStore.makeContainer(kind: .inMemory)
+        @MainActor init(persistentFixture: Bool = false) throws {
+            if persistentFixture {
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                container = try AnchorStore.makeContainer(kind: .localOnly, url: root.appending(path: "anchor.store"))
+            } else {
+                container = try AnchorStore.makeContainer(kind: .inMemory)
+            }
             controller = FocusController(context: container.mainContext)
             spool = try AnchorDeviceReceiptSpool(owner: "synthetic-owner", deviceID: device, base: root)
         }
@@ -462,6 +467,84 @@ struct AnchorNativeExecutionAdapterTests {
             }
             #expect(active.intent == "Active fixture" && !distraction.isHandled)
         }
+    }
+
+    @Test("Structured checklist commands preserve private text/notes, snapshot versions, date gates and tombstones")
+    func structuredChecklist() throws {
+        let fixture = try Fixture(persistentFixture: true)
+        defer { fixture.clean() }
+        let url = fixture.root.appending(path: "anchor.store")
+        let legacy = DailyChecklistStore(storeURL: url)
+        let store = DailyChecklistStore(storeURL: url, container: fixture.container)
+        let day = DailyChecklist.dateKey(for: .now)
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        let isoDay = String(format: "%04d-%02d-%02d", parts[0], parts[1], parts[2])
+        let old = try legacy.add("Existing checkbox")
+        let oldID = try #require(old.items.first?.id)
+        _ = try legacy.setNote("PRIVATE-CHECKLIST-NOTE", itemID: oldID, on: day)
+        let withText = try legacy.add("PRIVATE-TEXT-TITLE", kind: .text)
+        let textID = try #require(withText.items.last?.id)
+        _ = try legacy.setText("PRIVATE-TEXT-VALUE", itemID: textID, on: day)
+        let context = fixture.container.mainContext
+        let before = try context.fetchCount(FetchDescriptor<AnchorContinuityRecord>())
+        func snapshot(_ offset: Int? = nil) throws -> [String: Any] {
+            var arguments: [String: Any] = ["day": isoDay]
+            if let offset { arguments["offset"] = offset; arguments["limit"] = 1 }
+            let outcome = call(fixture, try json(arguments), tool: "anchor_get_checklist")
+            guard case .read(let raw) = outcome else { throw AnchorCommandError.save }
+            #expect(!raw.contains("PRIVATE-"))
+            return try object(raw)
+        }
+        func version() throws -> String { try #require(try snapshot()["version"] as? String) }
+        let first = try snapshot()
+        #expect((first["items"] as? [[String: Any]])?.count == 1)
+        #expect(try context.fetchCount(FetchDescriptor<AnchorContinuityRecord>()) == before)
+        let initialVersion = try #require(first["version"] as? String)
+        let numberID = UUID()
+        let add = try command(.addChecklistItem, args: ["dayKey": isoDay, "itemID": numberID.uuidString,
+            "title": "Typed number", "checklistKind": "number", "expectedVersion": initialVersion])
+        _ = try applied(call(fixture, add))
+        #expect(call(fixture, add) == .indeterminate("execution_unconfirmed"))
+        let stale = call(fixture, try command(.setChecklistChecked, args: ["dayKey": isoDay, "itemID": oldID.uuidString,
+            "checked": true, "expectedVersion": initialVersion]))
+        guard case .rejected(let staleCode, _) = stale else { throw AnchorCommandError.save }
+        #expect(staleCode == "record_changed")
+        let current = try version()
+        #expect(try snapshot(0)["version"] as? String == current)
+        _ = try applied(call(fixture, try command(.setChecklistNumber, args: ["dayKey": isoDay, "itemID": numberID.uuidString,
+            "number": 0, "expectedVersion": current])))
+        #expect(try store.load().items.first(where: { $0.id == numberID })?.number(on: day) == 0)
+        _ = try applied(call(fixture, try command(.setChecklistNumber, args: ["dayKey": isoDay, "itemID": numberID.uuidString,
+            "number": NSNull(), "expectedVersion": version()])))
+        #expect(try store.load().items.first(where: { $0.id == numberID })?.number(on: day) == nil)
+        #expect(call(fixture, try command(.setChecklistNumber, args: ["dayKey": isoDay, "itemID": numberID.uuidString,
+            "expectedVersion": version()])) == .rejected("invalid_arguments"))
+        _ = try applied(call(fixture, try command(.setChecklistChecked, args: ["dayKey": isoDay, "itemID": oldID.uuidString,
+            "checked": true, "expectedVersion": version()])))
+        _ = try applied(call(fixture, try command(.renameChecklistItem, args: ["dayKey": isoDay, "itemID": oldID.uuidString,
+            "title": "Renamed checkbox", "expectedVersion": version()])))
+        _ = try applied(call(fixture, try command(.removeChecklistItem, args: ["dayKey": isoDay, "itemID": oldID.uuidString,
+            "expectedVersion": version()])))
+        let final = try store.load()
+        #expect(final.items.first(where: { $0.id == textID })?.text(on: day) == "PRIVATE-TEXT-VALUE")
+        let history = final.history(in: DateInterval(start: .now, end: .now.addingTimeInterval(1)))
+        #expect(history.days.flatMap(\.items).contains { $0.id == oldID && $0.text == "PRIVATE-CHECKLIST-NOTE" })
+        let projected = try snapshot()
+        #expect((projected["items"] as? [[String: Any]])?.contains { $0["id"] as? String == oldID.uuidString && $0["isArchived"] as? Bool == true } == true)
+        let tombstoneReuse = call(fixture, try command(.addChecklistItem, args: ["dayKey": isoDay, "itemID": oldID.uuidString,
+            "title": "Reuse", "checklistKind": "checkbox", "expectedVersion": version()]))
+        guard case .rejected(let reuseCode, _) = tombstoneReuse else { throw AnchorCommandError.save }
+        #expect(reuseCode == "record_changed")
+        let textEdit = call(fixture, try command(.renameChecklistItem, args: ["dayKey": isoDay, "itemID": textID.uuidString,
+            "title": "No", "expectedVersion": version()]))
+        guard case .rejected(let textCode, _) = textEdit else { throw AnchorCommandError.save }
+        #expect(textCode == "protected_record")
+        let pastSnapshot = try read(call(fixture, try json(["day": "2020-01-01"]), tool: "anchor_get_checklist"))
+        let pastVersion = try #require(pastSnapshot["version"] as? String)
+        let past = call(fixture, try command(.setChecklistNumber, args: ["dayKey": "2020-01-01", "itemID": numberID.uuidString,
+            "number": 3, "expectedVersion": pastVersion]))
+        guard case .rejected(let pastCode, _) = past else { throw AnchorCommandError.save }
+        #expect(pastCode == "protected_record")
     }
 
 }

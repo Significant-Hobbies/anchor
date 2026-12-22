@@ -24,6 +24,11 @@ struct AnchorDeviceCommand: Equatable {
         case setThreeThingDone = "set_three_thing_done"
         case updateSessionMetadata = "update_session_metadata"
         case updateDistractionMetadata = "update_distraction_metadata"
+        case addChecklistItem = "add_checklist_item"
+        case renameChecklistItem = "rename_checklist_item"
+        case removeChecklistItem = "remove_checklist_item"
+        case setChecklistChecked = "set_checklist_checked"
+        case setChecklistNumber = "set_checklist_number"
 
         var isPlanner: Bool {
             switch self {
@@ -53,6 +58,11 @@ struct AnchorDeviceCommand: Equatable {
             case .setThreeThingDone: return ["dayKey", "slot", "checked", "expectedVersion"]
             case .updateSessionMetadata: return ["sessionID", "intent", "projectID", "tagIDStrings", "expectedVersion"]
             case .updateDistractionMetadata: return ["distractionID", "tagIDStrings", "distractionKind", "handled", "expectedVersion"]
+            case .addChecklistItem: return ["itemID", "dayKey", "title", "checklistKind", "expectedVersion"]
+            case .renameChecklistItem: return ["itemID", "dayKey", "title", "expectedVersion"]
+            case .removeChecklistItem: return ["itemID", "dayKey", "expectedVersion"]
+            case .setChecklistChecked: return ["itemID", "dayKey", "checked", "expectedVersion"]
+            case .setChecklistNumber: return ["itemID", "dayKey", "number", "expectedVersion"]
             }
         }
     }
@@ -89,12 +99,16 @@ struct AnchorDeviceCommand: Equatable {
         var distractionID: UUID?
         var distractionKind: DistractionKind?
         var handled: Bool?
+        var itemID: UUID?
+        var checklistKind: DailyChecklist.Item.Kind?
+        var number: Double?
 
         static func decode(_ json: String, action: Action) throws -> Self {
             guard json.utf8.count <= 12_000,
                   let data = json.data(using: .utf8),
                   let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   Set(object.keys).isSubset(of: action.allowedKeys) else { throw AnchorCommandError.invalidArguments }
+            if action == .setChecklistNumber, !object.keys.contains("number") { throw AnchorCommandError.invalidArguments }
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .custom { decoder in
                 let container = try decoder.singleValueContainer()
@@ -170,6 +184,21 @@ struct AnchorDeviceCommand: Equatable {
                 guard validVersion(), sessionID != nil, intent.map({ $0.count <= 240 }) == true, validTags() else { throw AnchorCommandError.invalidArguments }
             case .updateDistractionMetadata:
                 guard validVersion(), distractionID != nil, validTags(), handled != nil else { throw AnchorCommandError.invalidArguments }
+            case .addChecklistItem, .renameChecklistItem, .removeChecklistItem, .setChecklistChecked, .setChecklistNumber:
+                guard validVersion(), itemID != nil, let dayKey, AnchorNativeRecords.nativeDayKey(dayKey) != nil else {
+                    throw AnchorCommandError.invalidArguments
+                }
+                switch action {
+                case .addChecklistItem:
+                    guard validText(title), checklistKind == .checkbox || checklistKind == .number else { throw AnchorCommandError.invalidArguments }
+                case .renameChecklistItem:
+                    guard validText(title) else { throw AnchorCommandError.invalidArguments }
+                case .setChecklistChecked:
+                    guard checked != nil else { throw AnchorCommandError.invalidArguments }
+                case .setChecklistNumber:
+                    guard number?.isFinite != false else { throw AnchorCommandError.invalidArguments }
+                default: break
+                }
             case .pause, .resume, .capture, .dismissCapture: break
             }
         }
@@ -396,6 +425,10 @@ struct AnchorDeviceCommandExecutor {
             return try store.applyAgentDone(args.checked!, slot: args.slot!, day: day, expectedVersion: args.expectedVersion!)
         case .updateSessionMetadata, .updateDistractionMetadata:
             return try AnchorNativeMetadataEditor(context: ModelContext(context.container)).apply(command, now: now)
+        case .addChecklistItem, .renameChecklistItem, .removeChecklistItem, .setChecklistChecked, .setChecklistNumber:
+            guard let url = AnchorNativeRecords.plannerStoreURL(context.container) else { throw AnchorCommandError.protected }
+            let store = DailyChecklistStore(storeURL: url, container: context.container)
+            return try store.applyAgent(command, day: AnchorNativeRecords.nativeDayKey(args.dayKey!)!, now: now, timeZone: calendar.timeZone)
         default: throw AnchorCommandError.invalidArguments
         }
     }
