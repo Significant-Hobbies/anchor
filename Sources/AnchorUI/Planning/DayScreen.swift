@@ -332,13 +332,8 @@ struct PlanScreen: View {
             if let calendarCoordinator {
                 NavigationStack {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: Space.sm) {
-                            Button(showsDayCalendarEvents ? "Hide event list" : "View event list") {
-                                showsCalendars = false
-                                showsDayCalendarEvents.toggle()
-                            }.accessibilityIdentifier("anchor.today.show-calendar-events")
-                            CalendarSettings(coordinator: calendarCoordinator, inSheet: true, visibleInterval: calendarImportInterval)
-                        }.padding(Space.lg)
+                        CalendarSettings(coordinator: calendarCoordinator, inSheet: true, visibleInterval: calendarImportInterval)
+                            .padding(Space.md)
                     }
                         .background(theme.canvas)
                         .navigationTitle("Calendars")
@@ -346,6 +341,12 @@ struct PlanScreen: View {
                         .navigationBarTitleDisplayMode(.inline)
                         #endif
                         .toolbar {
+                            ToolbarItem(placement: .navigation) {
+                                Button(showsDayCalendarEvents ? "Hide events" : "Events") {
+                                    showsCalendars = false
+                                    showsDayCalendarEvents.toggle()
+                                }.accessibilityIdentifier("anchor.today.show-calendar-events")
+                            }
                             ToolbarItem(placement: .confirmationAction) {
                                 Button("Done") { showsCalendars = false }
                             }
