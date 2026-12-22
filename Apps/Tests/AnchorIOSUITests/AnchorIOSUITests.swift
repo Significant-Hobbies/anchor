@@ -26,6 +26,11 @@ final class AnchorIOSUITests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+        app.buttons["Hosted journal settings"].tap()
+        app.buttons["Private note history"].tap()
+        XCTAssertTrue(app.staticTexts["Synthetic private note retained after a planner edit."].waitForExistence(timeout: 5))
+        keepScreenshot(app, named: "Hosted Anchor private note history")
+        app.buttons["Done"].tap()
         app.terminate()
         app.launchEnvironment["ANCHOR_HOSTED_CONFLICT_FIXTURE"] = "1"
         app.launch()

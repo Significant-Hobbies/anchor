@@ -411,6 +411,8 @@ import SwiftData
                 try AnchorPrivateAnnotations(container: applier.container).applySemanticNote(note)
                 try ledger.acceptPrivateNoteApplied(requestID: note.requestID)
             }
+            try AnchorPrivateAnnotations(container: applier.container).retainRejectedNotes(
+                ledger.rejectedPrivateSemanticNotes)
             try await privateSync.sync(captureLocalEdits: true)
             guard try await Self.appleOwnerFingerprint() == owner, try await client.localDeviceID() == deviceID else {
                 throw HostedJournalError.accountMismatch
@@ -623,6 +625,27 @@ import SwiftData
         }
     }
 
+    public func privateRecoveryItems() async throws -> [AnchorHostedPrivateRecoveryItem] {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" {
+            return [
+                .init(
+                    id: "fixture", title: "Recovered planner note", modifiedAt: Date(),
+                    text: "Synthetic private note retained after a planner edit.")
+            ]
+        }
+        #endif
+        guard status == .ready, !isBusy, let owner = ownerFingerprint, let container, let ledger,
+            try await Self.appleOwnerFingerprint() == owner, status == .ready, !isBusy, ownerFingerprint == owner,
+            self.container === container
+        else { throw HostedJournalError.accountMismatch }
+        let annotations = AnchorPrivateAnnotations(container: container)
+        // A local rejection can be inspected immediately, before the next
+        // encrypted iCloud history transfer.
+        try annotations.retainRejectedNotes(ledger.rejectedPrivateSemanticNotes)
+        return try annotations.recoveryItems()
+    }
+
     public struct LogicalTimerState: Equatable {
         public let sessionID: UUID?
         public let capturePending: Bool
@@ -717,6 +740,7 @@ import SwiftData
             try restoreIntegrationLinks(draft.integrationLinks, into: applier.container)
             try ledger.acceptSourceIntegrationRestored()
         }
+        try privateAnnotations.retainRejectedNotes(ledger.rejectedPrivateSemanticNotes)
         var privatePending = false
         do {
             try await privateSync.sync(captureLocalEdits: ledger.privateBootstrapComplete)

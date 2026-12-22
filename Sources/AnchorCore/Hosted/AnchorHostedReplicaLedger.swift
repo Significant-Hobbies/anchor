@@ -117,6 +117,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     var pendingSemantic: SemanticRequest? { state.pendingSemantic }
     var materializationContinuation: MaterializationContinuation? { state.materializationContinuation }
     var appliedPrivateSemanticNote: PrivateSemanticNote? { state.appliedPrivateSemanticNote }
+    var rejectedPrivateSemanticNotes: [PrivateSemanticNote] { state.rejectedPrivateSemanticNotes }
     var bootstrapComplete: Bool { state.bootstrapComplete }
     var bootstrapReady: Bool { state.bootstrapReady }
     var sourceIntegrationRestored: Bool { state.sourceIntegrationRestored }

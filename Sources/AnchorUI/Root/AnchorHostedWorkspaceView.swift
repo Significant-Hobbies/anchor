@@ -155,6 +155,7 @@ private struct HostedJournalContent: View {
     @State private var checklistDrafts: [ChecklistEntryDraftKey: String] = [:]
     @State private var showMetadata = false
     @State private var showBehavior = false
+    @State private var showPrivateHistory = false
     enum Tab: String, CaseIterable {
         case today = "Today"
         case focus = "Focus"
@@ -179,9 +180,10 @@ private struct HostedJournalContent: View {
                 Menu {
                     Button("Projects & tags") { showMetadata = true }
                     Button("Patterns & replacements") { showBehavior = true }
+                    Button("Private note history") { showPrivateHistory = true }
                     Button("Revoke this device", role: .destructive, action: onRevoke)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis.circle").accessibilityLabel("Hosted journal settings")
                 }
             }.padding(.horizontal, Space.md).padding(.top, Space.sm)
             Picker("Journal", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(
@@ -198,7 +200,60 @@ private struct HostedJournalContent: View {
             }.disabled(workspace.isBusy)
         }.background(theme.canvas).sheet(isPresented: $showMetadata) { MetadataLibraryEditor().anchorTheme() }.sheet(
             isPresented: $showBehavior
-        ) { BehaviorProfileEditor().anchorTheme() }
+        ) { BehaviorProfileEditor().anchorTheme() }.sheet(isPresented: $showPrivateHistory) {
+            HostedPrivateHistory(workspace: workspace).anchorTheme()
+        }
+    }
+}
+
+private struct HostedPrivateHistory: View {
+    @Environment(\.dismiss) private var dismiss
+    let workspace: AnchorHostedNativeWorkspace
+    @State private var notes: [AnchorHostedPrivateRecoveryItem] = []
+    @State private var loaded = false
+    @State private var unavailable = false
+    var body: some View {
+        NavigationStack {
+            Group {
+                if unavailable {
+                    ContentUnavailableView(
+                        "Private notes unavailable", systemImage: "lock",
+                        description: Text("Verify your Apple account or wait for sync."))
+                } else if !loaded {
+                    ProgressView()
+                } else if notes.isEmpty {
+                    ContentUnavailableView("No retained notes", systemImage: "note.text")
+                } else {
+                    List {
+                        ForEach(notes) { note in
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                Text(note.title).font(.headline)
+                                if let date = note.modifiedAt {
+                                    Text(date.formatted()).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Text(note.text).textSelection(.enabled)
+                                ShareLink(item: note.text) { Label("Share a copy", systemImage: "square.and.arrow.up") }
+                                    .font(.caption)
+                            }
+                        }
+                    }
+                }
+            }.navigationTitle("Private note history").toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) { Button("Refresh") { Task { await load() } } }
+            }
+        }.frame(minWidth: 320, minHeight: 400).task { await load() }
+    }
+    private func load() async {
+        do {
+            notes = try await workspace.privateRecoveryItems()
+            unavailable = false
+            loaded = true
+        } catch {
+            notes = []
+            unavailable = true
+            loaded = true
+        }
     }
 }
 

@@ -2,6 +2,15 @@
 import Foundation
 import SwiftData
 
+/// Local-only recovery content. This type is never encoded for the hosted
+/// service; the native screen allows the owner to inspect or share a copy.
+public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let modifiedAt: Date?
+    public let text: String
+}
+
 /// Private annotation values are never part of a hosted journal record. The
 /// direct encrypted iCloud annotation zone stores immutable revisions, while
 /// a local-only copy keeps previous versions recoverable on every replica.
@@ -307,6 +316,143 @@ import SwiftData
         }
         if context.hasChanges { try context.save() }
         _ = try captureEdits()
+    }
+
+    /// Move a definitively rejected capture/time-log draft into the same
+    /// immutable private annotation history. Its safe parent may never exist.
+    func retainRejectedNotes(_ drafts: [AnchorHostedReplicaLedger.PrivateSemanticNote]) throws {
+        let existing = Dictionary(uniqueKeysWithValues: try revisions().map { ($0.id, $0) })
+        var retained: [Revision] = []
+        for draft in drafts where !draft.note.isEmpty {
+            guard let requestID = UUID(uuidString: draft.requestID) else {
+                throw AnchorHostedProjection.Error.invalidSource
+            }
+            let kind = draft.kind == "planBlock" ? "retainedTimeLogNote" : "retainedDistractionNote"
+            let key = kind + "/" + draft.recordID.uuidString
+            let payload = try AnchorContinuityRecords.encode(draft.note)
+            if let previous = existing[requestID] {
+                guard previous.key == key, previous.payload == payload else {
+                    throw AnchorHostedProjection.Error.invalidSource
+                }
+            } else {
+                retained.append(.init(key: key, id: requestID, modifiedAt: Date(), payload: payload))
+            }
+        }
+        try retain(retained)
+    }
+
+    private struct RecordedNotes: Decodable {
+        let current: String
+        let alternates: [String]?
+    }
+
+    /// Read immutable revisions and local tombstone recovery copies, including
+    /// orphaned notes with no safe parent. Never include device integration IDs.
+    func recoveryItems() throws -> [AnchorHostedPrivateRecoveryItem] {
+        var items: [AnchorHostedPrivateRecoveryItem] = []
+        func add(id: String, title: String, date: Date?, pieces: [String]) {
+            let text = pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(
+                separator: "\n\n")
+            guard !text.isEmpty else { return }
+            items.append(.init(id: id, title: title, modifiedAt: date, text: text))
+        }
+        let decoder = JSONDecoder()
+        func blockPieces(_ bytes: Data) throws -> [String] {
+            let block = try decoder.decode(BlockNotes.self, from: bytes)
+            var pieces = [block.details, block.behaviorPatternRaw ?? "", block.lifeDirectionRaw ?? ""]
+            if let raw = block.loggedTimeNotes {
+                if let notes = try? decoder.decode(RecordedNotes.self, from: raw) {
+                    pieces += [notes.current] + (notes.alternates ?? [])
+                } else {
+                    pieces.append(String(decoding: raw, as: UTF8.self))
+                }
+            }
+            return pieces
+        }
+        for revision in try revisions() {
+            guard let bytes = revision.payload else { continue }
+            let title: String
+            let pieces: [String]
+            switch revision.key.split(separator: "/").first {
+            case "planBlock":
+                title = "Planner or time-log note"
+                pieces = try blockPieces(bytes)
+            case "actualEntry":
+                title = "Review note"
+                pieces = [try decoder.decode(String.self, from: bytes)]
+            case "retainedTimeLogNote":
+                title = "Retained time-log draft"
+                pieces = [try decoder.decode(String.self, from: bytes)]
+            case "retainedDistractionNote":
+                title = "Retained distraction draft"
+                pieces = [try decoder.decode(String.self, from: bytes)]
+            case "distraction":
+                title = "Distraction note"
+                let note = try decoder.decode(StableDistraction.self, from: bytes)
+                pieces = ([note.current] + note.legacyAlternates).flatMap { [$0.note] + $0.keywords }
+            case "project":
+                title = "Project note"
+                pieces = [try decoder.decode(String.self, from: bytes)]
+            case "goal":
+                title = "Goal note"
+                let value = try decoder.decode(GoalNotes.self, from: bytes)
+                pieces = [value.notes] + value.keywords
+            case "focusSession":
+                title = "Focus note"
+                pieces = [try decoder.decode(String.self, from: bytes)]
+            case "divergenceEvent":
+                title = "Schedule reflection"
+                pieces = [try decoder.decode(String.self, from: bytes)]
+            case "plannerCheckIn":
+                title = "Check-in note"
+                pieces = [try decoder.decode(String.self, from: bytes)]
+            case "scheduleTemplate":
+                title = "Recurring plan note"
+                let value = try decoder.decode(TemplateNotes.self, from: bytes)
+                pieces = [value.details, value.behaviorPatternRaw ?? "", value.lifeDirectionRaw ?? ""]
+            case "behaviorProfile":
+                title = "Personal patterns"
+                let value = try decoder.decode(Profile.self, from: bytes)
+                pieces = value.patterns + value.directions
+            case "checklist":
+                title = "Private checklist entry"
+                let value = try decoder.decode(PrivateChecklistPayload.self, from: bytes).value
+                pieces =
+                    value.map { [(try? decoder.decode(String.self, from: $0)) ?? String(decoding: $0, as: UTF8.self)] }
+                    ?? []
+            default: continue
+            }
+            add(id: revision.name, title: title, date: revision.modifiedAt, pieces: pieces)
+        }
+        let recovery = try AnchorContinuityRecords(container: container).inspect(in: .hostedPrivateRecovery) {
+            $0.payloads
+        }
+        for (key, bytes) in recovery {
+            let title: String
+            let pieces: [String]
+            switch key.split(separator: "/").first {
+            case "planBlock":
+                title = "Recovered planner note"
+                pieces = try blockPieces(bytes)
+            case "actualEntry":
+                title = "Recovered review note"
+                pieces = [String(decoding: bytes, as: UTF8.self)]
+            case "plannerCheckIn":
+                title = "Recovered check-in note"
+                pieces = [String(decoding: bytes, as: UTF8.self)]
+            case "divergenceEvent":
+                title = "Recovered reflection"
+                pieces = [String(decoding: bytes, as: UTF8.self)]
+            default: continue
+            }
+            add(id: AnchorHostedProjection.digest(Data(key.utf8)), title: title, date: nil, pieces: pieces)
+        }
+        return items.sorted {
+            if $0.modifiedAt != $1.modifiedAt {
+                return ($0.modifiedAt ?? .distantPast) > ($1.modifiedAt ?? .distantPast)
+            }
+            return $0.id < $1.id
+        }
     }
 
     /// Apply the latest immutable private annotations after the safe hosted

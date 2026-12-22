@@ -97,6 +97,15 @@ import Testing
         ) { $0.payloads }
         #expect(privateRecovery.count == 1)
         #expect(privateRecovery.values.contains { String(decoding: $0, as: UTF8.self).contains("PRIVATE_BLOCK") })
+        let annotations = AnchorPrivateAnnotations(container: applier.container)
+        let draft = AnchorHostedReplicaLedger.PrivateSemanticNote(
+            requestID: UUID().uuidString.lowercased(), kind: "distraction", recordID: UUID(),
+            note: "PRIVATE_REJECTED_CAPTURE")
+        try annotations.retainRejectedNotes([draft])
+        try annotations.retainRejectedNotes([draft])
+        let recovered = try annotations.recoveryItems()
+        #expect(recovered.contains { $0.title == "Recovered planner note" && $0.text.contains("PRIVATE_BLOCK") })
+        #expect(recovered.filter { $0.text.contains("PRIVATE_REJECTED_CAPTURE") }.count == 1)
         #expect(
             !(try AnchorHostedProjection(container: applier.container, storeURL: url).snapshot()).contains {
                 $0.payload?.contains("PRIVATE_BLOCK") == true
