@@ -83,6 +83,21 @@ struct AnchorContinuityRecords {
 
     let container: ModelContainer
 
+    /// A committed inspection only. Unlike a continuity transaction, this
+    /// never imports a sidecar, prunes an older encrypted copy, or saves.
+    func readPayloads(in domain: Domain, keys: [String]) throws -> [String: Data] {
+        let context = ModelContext(container)
+        let name = domain.rawValue
+        let predicate = #Predicate<AnchorContinuityRecord> { $0.domain == name && keys.contains($0.key) }
+        let records = try context.fetch(FetchDescriptor(predicate: predicate))
+        var latest: [String: Version] = [:]
+        for record in records {
+            let version = Version(id: record.id, generation: record.generation, revision: record.revision, payload: record.payload)
+            if latest[record.key]?.precedes(version) != false { latest[record.key] = version }
+        }
+        return latest.compactMapValues(\.payload)
+    }
+
     func transaction<T>(in domain: Domain, keys: [String]? = nil, _ edit: (inout Transaction) throws -> T) throws -> T {
         let context = ModelContext(container)
         let name = domain.rawValue

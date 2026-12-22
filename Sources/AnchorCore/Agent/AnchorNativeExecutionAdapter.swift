@@ -13,7 +13,8 @@ public enum AnchorNativeExecutionResult: Equatable, Sendable {
 
 @MainActor
 struct AnchorNativeExecutionAdapter {
-    static let capabilities = ["anchor_get_native_state", "anchor_get_native_plan_block", "anchor_execute_command"]
+    static let capabilities = ["anchor_get_native_state", "anchor_get_native_plan_block", "anchor_get_native_records",
+                               "anchor_get_three_things", "anchor_execute_command"]
 
     let context: ModelContext
     let controller: FocusController
@@ -59,6 +60,29 @@ struct AnchorNativeExecutionAdapter {
             guard Set(object.keys) == ["id"], let rawID = object["id"] as? String,
                   let id = UUID(uuidString: rawID) else { return .rejected(AnchorCommandError.invalidArguments.rawValue) }
             return planBlock(id: id)
+        case "anchor_get_native_records":
+            guard canReadCommittedState else { return .rejected(AnchorCommandError.unsaved.rawValue) }
+            do {
+                let query = try JSONDecoder().decode(AnchorNativeRecords.Query.self, from: data)
+                let interval = try query.validate(keys: Set(object.keys))
+                return .read(try AnchorNativeRecords(context: ModelContext(context.container)).read(query, interval: interval))
+            } catch is DecodingError {
+                return .rejected(AnchorCommandError.invalidArguments.rawValue)
+            } catch {
+                return .rejected((error as? AnchorCommandError ?? .save).rawValue)
+            }
+        case "anchor_get_three_things":
+            guard Set(object.keys) == ["day"], let day = object["day"] as? String,
+                  let nativeDay = AnchorNativeRecords.nativeDayKey(day) else { return .rejected(AnchorCommandError.invalidArguments.rawValue) }
+            guard canReadCommittedState else { return .rejected(AnchorCommandError.unsaved.rawValue) }
+            do {
+                let snapshot = try ThreeThingsStore(container: context.container).agentRead(day: nativeDay)
+                var result = AnchorNativeRecords.threeThingsSnapshot(snapshot)
+                result["version"] = try AnchorNativeRecords.threeThingsVersion(snapshot)
+                return .read(try Self.encode(result))
+            } catch {
+                return .rejected((error as? AnchorCommandError ?? .save).rawValue)
+            }
         case "anchor_execute_command":
             let command: AnchorDeviceCommand
             do {

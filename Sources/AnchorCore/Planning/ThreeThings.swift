@@ -78,35 +78,79 @@ public struct ThreeThingsStore {
 
     public func saveTitles(_ titles: [Int: String], from original: ThreeThingsDay) throws -> ThreeThingsDay {
         try update(original.dateKey) { current, transaction in
-            for slot in ThreeThingsDay.slots {
-                guard let draft = titles[slot] else { continue }
-                let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                let previous = original.things[slot]
-                guard title != (previous?.title ?? "") else { continue }
+            try applyTitles(titles, from: original, current: &current, transaction: &transaction)
+        }
+    }
 
-                let latest = current.things[slot]
-                guard latest?.id == previous?.id else {
-                    if title == (latest?.title ?? "") { continue }
-                    throw EditError.changedElsewhere
-                }
-                let thing = title.isEmpty ? nil : ThreeThingsDay.Thing(id: UUID(), title: title, isDone: false)
-                let payload = try thing.map { try AnchorContinuityRecords.encode($0) }
-                transaction.put(payload, for: Self.key(original.dateKey, slot))
-                current.things[slot] = thing
+    private func applyTitles(_ titles: [Int: String], from original: ThreeThingsDay,
+                             current: inout ThreeThingsDay, transaction: inout AnchorContinuityRecords.Transaction) throws {
+        for slot in ThreeThingsDay.slots {
+            guard let draft = titles[slot] else { continue }
+            let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let previous = original.things[slot]
+            guard title != (previous?.title ?? "") else { continue }
+
+            let latest = current.things[slot]
+            guard latest?.id == previous?.id else {
+                if title == (latest?.title ?? "") { continue }
+                throw EditError.changedElsewhere
             }
+            let thing = title.isEmpty ? nil : ThreeThingsDay.Thing(id: UUID(), title: title, isDone: false)
+            let payload = try thing.map { try AnchorContinuityRecords.encode($0) }
+            transaction.put(payload, for: Self.key(original.dateKey, slot))
+            current.things[slot] = thing
         }
     }
 
     public func setDone(_ isDone: Bool, slot: Int, expectedID: UUID, on day: String) throws -> ThreeThingsDay {
         try update(day) { current, transaction in
-            guard var thing = current.things[slot], thing.id == expectedID else {
-                throw EditError.changedElsewhere
-            }
-            thing.isDone = isDone
-            transaction.put(try AnchorContinuityRecords.encode(thing), for: Self.key(day, slot))
-            current.things[slot] = thing
+            try applyDone(isDone, slot: slot, expectedID: expectedID, current: &current, transaction: &transaction)
         }
     }
+
+    private func applyDone(_ isDone: Bool, slot: Int, expectedID: UUID,
+                           current: inout ThreeThingsDay, transaction: inout AnchorContinuityRecords.Transaction) throws {
+        guard var thing = current.things[slot], thing.id == expectedID else {
+            throw EditError.changedElsewhere
+        }
+        thing.isDone = isDone
+        transaction.put(try AnchorContinuityRecords.encode(thing), for: Self.key(current.dateKey, slot))
+        current.things[slot] = thing
+    }
+
+    #if !os(watchOS)
+    func agentRead(day: String) throws -> ThreeThingsDay {
+        let keys = ThreeThingsDay.slots.map { Self.key(day, $0) }
+        return try snapshot(day, from: records.readPayloads(in: .threeThings, keys: keys))
+    }
+
+    /// Validate against the current committed day inside the same continuation
+    /// transaction that writes the new slot. Remote edits cannot rebase a stale
+    /// observation onto a replacement priority or completion.
+    func applyAgentTitle(_ title: String, slot: Int, day: String, expectedVersion: String) throws -> [UUID] {
+        var affected: [UUID] = []
+        _ = try update(day) { current, transaction in
+            guard try AnchorNativeRecords.threeThingsVersion(current) == expectedVersion else { throw AnchorCommandError.stale }
+            let original = current
+            try applyTitles([slot: title], from: original, current: &current, transaction: &transaction)
+            if original.things[slot] != current.things[slot], let id = current.things[slot]?.id ?? original.things[slot]?.id {
+                affected = [id]
+            }
+        }
+        return affected
+    }
+
+    func applyAgentDone(_ isDone: Bool, slot: Int, day: String, expectedVersion: String) throws -> [UUID] {
+        var affected: [UUID] = []
+        _ = try update(day) { current, transaction in
+            guard try AnchorNativeRecords.threeThingsVersion(current) == expectedVersion else { throw AnchorCommandError.stale }
+            guard let original = current.things[slot] else { throw AnchorCommandError.reference }
+            try applyDone(isDone, slot: slot, expectedID: original.id, current: &current, transaction: &transaction)
+            if original.isDone != isDone { affected = [original.id] }
+        }
+        return affected
+    }
+    #endif
 
     private func update(
         _ day: String,

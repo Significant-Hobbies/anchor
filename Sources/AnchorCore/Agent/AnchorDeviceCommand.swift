@@ -20,6 +20,10 @@ struct AnchorDeviceCommand: Equatable {
         case createTemplate = "create_template"
         case updateTemplate = "update_template"
         case archiveTemplate = "archive_template"
+        case setThreeThingTitle = "set_three_thing_title"
+        case setThreeThingDone = "set_three_thing_done"
+        case updateSessionMetadata = "update_session_metadata"
+        case updateDistractionMetadata = "update_distraction_metadata"
 
         var isPlanner: Bool {
             switch self {
@@ -45,6 +49,10 @@ struct AnchorDeviceCommand: Equatable {
             case .createTemplate: return template.union(["day"])
             case .updateTemplate: return template.union(["expectedUpdatedAt"])
             case .archiveTemplate: return ["templateID", "expectedUpdatedAt", "timeZone"]
+            case .setThreeThingTitle: return ["dayKey", "slot", "title", "expectedVersion"]
+            case .setThreeThingDone: return ["dayKey", "slot", "checked", "expectedVersion"]
+            case .updateSessionMetadata: return ["sessionID", "intent", "projectID", "tagIDStrings", "expectedVersion"]
+            case .updateDistractionMetadata: return ["distractionID", "tagIDStrings", "distractionKind", "handled", "expectedVersion"]
             }
         }
     }
@@ -73,6 +81,14 @@ struct AnchorDeviceCommand: Equatable {
         var flexibility: ScheduleFlexibility?
         var startMinutesFromMidnight: Int?
         var weekdayMask: Int?
+        var dayKey: String?
+        var slot: Int?
+        var checked: Bool?
+        var expectedVersion: String?
+        var sessionID: UUID?
+        var distractionID: UUID?
+        var distractionKind: DistractionKind?
+        var handled: Bool?
 
         static func decode(_ json: String, action: Action) throws -> Self {
             guard json.utf8.count <= 12_000,
@@ -109,6 +125,14 @@ struct AnchorDeviceCommand: Equatable {
             func validZone() -> Bool {
                 timeZone.flatMap(TimeZone.init(identifier:)) != nil
             }
+            func validVersion() -> Bool {
+                guard let expectedVersion else { return false }
+                return expectedVersion.utf8.count == 64 && expectedVersion.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            }
+            func validTags() -> Bool {
+                guard let tagIDStrings else { return false }
+                return tagIDStrings.count <= 50 && Set(tagIDStrings.compactMap(UUID.init(uuidString:))).count == tagIDStrings.count
+            }
             switch action {
             case .start:
                 guard validText(intent), let minutes, (0...1440).contains(minutes),
@@ -136,6 +160,16 @@ struct AnchorDeviceCommand: Equatable {
                 guard templateID != nil, expectedUpdatedAt != nil, validZone() else { throw AnchorCommandError.invalidArguments }
             case .end:
                 guard reason == nil || reason == .endedEarly else { throw AnchorCommandError.invalidArguments }
+            case .setThreeThingTitle, .setThreeThingDone:
+                guard validVersion(), let dayKey, AnchorNativeRecords.nativeDayKey(dayKey) != nil,
+                      let slot, ThreeThingsDay.slots.contains(slot),
+                      action == .setThreeThingTitle ? (title.map { $0.count <= 240 } ?? false) : checked != nil else {
+                    throw AnchorCommandError.invalidArguments
+                }
+            case .updateSessionMetadata:
+                guard validVersion(), sessionID != nil, intent.map({ $0.count <= 240 }) == true, validTags() else { throw AnchorCommandError.invalidArguments }
+            case .updateDistractionMetadata:
+                guard validVersion(), distractionID != nil, validTags(), handled != nil else { throw AnchorCommandError.invalidArguments }
             case .pause, .resume, .capture, .dismissCapture: break
             }
         }
@@ -346,6 +380,22 @@ struct AnchorDeviceCommandExecutor {
         case .createTemplate, .updateTemplate, .archiveTemplate, .reconcileTemplate:
             _ = try activeProject(args.projectID)
             return try service.applyAgentTemplate(command, now: now)
+        case .setThreeThingTitle, .setThreeThingDone:
+            let day = AnchorNativeRecords.nativeDayKey(args.dayKey!)!
+            let today = DailyChecklist.dateKey(for: now, timeZone: calendar.timeZone)
+            let tomorrow = calendar.date(byAdding: .day, value: 1, to: now).map {
+                DailyChecklist.dateKey(for: $0, timeZone: calendar.timeZone)
+            }
+            guard day == today || (command.action == .setThreeThingTitle && day == tomorrow) else {
+                throw AnchorCommandError.protected
+            }
+            let store = ThreeThingsStore(container: context.container)
+            if command.action == .setThreeThingTitle {
+                return try store.applyAgentTitle(args.title!, slot: args.slot!, day: day, expectedVersion: args.expectedVersion!)
+            }
+            return try store.applyAgentDone(args.checked!, slot: args.slot!, day: day, expectedVersion: args.expectedVersion!)
+        case .updateSessionMetadata, .updateDistractionMetadata:
+            return try AnchorNativeMetadataEditor(context: ModelContext(context.container)).apply(command, now: now)
         default: throw AnchorCommandError.invalidArguments
         }
     }
