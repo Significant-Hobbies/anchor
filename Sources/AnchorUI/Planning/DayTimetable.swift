@@ -171,6 +171,14 @@ struct DayTimetable: View {
         let hasDifferentActiveSession: Bool
         let isCurrent: Bool
         var outcome: PlannerOutcome? = nil
+        var hostedActions: HostedActions? = nil
+    }
+
+    struct HostedActions {
+        var edit: (() -> Void)?
+        var focus: (() -> Void)?
+        var remove: (() -> Void)?
+        var preview = false
     }
 
     @Environment(\.calendarActivityTags) private var activityTags
@@ -642,8 +650,12 @@ private struct TimetableBlockCard: View {
         HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .center, spacing: Space.xxs) {
-                    CalendarCheckButton(block: block, data: actuals, rowHeight: height < 38 ? height : compact && height < 56 ? 18 : nil,
+                    if entry.hostedActions?.preview == true {
+                        Image(systemName: "calendar").font(.caption).foregroundStyle(theme.textSecondary)
+                    } else {
+                        CalendarCheckButton(block: block, data: actuals, rowHeight: height < 38 ? height : compact && height < 56 ? 18 : nil,
                                         showsLabel: !compact && height >= 38 && block.plannedEnd <= Date(), acceptsTap: { interaction.acceptsTap })
+                    }
                     Button { if interaction.acceptsTap { showsActions = true } } label: {
                         Label {
                             Text(block.title)
@@ -701,34 +713,54 @@ private struct TimetableBlockCard: View {
         .opacity(cardOpacity)
         .popover(isPresented: $showsActions, arrowEdge: actionsArrow) {
             VStack(alignment: .leading, spacing: Space.xxs) {
-                if showsMore {
-                    actionRow("Back", icon: "chevron.left") { showsMore = false }
+                if let actions = entry.hostedActions {
+                    Text(block.title).font(.headline).padding(.horizontal, Space.xxs)
+                    SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
                     Divider()
-                    secondaryChoices
-                } else {
-                    if entry.linkedSession?.isActive == true {
-                        actionRow("Open timer", icon: "timer") { choose(onOpenFocus) }
-                    } else if block.state == .inProgress {
-                        actionRow("Finish now", icon: "checkmark") { choose(onComplete) }
+                    if actions.preview {
+                        Label("Calendar · Read only", systemImage: "calendar").font(.caption)
+                    } else {
+                        if let edit = actions.edit { actionRow("Edit entry", icon: "pencil") { choose(edit) } }
+                        if let focus = actions.focus { actionRow("Start focus", icon: "play") { choose(focus) } }
+                        actionRow(actuals.recordedIDs.contains(block.id) ? "Recorded time" : "Log actual time…", icon: "clock") {
+                            choose { actuals.check(block) }
+                        }.disabled(!actuals.available)
+                        if let remove = actions.remove {
+                            actionRow(block.templateID == nil ? "Remove from Anchor…" : "Delete this occurrence…", icon: "trash") {
+                                choose(remove)
+                            }.foregroundStyle(theme.negative)
+                        }
                     }
-                    let recorded = actuals.recordedIDs.contains(block.id)
-                    actionRow(recorded ? "Edit done entry" : "Mark as done", icon: "checkmark.square") {
-                        choose { actuals.check(block) }
-                    }.disabled(!actuals.available)
-                    actionRow(block.externalEventKey == nil ? "Edit entry" : "Edit event", icon: "pencil") { choose(onEdit) }
-                    actionRow("More", icon: "ellipsis") { showsMore = true }
-                }
-                Divider()
-                let locked = entry.linkedSession?.isActive == true || block.state == .inProgress
-                actionRow(block.externalEventKey != nil ? "Remove from Anchor…" :
-                          block.templateID == nil ? "Delete entry…" : "Delete this occurrence…", icon: "trash") {
-                    choose(onRemove)
-                }
-                .foregroundStyle(theme.negative)
-                .disabled(locked)
-                .accessibilityIdentifier("anchor.plan.delete")
-                if locked {
-                    Text("Finish the timer before deleting.").font(.caption)
+                } else {
+                    if showsMore {
+                        actionRow("Back", icon: "chevron.left") { showsMore = false }
+                        Divider()
+                        secondaryChoices
+                    } else {
+                        if entry.linkedSession?.isActive == true {
+                            actionRow("Open timer", icon: "timer") { choose(onOpenFocus) }
+                        } else if block.state == .inProgress {
+                            actionRow("Finish now", icon: "checkmark") { choose(onComplete) }
+                        }
+                        let recorded = actuals.recordedIDs.contains(block.id)
+                        actionRow(recorded ? "Edit done entry" : "Mark as done", icon: "checkmark.square") {
+                            choose { actuals.check(block) }
+                        }.disabled(!actuals.available)
+                        actionRow(block.externalEventKey == nil ? "Edit entry" : "Edit event", icon: "pencil") { choose(onEdit) }
+                        actionRow("More", icon: "ellipsis") { showsMore = true }
+                    }
+                    Divider()
+                    let locked = entry.linkedSession?.isActive == true || block.state == .inProgress
+                    actionRow(block.externalEventKey != nil ? "Remove from Anchor…" :
+                              block.templateID == nil ? "Delete entry…" : "Delete this occurrence…", icon: "trash") {
+                        choose(onRemove)
+                    }
+                    .foregroundStyle(theme.negative)
+                    .disabled(locked)
+                    .accessibilityIdentifier("anchor.plan.delete")
+                    if locked {
+                        Text("Finish the timer before deleting.").font(.caption)
+                    }
                 }
             }
             .padding(Space.xs)

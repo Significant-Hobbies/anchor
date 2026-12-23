@@ -8,6 +8,21 @@ import SwiftData
 
 @Suite("Timetable layout")
 struct TimetableLayoutTests {
+    @Test("Recording a hosted block retains its link and leaves notes private")
+    @MainActor func hostedRecording() throws {
+        let id = UUID()
+        let entry = DayLedgerEntry(id: id, title: "Walk", start: Date(timeIntervalSince1970: 100),
+                                   end: Date(timeIntervalSince1970: 500), notes: "private note", sourcePlanID: id)
+        let first = HostedRecordedEditor.arguments(entry, version: nil)
+        #expect(first["id"] as? String == id.uuidString.lowercased())
+        #expect(first["expectedVersion"] is NSNull)
+        #expect(first["action"] as? String == "save_actual_entry")
+        let wire = try JSONSerialization.data(withJSONObject: first)
+        #expect(!String(decoding: wire, as: UTF8.self).contains("private note"))
+        let revision = UUID().uuidString.lowercased()
+        #expect(HostedRecordedEditor.arguments(entry, version: revision)["expectedVersion"] as? String == revision)
+    }
+
     @Test("One check copies the scheduled slot and a later check opens the edited actual")
     @MainActor
     func copyToDone() throws {

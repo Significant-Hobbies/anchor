@@ -6,6 +6,32 @@ final class AnchorMacUITests: XCTestCase {
     }
 
     @MainActor
+    func testHostedPlannerUsesMacSidebarAndTimetable() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "hosted-grid")
+        app.launchEnvironment["ANCHOR_HOSTED_FIXTURE"] = "1"
+        app.launchEnvironment["ANCHOR_HOSTED_CALENDAR_FIXTURE"] = "1"
+        app.launchEnvironment["ANCHOR_DEMO_DATA"] = "1"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+        let schedule = app.buttons["anchor.mac.nav.schedule"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.segmentedControls["anchor.hosted.tabs"].exists)
+        schedule.click()
+        XCTAssertTrue(app.buttons["Scheduled"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Recorded"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["anchor.today.timetable"].exists)
+        XCTAssertFalse(app.staticTexts["Hosted journal is synced."].exists)
+        keepScreenshot(app, named: "Mac Schedule")
+        app.buttons["Scheduled"].click()
+        XCTAssertTrue(app.textFields["Activity"].waitForExistence(timeout: 4))
+        app.typeKey(.escape, modifierFlags: [])
+        app.buttons["anchor.mac.nav.today"].click()
+        XCTAssertTrue(app.buttons["anchor.day-brief.open-schedule"].waitForExistence(timeout: 5))
+        keepScreenshot(app, named: "Mac Today")
+    }
+
+    @MainActor
     func testDayBriefShowsPrioritiesAndOpensSchedule() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "day-brief")
