@@ -171,6 +171,42 @@ import Testing
         #expect(ledger.pendingSemantic == nil)
     }
 
+    @Test func calendarPublisherRecoveryResolvesExactRequestWithoutReplayingMutation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epoch = UUID().uuidString.lowercased(), owner = String(repeating: "a", count: 64)
+        let url = root.appending(path: "ledger.json")
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        let cancelled = AnchorHostedReplicaLedger.SemanticReceipt(state: "cancelled", records: [], sequence: 0,
+            logicalTimer: nil, deviceEffectsConfirmed: nil)
+        let transport = Transport(current: try authority(epoch: epoch), replies: [.lost, .success(try JSONEncoder().encode(cancelled))])
+        var engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        let arguments: [String: Any] = ["requestId": UUID().uuidString.lowercased(), "confirm": true,
+            "publisherRevision": UUID().uuidString.lowercased(), "mappingFingerprint": String(repeating: "c", count: 64),
+            "operations": [], "mappedBlockCount": 0, "mappedBlockDigest": String(repeating: "d", count: 64)]
+        do {
+            _ = try await engine.automaticSemantic(.calendarPublication, arguments: arguments)
+            Issue.record("Expected interrupted Calendar request")
+        } catch { #expect(ledger.pendingSemantic?.isAutomatic == true) }
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        #expect(ledger.pendingSemantic?.name == "anchor_hosted_calendar_apply")
+        #expect(try await engine.retryPendingSemantic() == nil)
+        #expect(ledger.pendingSemantic == nil)
+        #expect(!ledger.privateRuleInvalidationPending)
+        let requests = await transport.requests()
+        #expect(requests.count == 2)
+        let original = try #require(JSONSerialization.jsonObject(with: requests[0]) as? [String: Any])
+        let resolution = try #require(JSONSerialization.jsonObject(with: requests[1]) as? [String: Any])
+        #expect(original["name"] as? String == "anchor_hosted_calendar_apply")
+        #expect(resolution["name"] as? String == "anchor_hosted_calendar_resolve")
+        #expect(NSDictionary(dictionary: original["arguments"] as! [String: Any]) == NSDictionary(dictionary: resolution["arguments"] as! [String: Any]))
+    }
+
     @Test func staleSuccessfulAttributionReplayRequiresFreshRulesAndAppliedBasisReceipt() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

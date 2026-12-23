@@ -97,7 +97,8 @@ extension HostedJournalClient: AnchorHostedTransport {}
     ) async throws -> AnchorHostedReplicaLedger.SemanticReceipt? {
         try begin()
         defer { busy = false }
-        let reservation = try ledger.reserveSemantic(name: "anchor_hosted_execute", arguments: arguments,
+        let name = automatic == .calendarPublication ? automatic.rawValue : "anchor_hosted_execute"
+        let reservation = try ledger.reserveSemantic(name: name, arguments: arguments,
             automatic: automatic, privateRuleFingerprint: privateRuleFingerprint)
         return try await sendSemantic(reservation)
     }
@@ -108,21 +109,36 @@ extension HostedJournalClient: AnchorHostedTransport {}
         try begin()
         defer { busy = false }
         guard let pending = ledger.pendingSemantic else { return nil }
-        if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
+        if pending.automatic == .calendarPublication, let boundDevice = ledger.deviceID, verifiedDeviceID != boundDevice {
+            throw HostedJournalError.accountMismatch
+        }
+        if pending.isAutomatic, pending.automatic != .privateBasisInvalidation, pending.automatic != .calendarPublication {
             guard ledger.deviceID == nil || verifiedDeviceID == ledger.deviceID,
                 let verifiedPrivateRuleFingerprint else { throw HostedJournalError.accountMismatch }
             try ledger.reconcilePendingAttributionRules(verifiedFingerprint: verifiedPrivateRuleFingerprint)
         }
-        return try await sendSemantic(pending)
+        return try await sendSemantic(pending, resolveCalendar: pending.automatic == .calendarPublication)
     }
 
-    private func sendSemantic(_ pending: AnchorHostedReplicaLedger.SemanticRequest) async throws
+    private func sendSemantic(_ pending: AnchorHostedReplicaLedger.SemanticRequest, resolveCalendar: Bool = false) async throws
         -> AnchorHostedReplicaLedger.SemanticReceipt?
     {
         do {
-            let bytes = try await transport.request(.semantic, payload: pending.bytes, confirmed: true)
+            var requestBytes = pending.bytes
+            if resolveCalendar {
+                guard var request = try JSONSerialization.jsonObject(with: pending.bytes) as? [String: Any],
+                      request["name"] as? String == "anchor_hosted_calendar_apply" else { throw HostedJournalError.invalidResponse }
+                request["name"] = "anchor_hosted_calendar_resolve"
+                requestBytes = try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys, .withoutEscapingSlashes])
+            }
+            let bytes = try await transport.request(.semantic, payload: requestBytes, confirmed: true)
             try Task.checkCancellation()
             let receipt = try JSONDecoder().decode(AnchorHostedReplicaLedger.SemanticReceipt.self, from: bytes)
+            if pending.automatic == .calendarPublication, receipt.state == "cancelled", receipt.records.isEmpty,
+                receipt.sequence >= ledger.cursor, receipt.logicalTimer == nil, receipt.deviceEffectsConfirmed == nil, receipt.hasMore == nil {
+                try ledger.rejectSemantic(requestID: pending.requestId)
+                return nil
+            }
             try ledger.acceptSemantic(receipt)
             return receipt
         } catch let error as HostedJournalError {
@@ -132,7 +148,7 @@ extension HostedJournalClient: AnchorHostedTransport {}
                 // These are definitive product rejections, distinct from an
                 // interrupted transport or changed consent after a possible commit.
                 try ledger.rejectSemantic(requestID: pending.requestId)
-                if pending.isAutomatic, code == "conflict" || code == "reference_missing" { return nil }
+                if pending.automatic == .calendarPublication || pending.isAutomatic && (code == "conflict" || code == "reference_missing") { return nil }
             }
             throw error
         }

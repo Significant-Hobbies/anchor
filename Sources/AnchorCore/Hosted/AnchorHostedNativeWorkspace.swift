@@ -954,6 +954,348 @@ struct AnchorHostedForegroundRetry {
         } catch { return false }
     }
 
+    public struct CalendarPublisherStatus: Codable, Equatable, Sendable {
+        public let isPublisher: Bool
+        public let publisherRevision: String?
+        public let mappingFingerprint: String?
+        public let calendarBlockCount: Int
+        public let calendarBlockDigest: String
+    }
+
+    private func calendarRequest<T: Decodable>(_ name: String, _ arguments: [String: Any], as _: T.Type) async throws -> T {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { throw HostedJournalError.serviceUnavailable }
+        #endif
+        let token = generation
+        guard status == .ready, let epoch = authority?.epoch, let ownerFingerprint,
+              try await Self.appleOwnerFingerprint() == ownerFingerprint,
+              token == generation, status == .ready, authority?.epoch == epoch else { throw HostedJournalError.accountMismatch }
+        try Task.checkCancellation()
+        let bytes = try JSONSerialization.data(withJSONObject: ["epoch": epoch, "name": name, "arguments": arguments],
+                                               options: [.sortedKeys, .withoutEscapingSlashes])
+        let receipt = try await client.request(.semantic, payload: bytes, confirmed: true)
+        guard token == generation, authority?.epoch == epoch, status == .ready,
+              try await Self.appleOwnerFingerprint() == ownerFingerprint else { throw HostedJournalError.accountMismatch }
+        return try JSONDecoder().decode(T.self, from: receipt)
+    }
+
+    public func calendarPublisherStatus() async throws -> CalendarPublisherStatus {
+        try await calendarRequest("anchor_hosted_calendar_status", [:], as: CalendarPublisherStatus.self)
+    }
+
+    private func calendarRows() throws -> [(AnchorHostedVersionedRecord, [String: Any])] {
+        guard let ledger else { throw WorkspaceError.missingDraft }
+        return try ledger.currentRecords(kinds: ["planBlock"]).compactMap { row in
+            guard let payload = row.payload,
+                  let fields = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            else { throw HostedJournalError.invalidResponse }
+            guard ["calendar", "both"].contains(fields["integrationProtection"] as? String ?? "") else { return nil }
+            return (row, fields)
+        }
+    }
+
+    public func isCalendarProtected(blockID: UUID) -> Bool {
+        (try? calendarRows().contains { $0.0.id == blockID.uuidString.lowercased() }) ?? false
+    }
+
+    private func calendarMapping(_ publisher: CalendarPublisherStatus, installation: UUID,
+                                 createIfAbsent: Bool) async throws -> AnchorHostedCalendarMapping {
+        guard privateAnnotationsReady, let container, let epoch = authority?.epoch, let privateSync else {
+            throw AnchorHostedCalendarMapping.MappingError.unavailable
+        }
+        let annotations = AnchorPrivateAnnotations(container: container)
+        if let recovered = try AnchorHostedCalendarMapping.recover(epoch: epoch, fingerprint: publisher.mappingFingerprint,
+                                                                   installation: installation, revisions: annotations.revisions()) {
+            return recovered
+        }
+        guard createIfAbsent, publisher.publisherRevision == nil else { throw AnchorHostedCalendarMapping.MappingError.unavailable }
+        let context = ModelContext(container)
+        let rows = try calendarRows()
+        let local = try context.fetch(FetchDescriptor<PlanBlock>())
+        let links = try rows.map { row, _ -> AnchorHostedCalendarMapping.Link in
+            guard let id = UUID(uuidString: row.id), let key = local.first(where: { $0.id == id })?.externalEventKey,
+                  GoogleCalendarEvent.linkedCalendar(key) != nil else { throw AnchorHostedCalendarMapping.MappingError.incomplete }
+            return .init(blockID: id, eventKey: key)
+        }
+        let suppressed = Set(try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).map(\.eventKey))
+        let baseline = AnchorHostedCalendarMapping.Baseline.make(epoch: epoch, installation: installation, links: links,
+                                                                suppressed: suppressed)
+        try annotations.retain([AnchorHostedCalendarMapping.baselineRevision(baseline)])
+        try await privateSync.sync(captureLocalEdits: true)
+        guard let recovered = try AnchorHostedCalendarMapping.recover(epoch: epoch, fingerprint: nil,
+                installation: installation, revisions: annotations.revisions()) else {
+            throw AnchorHostedCalendarMapping.MappingError.unavailable
+        }
+        return recovered
+    }
+
+    private func checkCalendarMapping(_ map: AnchorHostedCalendarMapping, _ publisher: CalendarPublisherStatus,
+                                      rows: [(AnchorHostedVersionedRecord, [String: Any])]) throws {
+        let ids = try rows.map { row, _ in
+            guard let id = UUID(uuidString: row.id), map.links.contains(where: { $0.blockID == id }) else {
+                throw AnchorHostedCalendarMapping.MappingError.incomplete
+            }
+            return id
+        }
+        guard publisher.mappingFingerprint == nil || publisher.mappingFingerprint == map.fingerprint,
+              publisher.calendarBlockCount == ids.count,
+              publisher.calendarBlockDigest == AnchorHostedCalendarMapping.digest(ids) else {
+            throw AnchorHostedCalendarMapping.MappingError.incomplete
+        }
+    }
+
+    /// Explicit consent assigns the selected calendar publisher. A new
+    /// signed identity must recover the original encrypted map; no title or
+    /// time matching is used to claim migrated provider identities.
+    public func claimCalendarPublisher(confirmed: Bool) async throws -> CalendarPublisherStatus {
+        guard confirmed, status == .ready else { throw HostedJournalError.confirmationRequired }
+        await syncNow()
+        guard await reserveExplicitOperation() else { throw HostedJournalError.serviceUnavailable }
+        defer { waitingForExplicitOperation = false }
+        let token = generation
+        let installation = try AnchorHostedCalendarMapping.installationIdentity()
+        let current = try await calendarPublisherStatus()
+        let map = try await calendarMapping(current, installation: installation, createIfAbsent: true)
+        try checkCalendarMapping(map, current, rows: calendarRows())
+        guard token == generation, let privateSync else { throw HostedJournalError.accountMismatch }
+        // Even a locally retained baseline must be durably present on the
+        // private mirror before creating the hosted publisher grant.
+        try await privateSync.sync(captureLocalEdits: true)
+        if current.isPublisher { return current }
+        let args: [String: Any] = ["requestId": UUID().uuidString.lowercased(), "confirm": true,
+            "expectedPublisherRevision": current.publisherRevision as Any? ?? NSNull(),
+            "mappedBlockCount": current.calendarBlockCount, "mappedBlockDigest": current.calendarBlockDigest,
+            "mappingFingerprint": map.fingerprint]
+        let result = try await calendarRequest("anchor_hosted_calendar_claim", args, as: CalendarPublisherStatus.self)
+        guard result.isPublisher, result.publisherRevision != nil, result.mappingFingerprint == map.fingerprint,
+              result.calendarBlockCount == current.calendarBlockCount, result.calendarBlockDigest == current.calendarBlockDigest
+        else { throw HostedJournalError.invalidResponse }
+        return result
+    }
+
+    public func releaseCalendarPublisher(confirmed: Bool) async throws -> CalendarPublisherStatus {
+        guard confirmed, status == .ready else { throw HostedJournalError.confirmationRequired }
+        guard await reserveExplicitOperation() else { throw HostedJournalError.serviceUnavailable }
+        defer { waitingForExplicitOperation = false }
+        let current = try await calendarPublisherStatus()
+        guard current.isPublisher, let revision = current.publisherRevision, let fingerprint = current.mappingFingerprint else { return current }
+        return try await calendarRequest("anchor_hosted_calendar_release", ["requestId": UUID().uuidString.lowercased(),
+            "confirm": true, "publisherRevision": revision, "mappingFingerprint": fingerprint], as: CalendarPublisherStatus.self)
+    }
+
+    /// A fetched window is eligible only while the precise provider selection
+    /// remains unchanged. Raw identities never enter the signed semantic body.
+    public func reconcileHostedCalendar(events: [GoogleCalendarEvent], fetchedCalendars: [String: Set<String>],
+                                        window: DateInterval, availableAppleCalendars: Set<String>? = nil,
+                                        isCurrent: @escaping @MainActor () -> Bool) async throws -> Bool {
+        guard !isBusy, !waitingForExplicitOperation, status == .ready, isCurrent() else { return false }
+        // Quiet foreground journal polling owns replica freshness. Provider
+        // previews never force a separate full journal pass or cancel it.
+        guard privateAnnotationsReady, ledger?.pendingSemantic == nil, ledger?.pendingCommit == nil, ledger?.pendingPage == nil else { return false }
+        var published = false
+        var preparationError: (any Error)?
+        await perform(background: true, recoverOnTransient: true, preserveCalendarOnCancellation: true) { [self] in
+            guard let replication else { return }
+            let prepared: CalendarPreparation
+            do {
+                prepared = try await prepareCalendarBatch(events: events, fetchedCalendars: fetchedCalendars,
+                    window: window, availableAppleCalendars: availableAppleCalendars, isCurrent: isCurrent)
+            } catch {
+                preparationError = error
+                return
+            }
+            switch prepared {
+            case .preview: return
+            case .complete: published = true
+            case .mutation(let arguments):
+                guard isCurrent(), !waitingForExplicitOperation, status == .ready, container?.mainContext.hasChanges == false else { return }
+                let receipt = try await replication.automaticSemantic(.calendarPublication, arguments: arguments)
+                published = receipt != nil
+                try await synchronizeActive(initial: false, through: receipt?.sequence ?? 0)
+            }
+        }
+        if let preparationError { throw preparationError }
+        return published
+    }
+
+    private enum CalendarPreparation { case preview, complete, mutation([String: Any]) }
+
+    private func prepareCalendarBatch(events: [GoogleCalendarEvent], fetchedCalendars: [String: Set<String>],
+                                      window: DateInterval, availableAppleCalendars: Set<String>?,
+                                      isCurrent: @escaping @MainActor () -> Bool) async throws -> CalendarPreparation {
+        guard status == .ready, isCurrent(), let ledger, let container, let privateSync else { return .preview }
+        let token = generation
+        let installation = try AnchorHostedCalendarMapping.installationIdentity()
+        let publisher = try await calendarPublisherStatus()
+        guard publisher.isPublisher, let revision = publisher.publisherRevision else { return .preview }
+        guard let epoch = authority?.epoch, let ownerFingerprint else { throw HostedJournalError.accountMismatch }
+        let map = try await calendarMapping(publisher, installation: installation, createIfAbsent: false)
+        let rows = try calendarRows()
+        try checkCalendarMapping(map, publisher, rows: rows)
+        let eligible = events.filter { fetchedCalendars[$0.accountID]?.contains($0.calendarID) == true }
+        guard Set(eligible.map(\.linkKey)).count == eligible.count else { throw AnchorHostedCalendarMapping.MappingError.ambiguous }
+        if let availableAppleCalendars {
+            let oldCalendars = Set(map.links.compactMap { link -> String? in
+                guard let key = GoogleCalendarEvent.linkedCalendar(link.eventKey), key.accountID == "apple-eventkit" else { return nil }
+                return key.calendarID
+            })
+            // An unrelated known calendar remains usable even if a retired
+            // source disappears. A new identifier while any prior source is
+            // missing is ambiguous: never silently re-import that source.
+            let selected = fetchedCalendars["apple-eventkit"] ?? []
+            guard map.baseline.appleInstallation == installation,
+                  oldCalendars.isSubset(of: availableAppleCalendars) || selected.isSubset(of: oldCalendars) else {
+                throw AnchorHostedCalendarMapping.MappingError.appleSourceChanged
+            }
+        }
+        let context = ModelContext(container)
+        let local = try context.fetch(FetchDescriptor<PlanBlock>())
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.0.id, $0) })
+        let links = Dictionary(uniqueKeysWithValues: map.links.map { ($0.blockID, $0.eventKey) })
+        var managed: [PlanBlockRecord] = []
+        var suppressed = Set(map.baseline.suppressedKeys)
+        suppressed.formUnion(try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).map(\.eventKey))
+        let liveKeys = Set(rows.compactMap { row, _ in UUID(uuidString: row.id).flatMap { links[$0] } })
+        for link in map.links where !liveKeys.contains(link.eventKey) {
+            // A detached or tombstoned occurrence stays retired. A mapping
+            // reserved before a failed request has no hosted version and can
+            // still retry with its original deterministic UUID.
+            if ledger.version(kind: "planBlock", id: link.blockID.uuidString.lowercased()) != nil {
+                suppressed.insert(link.eventKey)
+            }
+        }
+        for block in local where byID[block.id.uuidString.lowercased()] != nil {
+            guard let key = links[block.id], let source = GoogleCalendarEvent.linkedCalendar(key),
+                  fetchedCalendars[source.accountID]?.contains(source.calendarID) == true else { continue }
+            var snapshot = block.snapshot(); snapshot.externalEventKey = key; managed.append(snapshot)
+        }
+        let plan = CalendarSyncPolicy.plan(events: eligible, blocks: managed, window: window,
+                                           fetchedCalendars: fetchedCalendars, removedEventKeys: suppressed, inferAbsence: false)
+        if availableAppleCalendars != nil {
+            // EventKit may lose/reassign identifiers after calendar rebuilds.
+            // A simultaneous disappearance and new unrelated key in the
+            // same calendar is ambiguous. Do not guess which old row moved.
+            let seen = Set(eligible.map(\.linkKey))
+            let newCalendars = Set(plan.creations.map(\.calendarID))
+            let missing = managed.contains { block in
+                guard let key = block.externalEventKey, let source = GoogleCalendarEvent.linkedCalendar(key) else { return false }
+                return newCalendars.contains(source.calendarID) && !seen.contains(key) && CalendarSyncPolicy.isInWindow(block, window: window)
+            }
+            if missing { throw AnchorHostedCalendarMapping.MappingError.ambiguous }
+        }
+        var operationGroups: [[[String: Any]]] = []
+        var newLinks: [AnchorHostedCalendarMapping.Link] = []
+        guard let timer = ledger.currentRecords(kinds: ["timerState"]).first, let timerPayload = timer.payload,
+              let timerFields = try JSONSerialization.jsonObject(with: Data(timerPayload.utf8)) as? [String: Any] else {
+            throw HostedJournalError.invalidResponse
+        }
+        let activeBlock = (timerFields["planBlockID"] as? String).flatMap(UUID.init(uuidString:))
+        let history = ledger.currentRecords(kinds: ["actualEntry", "divergenceEvent"])
+        func retainedHistory(_ id: String) -> Bool {
+            history.contains { row in
+                guard let payload = row.payload, let fields = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return true }
+                return fields[row.kind == "actualEntry" ? "sourcePlanID" : "blockID"] as? String == id
+            }
+        }
+        var moved: Set<String> = []
+        for id in plan.deletions + plan.detachments where id != activeBlock {
+            let key = id.uuidString.lowercased()
+            guard let (row, fields) = byID[key], let snapshot = managed.first(where: { $0.id == id }) else { continue }
+            let removable = plan.deletions.contains(id) && CalendarSyncPolicy.isUntouched(snapshot)
+                && fields["integrationProtection"] as? String == "calendar" && fields["privateDeletionProtected"] as? Bool == false
+                && !retainedHistory(key)
+            var group: [[String: Any]] = [["action": removable ? "remove" : "detach", "id": key, "expectedVersion": row.version]]
+            let sameSource = managed.filter { $0.externalEventKey == snapshot.externalEventKey }
+            let primary = sameSource.first(where: \.isTemplateOverride) ?? sameSource.first
+            if !removable, plan.detachments.contains(id), primary?.id == id, let eventKey = snapshot.externalEventKey,
+               let replacement = plan.creations.first(where: { $0.linkKey == eventKey }), moved.insert(eventKey).inserted {
+                // Keep touched history and its rescheduled provider event in
+                // one transaction, using a deterministic successor ID.
+                let nextID = map.baseline.blockID(for: eventKey, after: id)
+                let nextKey = nextID.uuidString.lowercased()
+                guard ledger.version(kind: "planBlock", id: nextKey) == nil else { throw AnchorHostedCalendarMapping.MappingError.ambiguous }
+                if !map.links.contains(where: { $0.blockID == nextID }) {
+                    newLinks.append(.init(blockID: nextID, eventKey: eventKey, predecessorID: id))
+                }
+                group.append(["action": "create", "id": nextKey, "expectedVersion": NSNull(), "title": replacement.title,
+                    "plannedStart": AnchorNativeRecords.date(replacement.start),
+                    "plannedSeconds": max(60, Int(replacement.end.timeIntervalSince(replacement.start)))])
+            }
+            operationGroups.append(group)
+        }
+        for update in plan.updates where update.blockID != activeBlock {
+            let key = update.blockID.uuidString.lowercased()
+            guard let (row, _) = byID[key] else { continue }
+            operationGroups.append([["action": "update", "id": key, "expectedVersion": row.version,
+                "title": update.event.title, "plannedStart": AnchorNativeRecords.date(update.event.start),
+                "plannedSeconds": max(60, Int(update.event.end.timeIntervalSince(update.event.start)))]])
+        }
+        // Unlinked new occurrences use a stable opaque ID; retired source
+        // keys cannot resurrect under a fresh random identity.
+        for event in plan.creations where !liveKeys.contains(event.linkKey) && !suppressed.contains(event.linkKey) {
+            let existing = map.links.filter { $0.eventKey == event.linkKey }
+            if existing.count > 1 { throw AnchorHostedCalendarMapping.MappingError.ambiguous }
+            let id = existing.first?.blockID ?? map.baseline.blockID(for: event.linkKey)
+            let key = id.uuidString.lowercased()
+            guard ledger.version(kind: "planBlock", id: key) == nil else { continue }
+            if existing.isEmpty { newLinks.append(.init(blockID: id, eventKey: event.linkKey)) }
+            operationGroups.append([["action": "create", "id": key, "expectedVersion": NSNull(), "title": event.title,
+                "plannedStart": AnchorNativeRecords.date(event.start),
+                "plannedSeconds": max(60, Int(event.end.timeIntervalSince(event.start)))]])
+        }
+        guard !operationGroups.isEmpty else { return .complete }
+        guard isCurrent(), status == .ready, authority?.epoch == epoch,
+              try await Self.appleOwnerFingerprint() == ownerFingerprint, token == generation else { return .preview }
+        // Only the first bounded batch is transferred. Subsequent foreground
+        // refreshes re-plan against new exact versions, never a stale list.
+        var batch: [[String: Any]] = []
+        for group in operationGroups {
+            guard batch.count + group.count <= 10 else { break }
+            batch += group
+        }
+        let ids = Set(batch.compactMap { $0["id"] as? String })
+        let annotations = AnchorPrivateAnnotations(container: container)
+        let reservedLinks = try newLinks.filter { ids.contains($0.blockID.uuidString.lowercased()) }.map(map.linkRevision)
+        if !reservedLinks.isEmpty {
+            try annotations.retain(reservedLinks)
+            do { try await privateSync.sync(captureLocalEdits: true) }
+            catch { privateAnnotationsReady = false; throw error }
+        }
+        // Existing reserved links may come from a failed private upload. A
+        // successful foreground private sync is required before any request.
+        guard isCurrent(), status == .ready, authority?.epoch == epoch, token == generation,
+              privateAnnotationsReady, !Task.isCancelled else { return .preview }
+        return .mutation(["requestId": UUID().uuidString.lowercased(),
+            "confirm": true, "publisherRevision": revision, "mappingFingerprint": map.fingerprint,
+            "mappedBlockCount": publisher.calendarBlockCount, "mappedBlockDigest": publisher.calendarBlockDigest, "operations": batch])
+    }
+
+    /// Hide only provider events with an exact current private mapping to a
+    /// shared block. Unmapped cross-device EventKit entries are explicitly
+    /// previews, never silently matched against a title or time.
+    public func unrepresentedCalendarEvents(_ events: [GoogleCalendarEvent], publisher: CalendarPublisherStatus?) -> [GoogleCalendarEvent] {
+        guard let publisher, let fingerprint = publisher.mappingFingerprint, let container, let epoch = authority?.epoch,
+              let installation = try? AnchorHostedCalendarMapping.installationIdentity(),
+              let map = try? AnchorHostedCalendarMapping.recover(epoch: epoch, fingerprint: fingerprint,
+                  installation: installation, revisions: AnchorPrivateAnnotations(container: container).revisions()),
+              let rows = try? calendarRows() else { return events }
+        let current = Dictionary(uniqueKeysWithValues: rows.map { ($0.0.id, $0.1) })
+        return events.filter { event in
+            if event.accountID == "apple-eventkit" && map.baseline.appleInstallation != installation { return true }
+            return !map.links.contains { link in
+                guard link.eventKey == event.linkKey, let fields = current[link.blockID.uuidString.lowercased()] else { return false }
+                return fields["title"] as? String == event.title
+                    && fields["plannedStart"] as? String == AnchorNativeRecords.date(event.start) as? String
+                    && fields["plannedSeconds"] as? Int == max(60, Int(event.end.timeIntervalSince(event.start)))
+            }
+        }
+    }
+
+    public func removeCalendarBlock(_ id: UUID, expectedVersion: String, confirmed: Bool) async -> Bool {
+        await semantic(name: "anchor_hosted_calendar_remove", arguments: ["requestId": UUID().uuidString.lowercased(),
+            "confirm": true, "id": id.uuidString.lowercased(), "expectedVersion": expectedVersion], confirmed: confirmed)
+    }
+
     public func isIntegrationProtected(blockID: UUID) -> Bool {
         guard let container else { return true }
         let key = blockID.uuidString.lowercased()
@@ -1119,7 +1461,7 @@ struct AnchorHostedForegroundRetry {
         if let pending = ledger.pendingSemantic {
             if !pending.isAutomatic { showsSyncProgress = true }
             var verifiedPrivateRuleFingerprint: String?
-            if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
+            if pending.isAutomatic, pending.automatic != .privateBasisInvalidation, pending.automatic != .calendarPublication {
                 // A possibly committed label reservation cannot be discarded
                 // or regenerated. Reverify the private rules independently,
                 // then durably require a new hosted basis if they changed.
@@ -1395,6 +1737,7 @@ struct AnchorHostedForegroundRetry {
 
     private func perform(
         allowRejectedAction: Bool = false, background: Bool = false, recoverOnTransient: Bool = false,
+        preserveCalendarOnCancellation: Bool = false,
         _ action: @escaping @MainActor () async throws -> Void
     ) async {
         guard !isBusy else { return }
@@ -1417,6 +1760,14 @@ struct AnchorHostedForegroundRetry {
                     self.status = .suspended
                 }
             } catch {
+                if preserveCalendarOnCancellation, error is CancellationError, token == self.generation, self.status == .ready {
+                    // No new data is exposed after a cancelled optional task.
+                    // The verified replica and exact pending request remain;
+                    // foreground polling resolves it. Account/background
+                    // suspension changes the generation and uses the ordinary fence.
+                    self.privateAnnotationsReady = false
+                    return
+                }
                 await self.handleOperationFailure(error, token: token, allowRejectedAction: allowRejectedAction,
                     recoverOnTransient: recoverOnTransient)
             }

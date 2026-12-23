@@ -106,6 +106,30 @@ final class AnchorIOSUITests: XCTestCase {
         keepScreenshot(app, named: "Hosted legacy linked planner entry remains planned")
     }
 
+    func testHostedCalendarPreviewAndSettingsStayNativeAndReadOnlyWithoutPublisher() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_HOSTED_FIXTURE"] = "1"
+        app.launchEnvironment["ANCHOR_HOSTED_CALENDAR_FIXTURE"] = "1"
+        app.launchEnvironment["ANCHOR_DEMO_DATA"] = "1"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Hosted journal is synced."].waitForExistence(timeout: 10))
+        let preview = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Local calendar preview (1)")).firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        preview.tap()
+        XCTAssertTrue(app.staticTexts["Synthetic calendar preview"].waitForExistence(timeout: 5))
+        keepScreenshot(app, named: "Hosted local calendar preview")
+        app.buttons["Hosted journal settings"].tap()
+        app.buttons["Calendars"].tap()
+        XCTAssertTrue(app.staticTexts["Shared calendar"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Fixture Calendar"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Publish from this device"].isEnabled)
+        XCTAssertFalse(app.buttons["Connect"].exists)
+        keepScreenshot(app, named: "Hosted Calendar settings without publisher")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+    }
+
     func testDayBriefKeepsTodayAndTomorrowSeparateAndOpensSchedule() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-day-brief-\(UUID().uuidString).store"

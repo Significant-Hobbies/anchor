@@ -13,6 +13,7 @@ struct AppleCalendarBatch: Sendable {
     let choices: [AppleCalendarChoice]
     let fetched: Set<String>
     let events: [GoogleCalendarEvent]
+    var identityComplete = true
 }
 
 protocol AppleCalendarReading: Sendable {
@@ -43,7 +44,8 @@ actor AppleCalendarStore: AppleCalendarReading {
         let selected = calendars.filter { selection.contains($0.calendarIdentifier) }
         guard !selected.isEmpty else { return AppleCalendarBatch(choices: choices, fetched: [], events: []) }
         let predicate = store.predicateForEvents(withStart: window.start, end: window.end, calendars: selected)
-        let events = store.events(matching: predicate).compactMap { event -> GoogleCalendarEvent? in
+        let sourceEvents = store.events(matching: predicate)
+        let events = sourceEvents.compactMap { event -> GoogleCalendarEvent? in
             guard let start = event.startDate, let end = event.endDate, end > start,
                   let id = event.calendarItemExternalIdentifier ?? event.eventIdentifier, !id.isEmpty,
                   let calendar = event.calendar else { return nil }
@@ -59,7 +61,7 @@ actor AppleCalendarStore: AppleCalendarReading {
         guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { throw AppleCalendarError.denied }
         let fetched = Set(selected.map(\.calendarIdentifier))
         guard fetched.allSatisfy({ store.calendar(withIdentifier: $0) != nil }) else { throw AppleCalendarError.unavailable }
-        return AppleCalendarBatch(choices: choices, fetched: fetched, events: events)
+        return AppleCalendarBatch(choices: choices, fetched: fetched, events: events, identityComplete: events.count == sourceEvents.count && sourceEvents.allSatisfy { $0.calendarItemExternalIdentifier?.isEmpty == false } && Set(events.map(\.linkKey)).count == events.count)
     }
 
     static func occurrenceID(_ id: String, original: Date?) -> String {
@@ -67,4 +69,18 @@ actor AppleCalendarStore: AppleCalendarReading {
         return original.map { "\(base):\(Int($0.timeIntervalSince1970))" } ?? base
     }
 }
+#if DEBUG
+/// Synthetic hosted UI fixture, opt-in by the test runner only.
+struct HostedCalendarPreviewFixture: AppleCalendarReading {
+    func authorize() async throws -> Bool { true }
+    func read(selection: Set<String>, window: DateInterval) async throws -> AppleCalendarBatch {
+        let choice = AppleCalendarChoice(id: "fixture-calendar", title: "Fixture Calendar", source: "Synthetic")
+        let fetched = selection.intersection([choice.id])
+        let start = Calendar.current.startOfDay(for: Date()).addingTimeInterval(10 * 3600)
+        let event = GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: choice.id,
+            eventID: "fixture-event", title: "Synthetic calendar preview", start: start, end: start.addingTimeInterval(1800))
+        return .init(choices: [choice], fetched: fetched, events: fetched.isEmpty || !window.contains(start) ? [] : [event])
+    }
+}
+#endif
 #endif

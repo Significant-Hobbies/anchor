@@ -36,6 +36,8 @@ beforeAll(async()=>{
   expect(readFileSync(new URL('../migrations/0001_shared_hosted_journal.sql',import.meta.url),'utf8')).toBe(schema);
   const grants=readFileSync(new URL('../migrations/0002_anchor_replica_grants.sql',import.meta.url),'utf8');
   await db.batch((schema+'\n'+grants).split(';').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
+  const calendar=readFileSync(new URL('../migrations/0003_anchor_calendar_publisher.sql',import.meta.url),'utf8');
+  await db.batch(calendar.split('-- calendar-receipt-fence').filter(statement=>statement.trim()).map(statement=>db.prepare(statement)));
   const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   if (!('type' in key)) throw new Error('Expected synthetic symmetric key');
   cipher=new JournalCipher('synthetic-v1',new Map([['synthetic-v1',key]]));
@@ -122,6 +124,106 @@ describe('Hosted pure reads under concurrent native writes',()=>{
       await expect(journal.get(principal,{epoch,kind:'savedTag',id},mcp)).rejects.toMatchObject({code:'conflict'});
       expect(commits).toBe(4); // three bounded pure-record attempts
     } finally {spy.mockRestore();}
+  });
+});
+
+describe('Native owner-bound calendar publication',()=>{
+  const publisherA='a'.repeat(64),publisherB='b'.repeat(64),publisherC='c'.repeat(64);
+  const calendarBlock=(extra:object={})=>({...plan,kindRaw:'commitment',flexibilityRaw:'fixed',createdAt:sourceDate,updatedAt:sourceDate,stateRaw:'planned',
+    templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,
+    integrationProtection:'calendar',privateDeletionProtected:false,...extra});
+  const mapped=(status:{calendarBlockCount:number;calendarBlockDigest:string})=>({mappedBlockCount:status.calendarBlockCount,mappedBlockDigest:status.calendarBlockDigest,mappingFingerprint:'f'.repeat(64)});
+  it('claims one publisher only with complete exact migrated IDs, applies idempotent safe imports and prevents stale resurrection',async()=>{
+    const existing=requestId(),newID=requestId();
+    const {journal,principal,epoch,staged}=await qualify([fixtureRecord('planBlock',existing,calendarBlock())]);
+    const original=staged.records.find(row=>row.id===existing)!;
+    const status=await journal.calendar.status(principal,{epoch},publisherA,authorized);
+    expect(status).toEqual({isPublisher:false,publisherRevision:null,mappingFingerprint:null,calendarBlockCount:1,calendarBlockDigest:await sha256(existing)});
+    const claim={epoch,requestId:requestId(),confirm:true as const,expectedPublisherRevision:null,...mapped(status)};
+    await expect(journal.calendar.claim(principal,{...claim,mappedBlockCount:0},publisherA,authorized)).rejects.toMatchObject({code:'conflict'});
+    const grant=await journal.calendar.claim(principal,claim,publisherA,authorized);
+    expect(await journal.calendar.claim(principal,claim,publisherA,authorized)).toEqual(grant);
+    expect((await journal.calendar.status(principal,{epoch},publisherB,authorized)).isPublisher).toBe(false);
+    const create={epoch,requestId:requestId(),confirm:true as const,publisherRevision:grant.publisherRevision,...mapped(status),operations:[{action:'create' as const,id:newID,expectedVersion:null,title:'Synthetic imported event',plannedStart:date(3000000),plannedSeconds:600}]};
+    await expect(journal.calendar.apply(principal,create,publisherB,authorized)).rejects.toMatchObject({code:'consent_changed'});
+    const created=await journal.calendar.apply(principal,create,publisherA,authorized);
+    expect(await journal.calendar.apply(principal,create,publisherA,authorized)).toEqual(created);
+    expect(await journal.calendar.apply(principal,create,publisherA,authorized,true)).toEqual(created);
+    expect(parsePayload({...created.records[0]!,kind:'planBlock'})!.integrationProtection).toBe('calendar');
+    const nextStatus=await journal.calendar.status(principal,{epoch},publisherA,authorized);
+    expect(nextStatus.calendarBlockCount).toBe(2);
+    expect(nextStatus.calendarBlockDigest).toBe(await sha256([existing,newID].sort().join('\n')));
+    await expect(journal.calendar.apply(principal,{...create,requestId:requestId()},publisherA,authorized)).rejects.toMatchObject({code:'conflict'});
+    // Recovery cannot publish a previously selected but interrupted event.
+    const cancelledID=requestId(),cancelled={...create,...mapped(nextStatus),requestId:requestId(),operations:[{...create.operations[0]!,id:cancelledID}]};
+    const stopped=await journal.calendar.apply(principal,cancelled,publisherA,authorized,true);
+    expect(stopped).toMatchObject({state:'cancelled',records:[]});
+    expect(await journal.calendar.apply(principal,cancelled,publisherA,authorized)).toEqual(stopped);
+    expect((await journal.get(principal,{epoch,kind:'planBlock',id:cancelledID},mcp)).record).toBeNull();
+    // Concurrent original dispatch and resolution can commit at most once.
+    const racedID=requestId(),race={...cancelled,requestId:requestId(),operations:[{...cancelled.operations[0]!,id:racedID}]};
+    const results=await Promise.all([journal.calendar.apply(principal,race,publisherA,authorized,true),journal.calendar.apply(principal,race,publisherA,authorized)]);
+    expect(results[0]).toEqual(results[1]);
+    const observed=(await journal.get(principal,{epoch,kind:'planBlock',id:racedID},mcp)).record;
+    expect(Boolean(observed)).toBe(results[0].state==='applied');
+    if(observed)await journal.calendar.remove(principal,{epoch,requestId:requestId(),confirm:true,id:racedID,expectedVersion:observed.version},authorized);
+
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:existing,
+      expectedVersion:original.version,payload:JSON.stringify({...calendarBlock(),title:'Bypass synthetic publisher'})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    const edit={epoch,requestId:requestId(),confirm:true as const,publisherRevision:grant.publisherRevision,...mapped(nextStatus),operations:[{action:'update' as const,id:existing,expectedVersion:original.version,title:'Updated source event',plannedStart:date(4000000),plannedSeconds:1200}]};
+    const updated=await journal.calendar.apply(principal,edit,publisherA,authorized);
+    expect(updated.records[0]!.id).toBe(existing);
+    expect(parsePayload({...updated.records[0]!,kind:'planBlock'})!.title).toBe('Updated source event');
+    await expect(journal.calendar.apply(principal,{...edit,requestId:requestId()},publisherA,authorized)).rejects.toMatchObject({code:'conflict'});
+    const removed=await journal.calendar.remove(principal,{epoch,requestId:requestId(),confirm:true,id:existing,expectedVersion:updated.records[0]!.version},authorized);
+    expect(removed.records.map(row=>[row.kind,row.payload===null])).toEqual([['planBlock',true],['planRemoval',false]]);
+    const after=await journal.calendar.status(principal,{epoch},publisherA,authorized);
+    expect(after.calendarBlockCount).toBe(1);
+    const resurrect={...create,requestId:requestId(),...mapped(after),operations:[{...create.operations[0]!,id:existing}]};
+    await expect(journal.calendar.apply(principal,resurrect,publisherA,authorized)).rejects.toThrow();
+    expect((await journal.get(principal,{epoch,kind:'planBlock',id:existing},mcp)).record).toBeNull();
+    const rawID=requestId();
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:rawID,expectedVersion:null,payload:JSON.stringify(calendarBlock())}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+  });
+  it('preserves touched and reminder-linked history and fences a concurrent old publisher without changing other native grants',async()=>{
+    const touched=requestId(),both=requestId();
+    const {journal,principal,epoch,staged}=await qualify([fixtureRecord('planBlock',touched,calendarBlock({isTemplateOverride:true,privateDeletionProtected:true})),
+      fixtureRecord('planBlock',both,calendarBlock({integrationProtection:'both'}))]);
+    const status=await journal.calendar.status(principal,{epoch},publisherA,authorized);
+    const grant=await journal.calendar.claim(principal,{epoch,requestId:requestId(),confirm:true,expectedPublisherRevision:null,...mapped(status)},publisherA,authorized);
+    const ownerBefore=await journal.store.authority(principal);
+    const first=staged.records.find(row=>row.id===touched)!,second=staged.records.find(row=>row.id===both)!;
+    const base={epoch,requestId:requestId(),confirm:true as const,publisherRevision:grant.publisherRevision,...mapped(status)};
+    await expect(journal.calendar.apply(principal,{...base,operations:[{action:'remove',id:touched,expectedVersion:first.version}]},publisherA,authorized)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.calendar.remove(principal,{epoch,requestId:requestId(),confirm:true,id:both,expectedVersion:second.version},authorized)).rejects.toMatchObject({code:'protected_record'});
+    const detachedRequestId=requestId();
+    const detached=await journal.calendar.apply(principal,{...base,requestId:detachedRequestId,operations:[{action:'detach',id:touched,expectedVersion:first.version},{action:'detach',id:both,expectedVersion:second.version}]},publisherA,authorized);
+    expect(parsePayload({...detached.records[0]!,kind:'planBlock'})).toMatchObject({title:plan.title,isTemplateOverride:true,privateDeletionProtected:true,integrationProtection:'none'});
+    expect(parsePayload({...detached.records[1]!,kind:'planBlock'})!.integrationProtection).toBe('reminder');
+    const empty=await journal.calendar.status(principal,{epoch},publisherA,authorized);
+    await expect(journal.calendar.claim(principal,{epoch,requestId:requestId(),confirm:true,expectedPublisherRevision:grant.publisherRevision,...mapped(empty),mappingFingerprint:'e'.repeat(64)},publisherB,authorized)).rejects.toMatchObject({code:'conflict'});
+    const competing=[publisherB,publisherC].map(device=>journal.calendar.claim(principal,{epoch,requestId:requestId(),confirm:true,expectedPublisherRevision:grant.publisherRevision,...mapped(empty)},device,authorized));
+    const outcomes=await Promise.allSettled(competing);
+    expect(outcomes.filter(value=>value.status==='fulfilled')).toHaveLength(1);
+    const later=await journal.store.authority(principal);expect(later.native_revision).toBe(ownerBefore.native_revision);
+    const staleID=requestId();
+    await expect(journal.calendar.apply(principal,{...base,...mapped(empty),requestId:requestId(),operations:[{action:'create',id:staleID,expectedVersion:null,title:'Stale synthetic event',plannedStart:date(5000000),plannedSeconds:600}]},publisherA,authorized)).rejects.toMatchObject({code:'conflict'});
+    expect(await journal.calendar.apply(principal,{...base,requestId:detachedRequestId,operations:[{action:'detach',id:touched,expectedVersion:first.version},{action:'detach',id:both,expectedVersion:second.version}]},publisherA,authorized)).toEqual(detached);
+    // Exercise the actual D1 receipt trigger independently of the preflight
+    // callback: a stale already-planned write cannot commit after transfer.
+    await expect(journal.store.mutate(principal,authorized,`anchor:calendar:${grant.publisherRevision}:${requestId()}`,{synthetic:true},async()=>{
+      const write=newRecord({kind:'planBlock' as const,id:staleID,payload:JSON.stringify(calendarBlock())},null,6000000);
+      return {writes:[write],result:true};
+    })).rejects.toThrow();
+    expect((await journal.get(principal,{epoch,kind:'planBlock',id:staleID},mcp)).record).toBeNull();
+    const winner=(await journal.calendar.status(principal,{epoch},publisherB,authorized)).isPublisher?publisherB:publisherC;
+    const active=await journal.calendar.status(principal,{epoch},winner,authorized);
+    const release={epoch,confirm:true as const,requestId:requestId(),publisherRevision:active.publisherRevision!,mappingFingerprint:active.mappingFingerprint!};
+    const stopped=await journal.calendar.release(principal,release,winner,authorized);
+    expect(stopped.isPublisher).toBe(false);
+    expect(await journal.calendar.release(principal,release,winner,authorized)).toEqual(stopped);
+    expect(stopped.mappingFingerprint).toBe(grant.mappingFingerprint);
+    expect((await journal.store.authority(principal)).native_revision).toBe(ownerBefore.native_revision);
   });
 });
 

@@ -16,7 +16,8 @@ struct CalendarCoordinatorTests {
         store: FixtureCalendarStore = FixtureCalendarStore(),
         credentials: InMemoryCredentialStore = InMemoryCredentialStore(),
         runner: FakeAuthRunner = FakeAuthRunner(),
-        clientID: String? = nil
+        clientID: String? = nil,
+        hostedWorkspace: AnchorHostedNativeWorkspace? = nil
     ) -> CalendarSyncCoordinator {
         CalendarSyncCoordinator(
             authRunner: runner,
@@ -24,7 +25,7 @@ struct CalendarCoordinatorTests {
             calendarStore: store,
             credentialStore: credentials,
             defaults: defaults,
-            clientID: clientID ?? self.clientID
+            clientID: clientID ?? self.clientID, hostedWorkspace: hostedWorkspace
         )
     }
 
@@ -48,16 +49,147 @@ struct CalendarCoordinatorTests {
         var allowed = true
         var events: [GoogleCalendarEvent] = []
         var available = true
+        var beforeRead: (@Sendable () async -> Void)? = nil
+        var identityComplete = true
         func authorize() async throws -> Bool {
             guard available else { throw AppleCalendarError.unavailable }
             return allowed
         }
         func read(selection: Set<String>, window: DateInterval) async throws -> AppleCalendarBatch {
+            await beforeRead?()
             guard allowed else { throw AppleCalendarError.denied }
             let ids = available ? selection : []
             return AppleCalendarBatch(choices: [.init(id: "home", title: "Home", source: "iCloud")],
-                                      fetched: ids, events: events.filter { ids.contains($0.calendarID) })
+                                      fetched: ids, events: events.filter { ids.contains($0.calendarID) }, identityComplete: identityComplete)
         }
+    }
+
+    @Test("Hosted Calendar fetch remains a local preview without a verified publisher and never writes planner rows")
+    func hostedCalendarPreviewOnly() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let coordinator = makeCoordinator(defaults: freshDefaults(), clientID: "", hostedWorkspace: AnchorHostedNativeWorkspace())
+        coordinator.selectAppleCalendars(["home"])
+        let start = Date.now
+        let event = GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "synthetic-provider-id",
+                                        title: "Synthetic event", start: start, end: start.addingTimeInterval(600))
+        coordinator.appleStore = AppleFixture(events: [event])
+        _ = await coordinator.syncApple(context: context)
+        #expect(coordinator.preview(day: start) == [event])
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+        coordinator.selectAppleCalendars([])
+        #expect(coordinator.preview(day: start).isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
+    @Test("Connecting a hosted Google account requires explicit calendar selection")
+    func hostedGoogleRequiresSelection() async throws {
+        let http = StubGoogleHTTP()
+        let payload = "eyJzdWIiOiIxMDgiLCJlbWFpbCI6Im1lQGdtYWlsLmNvbSIsIm5hbWUiOiJNZSJ9"
+        http.body = """
+        {"access_token":"ya29.a","refresh_token":"1//r","expires_in":3600,"id_token":"h.\(payload).s"}
+        """
+        let coordinator = makeCoordinator(defaults: freshDefaults(), http: http, hostedWorkspace: AnchorHostedNativeWorkspace())
+        #expect(await coordinator.connect())
+        #expect(coordinator.accounts.count == 1)
+        #expect(coordinator.accounts.first?.selectedCalendarIDs.isEmpty == true)
+    }
+
+    @Test("Hosted Google deselect and reselect cannot revive an earlier provider fetch")
+    func hostedGoogleSelectionABA() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let defaults = freshDefaults(), credentials = InMemoryCredentialStore(), source = FixtureCalendarStore()
+        try await seedAccount(.init(id: "108", email: "", displayName: "Fixture", selectedCalendarIDs: ["primary"]),
+            credentials: .init(accessToken: "synthetic", refreshToken: "synthetic", expiresAt: .now.addingTimeInterval(3600)),
+            into: defaults, store: credentials)
+        let now = Date.now, window = DateInterval(start: now.addingTimeInterval(-60), duration: 7200)
+        source.eventsByKey["primary"] = [.init(accountID: "108", calendarID: "primary", eventID: "synthetic", title: "Old fetch", start: now, end: now.addingTimeInterval(600))]
+        let gate = CalendarRequestGate();source.beforeEvents = { await gate.enter($0) }
+        let coordinator = makeCoordinator(defaults: defaults, store: source, credentials: credentials, hostedWorkspace: AnchorHostedNativeWorkspace())
+        let fetch = Task { await coordinator.sync(context: context, window: window) }
+        await gate.waitForFirstRequest()
+        coordinator.setCalendarSelected(accountID: "108", calendarID: "primary", selected: false)
+        coordinator.setCalendarSelected(accountID: "108", calendarID: "primary", selected: true)
+        await gate.release()
+        _ = await fetch.value
+        #expect(coordinator.previews.isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
+    @Test("A backgrounded two-provider refresh cannot repopulate private previews after foreground recovery")
+    func hostedBackgroundInvalidatesBothProviders() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let defaults = freshDefaults(), credentials = InMemoryCredentialStore(), source = FixtureCalendarStore()
+        try await seedAccount(.init(id: "108", email: "", displayName: "Fixture", selectedCalendarIDs: ["primary"]),
+            credentials: .init(accessToken: "synthetic", refreshToken: "synthetic", expiresAt: .now.addingTimeInterval(3600)),
+            into: defaults, store: credentials)
+        let now = Date.now, window = DateInterval(start: now.addingTimeInterval(-60), duration: 7200)
+        source.eventsByKey["primary"] = [.init(accountID: "108", calendarID: "primary", eventID: "synthetic", title: "Google fixture", start: now, end: now.addingTimeInterval(600))]
+        let coordinator = makeCoordinator(defaults: defaults, store: source, credentials: credentials, hostedWorkspace: AnchorHostedNativeWorkspace())
+        coordinator.selectAppleCalendars(["home"])
+        let gate = CalendarRequestGate()
+        coordinator.appleStore = AppleFixture(events: [.init(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "synthetic", title: "Apple fixture", start: now, end: now.addingTimeInterval(600))], beforeRead: { await gate.enter(window) })
+        let fetch = Task { await coordinator.sync(context: context, window: window) }
+        await gate.waitForFirstRequest()
+        coordinator.clearHostedPreview()
+        coordinator.resumeHostedPreview()
+        await gate.release()
+        _ = await fetch.value
+        #expect(coordinator.previews.isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
+    @Test("Two hosted calendar windows preserve newer deselection and clear stale previews")
+    func hostedMultiWindowSelection() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let defaults = freshDefaults(), workspace = AnchorHostedNativeWorkspace()
+        let context = container.mainContext
+        let credentials = InMemoryCredentialStore()
+        try await seedAccount(.init(id: "108", email: "", displayName: "Fixture", selectedCalendarIDs: ["primary", "team"]),
+            into: defaults, store: credentials)
+        let first = makeCoordinator(defaults: defaults, hostedWorkspace: workspace)
+        first.selectAppleCalendars(["home"])
+        let second = makeCoordinator(defaults: defaults, hostedWorkspace: workspace)
+        let now = Date.now
+        first.appleStore = AppleFixture(events: [.init(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "synthetic", title: "Private preview", start: now, end: now.addingTimeInterval(600))])
+        _ = await first.syncApple(context: context, publish: false)
+        #expect(first.preview(day: now).count == 1)
+        second.setAppleCalendarSelected("home", selected: false)
+        first.setAppleCalendarSelected("other", selected: true)
+        #expect(first.appleSelection == ["other"])
+        #expect(first.preview(day: now).isEmpty)
+        first.refreshHostedSelections()
+        #expect(first.previews.isEmpty)
+        second.setCalendarSelected(accountID: "108", calendarID: "primary", selected: false)
+        first.setCalendarSelected(accountID: "108", calendarID: "other", selected: true)
+        #expect(Set(first.accounts.first?.selectedCalendarIDs ?? []) == ["team", "other"])
+    }
+
+    @Test("Rolling local preview refresh retains a different displayed calendar day")
+    func hostedPreviewWindows() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let coordinator = makeCoordinator(defaults: freshDefaults(), clientID: "", hostedWorkspace: AnchorHostedNativeWorkspace())
+        coordinator.selectAppleCalendars(["home"])
+        let calendar = Calendar.current, today = calendar.startOfDay(for: .now)
+        let future = try #require(calendar.date(byAdding: .day, value: 30, to: today))
+        let day = try #require(calendar.dateInterval(of: .day, for: future))
+        let later = GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "later",
+            title: "Distant fixture", start: future.addingTimeInterval(3600), end: future.addingTimeInterval(4200))
+        coordinator.appleStore = AppleFixture(events: [later])
+        _ = await coordinator.syncApple(context: context, window: day, publish: false)
+        coordinator.appleStore = AppleFixture(events: [])
+        _ = await coordinator.syncApple(context: context, window: CalendarSyncPolicy.syncWindow(now: today), publish: false)
+        #expect(coordinator.preview(day: future) == [later])
+        coordinator.appleStore = AppleFixture(events: [], identityComplete: false)
+        #expect(await coordinator.syncApple(context: context, window: day, publish: false) != nil)
+        #expect(coordinator.preview(day: future) == [later])
+        coordinator.appleStore = AppleFixture(events: [])
+        _ = await coordinator.syncApple(context: context, window: day, publish: false)
+        #expect(coordinator.preview(day: future).isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
     @Test("Schedule refresh reports Apple failures and clears them on a successful retry")

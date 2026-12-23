@@ -166,6 +166,7 @@ public struct AnchorHostedWorkspaceView: View {
 }
 
 private struct HostedJournalContent: View {
+    @Environment(\.modelContext) private var context
     @Environment(\.anchorTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(RemindersSyncCoordinator.enabledKey) private var remindersEnabled = false
@@ -187,6 +188,8 @@ private struct HostedJournalContent: View {
     @State private var showMetadata = false
     @State private var showBehavior = false
     @State private var showPrivateHistory = false
+    @StateObject private var calendar: CalendarSyncCoordinator
+    @State private var showCalendars = false
     init(workspace: AnchorHostedNativeWorkspace, onRevoke: @escaping () -> Void, onAuthorizeMcp: @escaping () -> Void) {
         self.workspace = workspace
         self.onRevoke = onRevoke
@@ -195,6 +198,14 @@ private struct HostedJournalContent: View {
         _remindersEnabled = AppStorage(wrappedValue: false, RemindersSyncCoordinator.enabledKey, store: defaults)
         _remindersList = AppStorage(wrappedValue: "", RemindersSyncCoordinator.listIDKey, store: defaults)
         _remindersCoordinator = StateObject(wrappedValue: RemindersSyncCoordinator.hostedOverlay(defaults: defaults))
+        _calendar = StateObject(wrappedValue: CalendarSyncCoordinator(hosted: workspace))
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if environment["ANCHOR_HOSTED_FIXTURE"] == "1", environment["ANCHOR_HOSTED_CALENDAR_FIXTURE"] == "1",
+           environment["ANCHOR_HOSTED_CALENDAR_SETTINGS_FIXTURE"] == "1" {
+            _showCalendars = State(initialValue: true)
+        }
+        #endif
     }
 
     enum Tab: String, CaseIterable {
@@ -224,6 +235,8 @@ private struct HostedJournalContent: View {
                     Button("Patterns & replacements") { showBehavior = true }
                     Button("Private note history") { showPrivateHistory = true }
                     Button("Apple Reminders") { showReminders = true }.disabled(remindersAccountSuspended)
+                    Button("Calendars") { showCalendars = true }.accessibilityIdentifier("anchor.hosted.calendars")
+
                     if workspace.authority?.mcpAllowed == false {
                         Button("Authorize ChatGPT access", action: onAuthorizeMcp).disabled(workspace.blocksJournalInteraction)
                     }
@@ -235,10 +248,14 @@ private struct HostedJournalContent: View {
             journalTabs.padding(.horizontal, Space.md)
             Group {
                 switch tab {
-                case .today: TodayScreen(reminders: remindersCoordinator.openItems,
-                                         onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
+                case .today:
+                    VStack(spacing: 0) {
+                        HostedCalendarPreview(events: calendar.preview(day: Date())).padding(.horizontal, Space.md)
+                        TodayScreen(reminders: remindersCoordinator.openItems, onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
+                    }
+
                 case .focus: HostedLogicalFocus(workspace: workspace)
-                case .schedule: HostedPlanner(workspace: workspace, onOpenFocus: { tab = .focus })
+                case .schedule: HostedPlanner(workspace: workspace, calendar: calendar, onOpenFocus: { tab = .focus })
                 case .checklist: DailyChecklistScreen(textDrafts: $checklistDrafts)
                 case .history: AnalyticsScreen()
                 case .goals: GoalsScreen()
@@ -271,13 +288,37 @@ private struct HostedJournalContent: View {
             .frame(minWidth: 480, idealWidth: 560, minHeight: 440, idealHeight: 600)
             #endif
             .anchorTheme()
+        }.sheet(isPresented: $showCalendars) {
+            NavigationStack {
+                ScrollView { CalendarSettings(coordinator: calendar, inSheet: true).padding(Space.lg) }
+                    .navigationTitle("Calendars")
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showCalendars = false } } }
+            }
+            #if os(macOS)
+            .frame(minWidth: 480, idealWidth: 560, minHeight: 440, idealHeight: 600)
+            #endif
+            .anchorTheme()
+        }.task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            calendar.resumeHostedPreview()
+            while !Task.isCancelled {
+                calendar.refreshHostedSelections()
+                if calendar.hasCalendarSelection { _ = await calendar.sync(context: context, window: CalendarSyncPolicy.syncWindow(now: Date())) }
+                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            }
+        }.task(id: tab) {
+            if tab == .today, calendar.hasCalendarSelection, let interval = Calendar.current.dateInterval(of: .day, for: Date()) {
+                _ = await calendar.sync(context: context, window: interval, publish: false)
+            }
         }.task(id: reminderRefreshTrigger) {
             guard remindersEnabled, !remindersAccountSuspended, scenePhase == .active, workspace.status == .ready else { return }
             await remindersCoordinator.refreshOpenItems()
+        }.onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            calendar.refreshHostedSelections()
         }.onChange(of: remindersEnabled) { _, enabled in
             if !enabled { remindersCoordinator.clearStatus() }
         }.onChange(of: scenePhase) { _, phase in
-            if phase == .background { remindersCoordinator.clearStatus() }
+            if phase == .background { remindersCoordinator.clearStatus(); calendar.clearHostedPreview() }
         }.onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)
             .debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
             if scenePhase == .active { remindersRefreshRevision = UUID() }
@@ -286,14 +327,16 @@ private struct HostedJournalContent: View {
         }.onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
             remindersAccountSuspended = true
             remindersCoordinator.clearStatus()
+            calendar.clearHostedPreview()
         }.onChange(of: workspace.lastSync) { _, _ in
             // A currently verified owner has completed a fresh hosted pass.
             // This also handles an account notification that reopens in place.
             if remindersAccountSuspended, workspace.status == .ready {
                 remindersAccountSuspended = false
                 remindersRefreshRevision = UUID()
+                if scenePhase == .active { calendar.resumeHostedPreview() }
             }
-        }.onDisappear { remindersCoordinator.clearStatus() }
+        }.onDisappear { remindersCoordinator.clearStatus(); calendar.clearHostedPreview() }
     }
 
     private struct ReminderRefreshTrigger: Equatable {
@@ -305,6 +348,7 @@ private struct HostedJournalContent: View {
 
     private var reminderRefreshTrigger: ReminderRefreshTrigger {
         .init(enabled: remindersEnabled, list: remindersList, phase: scenePhase, revision: remindersRefreshRevision)
+
     }
 
     @ViewBuilder private var journalTabs: some View {
@@ -606,12 +650,29 @@ private func hostedISO(_ date: Date) -> String {
     return formatter.string(from: date)
 }
 
+private struct HostedCalendarPreview: View {
+    @Environment(\.anchorTheme) private var theme
+    let events: [GoogleCalendarEvent]
+    var body: some View {
+        if !events.isEmpty {
+            DisclosureGroup("Local calendar preview (\(events.count))") {
+                ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                    HStack { Text(event.title); Spacer(); Text(event.start.formatted(date: .omitted, time: .shortened)) }
+                        .font(.caption).foregroundStyle(theme.textSecondary)
+                }
+            }.font(.caption).padding(.vertical, Space.xs).accessibilityIdentifier("anchor.hosted.calendar.preview")
+        }
+    }
+}
+
 private struct HostedPlanner: View {
+    @Environment(\.modelContext) private var calendarContext
     @Environment(\.anchorTheme) private var theme
     @Query(sort: \PlanBlock.plannedStart) private var blocks: [PlanBlock]
     @Query(sort: \ScheduleTemplate.createdAt) private var templates: [ScheduleTemplate]
     @Query private var completions: [HabitCompletion]
     let workspace: AnchorHostedNativeWorkspace
+    @ObservedObject var calendar: CalendarSyncCoordinator
     let onOpenFocus: () -> Void
     @State private var day = Date()
     @State private var editing: PlanDraft?
@@ -626,6 +687,7 @@ private struct HostedPlanner: View {
     @State private var archiveTemplate: ScheduleTemplate?
     @State private var archiveVersion: String?
     @State private var confirmDelete = false
+    @State private var confirmCalendarDelete = false
     @State private var confirmArchive = false
     @State private var showCopy = false
     @State private var notice: String?
@@ -671,6 +733,14 @@ private struct HostedPlanner: View {
                     }
                 }
                 DatePicker("Day", selection: $day, displayedComponents: .date)
+                HostedCalendarPreview(events: calendar.preview(day: day))
+                if calendar.publisher?.isPublisher == true, calendar.hasCalendarSelection {
+                    Button("Sync calendars for this day") {
+                        if let interval = Calendar.current.dateInterval(of: .day, for: day) {
+                            Task { _ = await calendar.sync(context: calendarContext, window: interval) }
+                        }
+                    }.font(.caption)
+                }
                 HStack {
                     Button("Refresh recurring plan") {
                         Task { await workspace.materializeDay(dayKey, timeZone: dateZone, confirmed: true) }
@@ -750,7 +820,13 @@ private struct HostedPlanner: View {
                                 Text(block.stateRaw).font(.caption).foregroundStyle(theme.textSecondary)
                                     .accessibilityIdentifier("anchor.hosted.plan.state." + block.id.uuidString.lowercased())
                             }
-                            if deletable(block) {
+                            if workspace.isCalendarProtected(blockID: block.id) && CalendarSyncPolicy.isUntouched(block.snapshot()) {
+                                Button(role: .destructive) {
+                                    deleting = block
+                                    deletingVersion = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
+                                    confirmCalendarDelete = true
+                                } label: { Image(systemName: "trash") }.accessibilityLabel("Remove imported calendar block")
+                            } else if deletable(block) {
                                 Button(role: .destructive) {
                                     deleting = block
                                     deletingVersion = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
@@ -804,6 +880,16 @@ private struct HostedPlanner: View {
                 if let deleting, let deletingVersion, let deletingOccurrenceDay {
                     delete(deleting, version: deletingVersion, occurrenceDay: deletingOccurrenceDay, exclusionVersion: deletingExclusionVersion)
                 }
+            }
+        }.confirmationDialog("Remove this imported calendar block from shared Anchor?", isPresented: $confirmCalendarDelete, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                if let deleting, let deletingVersion {
+                    Task { _ = await workspace.removeCalendarBlock(deleting.id, expectedVersion: deletingVersion, confirmed: true) }
+                }
+            }
+        }.task(id: dayKey) {
+            if calendar.hasCalendarSelection, let interval = Calendar.current.dateInterval(of: .day, for: day) {
+                _ = await calendar.sync(context: calendarContext, window: interval, publish: false)
             }
         }.confirmationDialog("Archive this recurring item?", isPresented: $confirmArchive, titleVisibility: .visible) {
             Button("Archive", role: .destructive) {
