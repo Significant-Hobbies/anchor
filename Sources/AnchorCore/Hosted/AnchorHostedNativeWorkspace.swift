@@ -228,6 +228,14 @@ struct AnchorHostedForegroundRetry {
                 do {
                     let fixture = try AnchorStore.makeContainer(kind: .inMemory)
                     DemoData.seedIfNeeded(into: fixture.mainContext)
+                    if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_REMINDERS_FIXTURE"] == "1" {
+                        let linked = PlanBlock(title: "Synthetic linked planner entry",
+                            plannedStart: Calendar.current.startOfDay(for: Date()).addingTimeInterval(60), plannedSeconds: 900)
+                        linked.id = UUID(uuidString: "f19df8fe-421e-4e97-8c94-5fc76e861cb1")!
+                        linked.reminderExternalIdentifier = "sample-completed"
+                        fixture.mainContext.insert(linked)
+                        try fixture.mainContext.save()
+                    }
                     try QuarterGoals.save([QuarterGoal(.learning, outcome: "Synthetic learning outcome", commitment: "Practice weekly")],
                                           in: fixture)
                     try AnchorContinuityRecords(container: fixture).transaction(in: .hostedTimerState) {

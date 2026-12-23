@@ -1,6 +1,8 @@
 #if !os(watchOS)
 import AnchorCore
 import CloudKit
+import Combine
+import EventKit
 import SwiftData
 import SwiftUI
 
@@ -165,6 +167,13 @@ public struct AnchorHostedWorkspaceView: View {
 
 private struct HostedJournalContent: View {
     @Environment(\.anchorTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(RemindersSyncCoordinator.enabledKey) private var remindersEnabled = false
+    @AppStorage(RemindersSyncCoordinator.listIDKey) private var remindersList = ""
+    @StateObject private var remindersCoordinator: RemindersSyncCoordinator
+    @State private var remindersRefreshRevision = UUID()
+    @State private var remindersAccountSuspended = false
+    @State private var showReminders = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -178,6 +187,16 @@ private struct HostedJournalContent: View {
     @State private var showMetadata = false
     @State private var showBehavior = false
     @State private var showPrivateHistory = false
+    init(workspace: AnchorHostedNativeWorkspace, onRevoke: @escaping () -> Void, onAuthorizeMcp: @escaping () -> Void) {
+        self.workspace = workspace
+        self.onRevoke = onRevoke
+        self.onAuthorizeMcp = onAuthorizeMcp
+        let defaults = RemindersSyncCoordinator.hostedOverlayPreferences
+        _remindersEnabled = AppStorage(wrappedValue: false, RemindersSyncCoordinator.enabledKey, store: defaults)
+        _remindersList = AppStorage(wrappedValue: "", RemindersSyncCoordinator.listIDKey, store: defaults)
+        _remindersCoordinator = StateObject(wrappedValue: RemindersSyncCoordinator.hostedOverlay(defaults: defaults))
+    }
+
     enum Tab: String, CaseIterable {
         case today = "Today"
         case focus = "Focus"
@@ -204,6 +223,7 @@ private struct HostedJournalContent: View {
                     Button("Projects & tags") { showMetadata = true }
                     Button("Patterns & replacements") { showBehavior = true }
                     Button("Private note history") { showPrivateHistory = true }
+                    Button("Apple Reminders") { showReminders = true }.disabled(remindersAccountSuspended)
                     if workspace.authority?.mcpAllowed == false {
                         Button("Authorize ChatGPT access", action: onAuthorizeMcp).disabled(workspace.blocksJournalInteraction)
                     }
@@ -215,7 +235,8 @@ private struct HostedJournalContent: View {
             journalTabs.padding(.horizontal, Space.md)
             Group {
                 switch tab {
-                case .today: TodayScreen(onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
+                case .today: TodayScreen(reminders: remindersCoordinator.openItems,
+                                         onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
                 case .focus: HostedLogicalFocus(workspace: workspace)
                 case .schedule: HostedPlanner(workspace: workspace, onOpenFocus: { tab = .focus })
                 case .checklist: DailyChecklistScreen(textDrafts: $checklistDrafts)
@@ -230,7 +251,60 @@ private struct HostedJournalContent: View {
             isPresented: $showBehavior
         ) { BehaviorProfileEditor().anchorTheme() }.sheet(isPresented: $showPrivateHistory) {
             HostedPrivateHistory(workspace: workspace).anchorTheme()
-        }
+        }.sheet(isPresented: $showReminders) {
+            NavigationStack {
+                ScrollView {
+                    Card(padding: 0) { RemindersSettings(coordinator: remindersCoordinator) }
+                        .disabled(remindersAccountSuspended)
+                        .padding(Space.lg).frame(maxWidth: 680)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(theme.canvas)
+                .navigationTitle("Apple Reminders")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showReminders = false }
+                    }
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 480, idealWidth: 560, minHeight: 440, idealHeight: 600)
+            #endif
+            .anchorTheme()
+        }.task(id: reminderRefreshTrigger) {
+            guard remindersEnabled, !remindersAccountSuspended, scenePhase == .active, workspace.status == .ready else { return }
+            await remindersCoordinator.refreshOpenItems()
+        }.onChange(of: remindersEnabled) { _, enabled in
+            if !enabled { remindersCoordinator.clearStatus() }
+        }.onChange(of: scenePhase) { _, phase in
+            if phase == .background { remindersCoordinator.clearStatus() }
+        }.onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
+            if scenePhase == .active { remindersRefreshRevision = UUID() }
+        }.onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            if scenePhase == .active { remindersRefreshRevision = UUID() }
+        }.onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+            remindersAccountSuspended = true
+            remindersCoordinator.clearStatus()
+        }.onChange(of: workspace.lastSync) { _, _ in
+            // A currently verified owner has completed a fresh hosted pass.
+            // This also handles an account notification that reopens in place.
+            if remindersAccountSuspended, workspace.status == .ready {
+                remindersAccountSuspended = false
+                remindersRefreshRevision = UUID()
+            }
+        }.onDisappear { remindersCoordinator.clearStatus() }
+    }
+
+    private struct ReminderRefreshTrigger: Equatable {
+        let enabled: Bool
+        let list: String
+        let phase: ScenePhase
+        let revision: UUID
+    }
+
+    private var reminderRefreshTrigger: ReminderRefreshTrigger {
+        .init(enabled: remindersEnabled, list: remindersList, phase: scenePhase, revision: remindersRefreshRevision)
     }
 
     @ViewBuilder private var journalTabs: some View {
@@ -674,6 +748,7 @@ private struct HostedPlanner: View {
                                 }
                             } else {
                                 Text(block.stateRaw).font(.caption).foregroundStyle(theme.textSecondary)
+                                    .accessibilityIdentifier("anchor.hosted.plan.state." + block.id.uuidString.lowercased())
                             }
                             if deletable(block) {
                                 Button(role: .destructive) {

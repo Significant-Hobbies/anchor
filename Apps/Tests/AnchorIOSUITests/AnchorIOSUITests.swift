@@ -54,6 +54,58 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(reload.exists)
     }
 
+    func testHostedReadOnlyRemindersSettingsAndTodayOverlay() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_HOSTED_FIXTURE"] = "1"
+        app.launchEnvironment["ANCHOR_HOSTED_REMINDERS_FIXTURE"] = "1"
+        app.launchEnvironment["ANCHOR_DEMO_DATA"] = "1"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Hosted journal is synced."].waitForExistence(timeout: 10))
+
+        func openSettings() -> XCUIElement {
+            app.buttons["Hosted journal settings"].tap()
+            app.buttons["Apple Reminders"].tap()
+            let toggle = app.switches["Show Apple Reminders in Today"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            return toggle
+        }
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<8 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable)
+        }
+
+        let toggle = openSettings()
+        if toggle.value as? String == "1" { toggle.tap() }
+        toggle.tap()
+        let selectedList = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Reminders list")).firstMatch
+        XCTAssertTrue(selectedList.waitForExistence(timeout: 5))
+        keepScreenshot(app, named: "Hosted read-only Reminders settings")
+        app.buttons["Done"].tap()
+
+        let reminder = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Synthetic reminder")).firstMatch
+        reveal(reminder)
+        XCTAssertTrue(app.staticTexts["Read only"].exists)
+        keepScreenshot(app, named: "Hosted read-only Reminders Today")
+        let disable = openSettings()
+        XCTAssertEqual(disable.value as? String, "1")
+        disable.tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(reminder.waitForNonExistence(timeout: 5))
+
+        let compact = app.buttons["anchor.hosted.tab.schedule"]
+        let schedule = compact.exists ? compact : app.segmentedControls["anchor.hosted.tabs"].buttons["Schedule"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 4))
+        if !schedule.isHittable { app.scrollViews["anchor.hosted.tabs"].swipeLeft() }
+        schedule.tap()
+        let linkedTitle = app.staticTexts["Synthetic linked planner entry"]
+        reveal(linkedTitle)
+        let linkedState = app.staticTexts["anchor.hosted.plan.state.f19df8fe-421e-4e97-8c94-5fc76e861cb1"]
+        XCTAssertTrue(linkedState.waitForExistence(timeout: 5))
+        XCTAssertEqual(linkedState.label, "planned")
+        keepScreenshot(app, named: "Hosted legacy linked planner entry remains planned")
+    }
+
     func testDayBriefKeepsTodayAndTomorrowSeparateAndOpensSchedule() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-day-brief-\(UUID().uuidString).store"
