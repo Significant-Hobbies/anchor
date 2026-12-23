@@ -55,6 +55,16 @@ import Testing
         #expect(try store.load().entries.first?.end == end.addingTimeInterval(60))
         #expect(try store.load().entries.first?.title == "Review")
         #expect(try container.mainContext.fetchCount(FetchDescriptor<PlanBlock>()) == 1)
+        let updated = try #require(container.mainContext.fetch(FetchDescriptor<PlanBlock>()).first)
+        try AnchorHostedNativeWorkspace.persistTimeLog(in: container, id: id, existing: true,
+            originalUpdate: updated.updatedAt, title: "Gym", start: start, end: end, kind: .focus,
+            projectID: nil, notes: "")
+        let after = try AnchorHostedProjection(container: container, storeURL: url).snapshot(migrating: false)
+        for kind in ["planBlock", "actualEntry"] {
+            let row = try #require(after.first { $0.kind == kind }?.payload)
+            let fields = try #require(JSONSerialization.jsonObject(with: Data(row.utf8)) as? [String: Any])
+            #expect(fields["privateDeletionProtected"] as? Bool == true)
+        }
     }
 
     @Test func ongoingTimeLogPrivateEditPreservesIndependentReviewNote() throws {
