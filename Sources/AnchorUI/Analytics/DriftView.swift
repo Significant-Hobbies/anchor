@@ -8,6 +8,7 @@ struct DriftView: View {
     @State private var available: CGFloat = 0
     let report: ScheduleDrift
     let range: String
+    var inferred: Set<UUID> = []
     @State private var selectedDay: Date?
     @State private var detail: ScheduleDrift.Row?
 
@@ -23,7 +24,7 @@ struct DriftView: View {
                 Card {
                     VStack(alignment: .leading, spacing: Space.md) {
                         HStack {
-                            Text("Plan vs. actual").font(AnchorTypography.sectionTitle)
+                            Text("Day timeline").font(AnchorTypography.sectionTitle)
                             Spacer()
                             DatePicker("Day", selection: Binding(get: { day }, set: {
                                 selectedDay = Calendar.current.startOfDay(for: $0)
@@ -44,8 +45,8 @@ struct DriftView: View {
                             Text("Category").frame(minWidth: available * 0.2, alignment: .leading)
                             Text("Planned").frame(minWidth: available * 0.15, alignment: .leading)
                             Text("Actual").frame(minWidth: available * 0.15, alignment: .leading)
-                            Text("Duration").frame(minWidth: available * 0.15, alignment: .leading)
-                            Text("Median start")
+                            Text(available < 560 ? "Change" : "Duration change").frame(minWidth: available * 0.15, alignment: .leading)
+                            Text(available < 560 ? "Start shift" : "Median start shift")
                         }.font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
                         ForEach(report.rows) { row in
                             GridRow {
@@ -65,7 +66,7 @@ struct DriftView: View {
                     }.monospacedDigit().fixedSize(horizontal: false, vertical: true)
                         .frame(minWidth: available, alignment: .leading)
                 }
-                Text("Start shifts use linked entries. Categories may overlap.")
+                Text("Start shift is the median. Categories can overlap.")
                     .font(.caption).foregroundStyle(theme.textSecondary)
             } else {
                 Text("Finished plans and recorded time will appear here.").foregroundStyle(theme.textSecondary)
@@ -77,7 +78,7 @@ struct DriftView: View {
                 List {
                     if row.missing > 0 { Text("\(row.missing) without a time record") }
                     if row.added > 0 { Text("\(duration(row.added)) unplanned") }
-                    if row.recovered > 0 { Text("\(duration(row.recovered)) made up later") }
+                    if row.recovered > 0 { Text("\(duration(row.recovered)) of planned time happened after its slot") }
                     entries("Planned", row.plans)
                     entries("Recorded", row.actuals)
                 }
@@ -99,6 +100,9 @@ struct DriftView: View {
                     Text(entry.title)
                     Text(entry.start.formatted(date: .abbreviated, time: .shortened) + " – " +
                          entry.end.formatted(date: .omitted, time: .shortened)).font(.caption)
+                    if label == "Recorded", inferred.contains(entry.id) {
+                        Text("Matched by title and time").font(.caption).foregroundStyle(theme.textSecondary)
+                    }
                     GoalBadge(entry.title)
                 }
             }
@@ -109,7 +113,6 @@ struct DriftView: View {
         switch category {
         case "Study": scheme == .dark ? Pillar.learning.chartColor : .purple
         case "Career": scheme == .dark ? Pillar.pay.chartColor : theme.accent
-        case "Meeting": scheme == .dark ? Pillar.personal.chartColor : theme.caution
         default: (ActivityCategory(rawValue: category.lowercased()) ?? .other).calendarTint(in: theme)
         }
     }
@@ -120,7 +123,7 @@ struct DriftView: View {
 
     private func delta(_ row: ScheduleDrift.Row) -> String {
         guard let change = row.delta else {
-            if row.missing > 0 { return "Unknown" }
+            if row.missing > 0 { return "\(row.missing) missing" }
             return row.added == row.recorded ? "New" : "Moved in"
         }
         if abs(change) < 60 { return "Same" }
@@ -137,9 +140,6 @@ struct DriftView: View {
 
     private var summary: String {
         var messages: [String] = []
-        if let row = report.rows.max(by: { $0.recovered < $1.recovered }), row.recovered >= 60 {
-            messages.append("You made up \(duration(row.recovered)) of \(row.id.lowercased()) later.")
-        }
         if let row = report.rows.min(by: { ($0.delta ?? 0) < ($1.delta ?? 0) }), let d = row.delta, d <= -60 {
             messages.append("\(row.id) took \(duration(-d)) less than planned.")
         }
@@ -163,18 +163,31 @@ struct DriftView: View {
             let start = max(day, first)
             let finish = min(end, last)
             let span = max(1, finish.timeIntervalSince(start))
-            let width = max(available - 124, 520, min(2400, span / 24))
-            let ticks = min(8, max(2, Int(span / 1800)))
+            let width = max(available - 124, 180)
+            let step = [15, 30, 60, 120, 180, 240, 360, 720].first {
+                Double($0 * 60) * width / span >= 76
+            } ?? 720
+            let ticks = stride(from: 0, to: 1500, by: step).compactMap {
+                calendar.date(byAdding: .minute, value: $0, to: day)
+            }.filter { $0 >= start && $0 <= finish }
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    HStack {
-                        ForEach(0...ticks, id: \.self) { index in
-                            if index > 0 { Spacer() }
-                            Text(start.addingTimeInterval(span * Double(index) / Double(ticks)), style: .time)
+                    ZStack(alignment: .leading) {
+                        ForEach(ticks.isEmpty ? [start] : ticks, id: \.self) { tick in
+                            let x = tick.timeIntervalSince(start) * width / span
+                            Text(tick, style: .time).frame(width: 72)
+                                .offset(x: min(width - 64, x - 36))
                         }
-                    }.frame(width: width).padding(.leading, 72).font(.caption.monospacedDigit())
+                    }.frame(width: width, height: 18, alignment: .leading)
+                        .padding(.leading, 72).font(.caption.monospacedDigit())
                     lane("Plan", plans, start, width / span)
                     lane("Actual", actuals, start, width / span)
+                }
+                .background(alignment: .topLeading) {
+                    ForEach(ticks, id: \.self) { tick in
+                        Rectangle().fill(theme.textSecondary.opacity(0.15)).frame(width: 1)
+                            .padding(.top, 20).offset(x: 72 + tick.timeIntervalSince(start) * width / span)
+                    }
                 }.padding(.bottom, 6)
             }
         } else { Text("No finished entries on this day.") }
@@ -195,11 +208,23 @@ struct DriftView: View {
                     let category = ScheduleDrift.category(entry.title)
                     let from = max(entry.start, start)
                     let size = max(1, min(end, entry.end).timeIntervalSince(from) * scale - 2)
+                    let description = entry.title + ", " + entry.start.formatted(date: .omitted, time: .shortened)
+                        + " – " + entry.end.formatted(date: .omitted, time: .shortened)
                     Button { detail = report.rows.first { $0.id == category } } label: {
-                        Text(size > 48 ? category : "").font(.caption.weight(.semibold)).lineLimit(1)
+                        Group {
+                            if size > 58 {
+                                Text(category).lineLimit(1).minimumScaleFactor(0.8)
+                            } else if size > 17 {
+                                Image(systemName: category == "Study" ? "book" :
+                                      ActivityCategory.suggestion(for: entry.title).calendarSymbol(for: entry.title))
+                                    .resizable().scaledToFit().frame(width: 15, height: 14)
+                            } else {
+                                Color.clear
+                            }
+                        }.font(.caption.weight(.semibold))
                             .frame(width: size, height: 38).foregroundStyle(color(category))
                             .background(color(category).opacity(0.2), in: .rect(cornerRadius: 6))
-                    }.buttonStyle(.plain).help(entry.title).accessibilityLabel(entry.title)
+                    }.buttonStyle(.plain).help(description).accessibilityLabel(description)
                     .offset(x: from.timeIntervalSince(start) * scale, y: Double(positions[index]) * 40)
                 }
             }.frame(height: Double(max(1, ends.count)) * 40, alignment: .topLeading)

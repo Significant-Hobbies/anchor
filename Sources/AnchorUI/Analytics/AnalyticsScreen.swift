@@ -218,15 +218,16 @@ public struct AnalyticsScreen: View {
             VStack(alignment: .leading, spacing: Space.lg) {
                 if data.available {
                     let now = Date()
+                    let matched = data.matching(visible.filter { !$0.isUnplannedTimeLog })
                     let comparison = DayLedgerComparison(
                         period: DateInterval(start: periodStart, end: now),
                         plans: visible.filter { !$0.isUnplannedTimeLog }.map { DayLedgerEntry(plan: $0) },
-                        actuals: data.entries,
+                        actuals: matched.comparisonEntries,
                         finishedBy: now,
                         matches: { $0.atMinutePrecision.matches($1.atMinutePrecision) }
                     )
                     DriftView(report: ScheduleDrift(comparison, period: DateInterval(start: periodStart, end: now)),
-                              range: range.label)
+                              range: range.label, inferred: matched.inferredIDs)
                 } else {
                     Text("Recorded time is unavailable.")
                 }

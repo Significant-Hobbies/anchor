@@ -32,7 +32,8 @@ private struct LedgerRows: View {
         let period = Calendar.current.dateInterval(of: .day, for: day)!
         // Date pickers and slot labels expose minutes. Compare those same
         // visible boundaries even when a timer or imported plan stores seconds.
-        let allPlans = plans.map(\.atMinutePrecision), allActuals = data.entries.map(\.atMinutePrecision)
+        let matched = data.matching(blocks.filter { !$0.isUnplannedTimeLog })
+        let allPlans = plans.map(\.atMinutePrecision), allActuals = matched.comparisonEntries.map(\.atMinutePrecision)
         let comparison = DayLedgerComparison(period: period, plans: allPlans, actuals: allActuals)
         VStack(alignment: .leading, spacing: Space.md) {
             HStack {
@@ -63,7 +64,7 @@ private struct LedgerRows: View {
                     let actual = actualByID[plan.id]
                     pair {
                         Button {
-                            if let actual { data.edit(actual) }
+                            if let actual { data.edit(matched.recordedEntry(for: actual.id) ?? actual) }
                             else { _ = data.record(plan) }
                         } label: {
                             HStack(alignment: .top, spacing: Space.xs) {
@@ -75,7 +76,7 @@ private struct LedgerRows: View {
                         .accessibilityLabel((actual == nil ? "Record " : "Edit actual for ") + plan.title)
                         .accessibilityIdentifier("anchor.actual.copy." + plan.id.uuidString)
                     } right: {
-                        if let actual { actualButton(actual, plan: plan, day: period) }
+                        if let actual { actualButton(actual, original: matched.recordedEntry(for: actual.id), plan: plan, day: period) }
                         else {
                             Button("Record differently") { data.edit(plan) }
                                 .font(.caption).foregroundStyle(theme.textSecondary)
@@ -90,7 +91,7 @@ private struct LedgerRows: View {
                              source.map { "Planned " + $0.start.formatted(date: .abbreviated, time: .omitted) } ?? (actual.sourcePlanID == nil ? "Unplanned" : "Original plan unavailable"))
                             .font(.caption).foregroundStyle(theme.textSecondary)
                     } right: {
-                        actualButton(actual, plan: hiddenPlanIDs.contains(actual.id) ? nil : source, day: period)
+                        actualButton(actual, original: matched.recordedEntry(for: actual.id), plan: hiddenPlanIDs.contains(actual.id) ? nil : source, day: period)
                     }
                     Divider()
                 }
@@ -115,10 +116,11 @@ private struct LedgerRows: View {
         }.buttonStyle(.plain)
     }
 
-    private func actualButton(_ actual: DayLedgerEntry, plan: DayLedgerEntry?, day: DateInterval) -> some View {
-        Button { data.edit(actual) } label: {
+    private func actualButton(_ actual: DayLedgerEntry, original: DayLedgerEntry?, plan: DayLedgerEntry?, day: DateInterval) -> some View {
+        Button { data.edit(original ?? actual) } label: {
             VStack(alignment: .leading, spacing: Space.xxs) {
                 row(actual)
+                if let original, original.id != actual.id { Text("Matched by title and time").font(.caption) }
                 if !actual.notes.isEmpty {
                     Text(actual.notes).font(.caption).foregroundStyle(theme.textSecondary).lineLimit(2)
                 }
@@ -279,6 +281,18 @@ struct CalendarActualData {
             copy.recordedIDs.insert(plan)
         }
         return copy
+    }
+
+    // Only the comparison gets plan identities. Editors must keep the original log IDs.
+    var inferredIDs: Set<UUID> { Set(matchedLogs.keys) }
+
+    var comparisonEntries: [DayLedgerEntry] {
+        let planForLog = Dictionary(uniqueKeysWithValues: matchedLogs.map { ($0.value, $0.key) })
+        return entries.map { log in
+            guard let id = planForLog[log.id] else { return log }
+            return DayLedgerEntry(id: id, title: log.title, start: log.start, end: log.end,
+                                  notes: log.notes, sourcePlanID: id)
+        }
     }
 
     func recordedEntry(for id: UUID) -> DayLedgerEntry? {

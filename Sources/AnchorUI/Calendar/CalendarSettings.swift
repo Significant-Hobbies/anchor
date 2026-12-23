@@ -146,6 +146,9 @@ public struct CalendarSettings: View {
                 }
                 .buttonStyle(.borderless)
             }
+            if let date = coordinator.appleRefreshedAt {
+                Text("Apple refreshed \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+            }
             if let status = coordinator.appleStatus {
                 Text(status).font(.caption).foregroundStyle(theme.textSecondary)
             }
@@ -181,8 +184,9 @@ public struct CalendarSettings: View {
                 DisclosureGroup("Sync details") { Text(status).font(.caption).textSelection(.enabled) }
                     .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
             }
-        } else if !coordinator.accounts.isEmpty, let lastSync = coordinator.lastSyncedAt {
-            Text("Last synced \(lastSync.formatted(date: .omitted, time: .shortened))")
+        }
+        if !coordinator.accounts.isEmpty, let lastSync = coordinator.googleRefreshedAt ?? coordinator.lastSyncedAt {
+            Text("Google refreshed \(lastSync.formatted(date: .abbreviated, time: .shortened))")
                 .font(.subheadline).foregroundStyle(theme.textSecondary)
         }
     }

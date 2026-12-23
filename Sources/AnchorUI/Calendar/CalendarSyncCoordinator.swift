@@ -234,6 +234,8 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     }
 
     public var isConfigured: Bool { !syntheticCalendarFixture && !clientID.isEmpty }
+    @Published private(set) var appleRefreshedAt: Date?
+    @Published private(set) var googleRefreshedAt: Date?
     public var lastSyncedAt: Date? { defaults.object(forKey: Self.lastSyncKey) as? Date }
 
     static let appleSelectionKey = "anchor.apple-calendar.selection"
@@ -335,6 +337,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             }
             mergePreview(source: "apple", events: batch.events, window: window,
                 fetched: [AppleCalendarStore.account: batch.fetched.intersection(selection)])
+            if !selection.isEmpty, selection.isSubset(of: batch.fetched) { appleRefreshedAt = Date() }
             guard publish else { return nil }
             do {
                 let observed = try await workspace.calendarPublisherStatus()
@@ -620,6 +623,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
                             && requested.filter { eligible.contains($0.id) }.allSatisfy(Self.loadAccounts(defaults: self.defaults).contains) && !Task.isCancelled
                     })
                 guard isHostedRefreshCurrent(hostedGeneration) else { return nil }
+                if accessFailures.isEmpty && snapshot.failures.isEmpty { googleRefreshedAt = Date() }
                 status = shared ? "Shared calendars refreshed." : "Preview on this device."
                 if !accessFailures.isEmpty || !snapshot.failures.isEmpty { return syncFailure("Some calendars are unavailable. Previous shared entries were kept.") }
                 return nil

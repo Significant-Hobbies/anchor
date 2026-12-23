@@ -8,6 +8,19 @@ import Testing
 @MainActor
 @Suite("Calendar sync coordinator")
 struct CalendarCoordinatorTests {
+    @Test func nextIncludesOnlyVisibleUnrepresentedPreviews() {
+        let now = Calendar.current.startOfDay(for: Date())
+        let meeting = GoogleCalendarEvent(accountID: "apple-eventkit", calendarID: "a", eventID: "1",
+            title: "Standup", start: now.addingTimeInterval(3600), end: now.addingTimeInterval(5400))
+        let later = PlanBlock(title: "Lunch", plannedStart: now.addingTimeInterval(7200), plannedSeconds: 1800)
+        let previews = CalendarBlockVisibility.previews([meeting], excluding: [])
+        let all = [later] + CalendarBlockVisibility.additional(previews, alongside: [later], imported: [])
+        #expect(ScheduledFocusResolver().nextAppointment(from: all.map { $0.snapshot() }, recorded: [], now: now)?.title == "Standup")
+        #expect(CalendarBlockVisibility.previews([meeting], excluding: [meeting.linkKey]).isEmpty)
+        let imported = PlanBlock(title: "Standup", plannedStart: meeting.start, plannedSeconds: 600)
+        #expect(CalendarBlockVisibility.additional(previews, alongside: [imported], imported: [imported.id]).isEmpty)
+    }
+
     @Test func repeatedPreviewsAreOneSlotWithoutMergingDifferentMeetings() {
         let start = Date()
         let apple = GoogleCalendarEvent(accountID: "apple-eventkit", calendarID: "a", eventID: "1",
