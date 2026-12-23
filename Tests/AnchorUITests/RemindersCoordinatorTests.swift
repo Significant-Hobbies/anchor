@@ -21,8 +21,27 @@ private actor DeferredReminderSource: RemindersStoreProtocol {
     private var workRequest: CheckedContinuation<[SyncedReminder], Error>?
     private var started: CheckedContinuation<Void, Never>?
     private var permitted = true
+    private let blocksPermission: Bool
+    private var permissionRequest: CheckedContinuation<Bool, Never>?
+    private var permissionStarted: CheckedContinuation<Void, Never>?
 
-    func requestAccess() async throws -> Bool { permitted }
+    init(blocksPermission: Bool = false) { self.blocksPermission = blocksPermission }
+    func requestAccess() async throws -> Bool {
+        guard blocksPermission else { return permitted }
+        return await withCheckedContinuation { continuation in
+            permissionRequest = continuation
+            permissionStarted?.resume()
+            permissionStarted = nil
+        }
+    }
+    func waitForPermissionRequest() async {
+        if permissionRequest != nil { return }
+        await withCheckedContinuation { permissionStarted = $0 }
+    }
+    func finishPermission() {
+        permissionRequest?.resume(returning: permitted)
+        permissionRequest = nil
+    }
     func reminderLists() async throws -> [ReminderListInfo] {
         guard permitted else { throw RemindersSyncError.accessDenied }
         return [.init(id: "work", title: "Work"), .init(id: "personal", title: "Personal")]
@@ -76,6 +95,30 @@ struct RemindersCoordinatorTests {
         #expect(coordinator.openItems.isEmpty)
         #expect(coordinator.availableLists.isEmpty)
         #expect(coordinator.status == nil)
+    }
+
+    @Test func disabledSceneRefreshDoesNotCancelExplicitPermissionButAccountClearDoes() async throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let source = DeferredReminderSource(blocksPermission: true)
+        let coordinator = RemindersSyncCoordinator(store: source, defaults: defaults)
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let enable = Task { await coordinator.enable() }
+        await source.waitForPermissionRequest()
+        await coordinator.sync(context: container.mainContext)
+        await coordinator.refreshOpenItems()
+        await source.finishPermission()
+        #expect(await enable.value)
+        #expect(coordinator.availableLists.count == 2)
+
+        let oldOwner = Task { await coordinator.enable() }
+        await source.waitForPermissionRequest()
+        coordinator.clearStatus()
+        await source.finishPermission()
+        #expect(await !oldOwner.value)
+        #expect(coordinator.availableLists.isEmpty)
+        #expect(coordinator.openItems.isEmpty)
     }
 
     @Test func overlayDropsLateResultsWhenSelectionChangesOrAccountClears() async throws {

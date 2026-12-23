@@ -92,6 +92,18 @@ final class AnchorIOSUITests: XCTestCase {
         disable.tap()
         app.buttons["Done"].tap()
         XCTAssertTrue(reminder.waitForNonExistence(timeout: 5))
+
+        let compact = app.buttons["anchor.hosted.tab.schedule"]
+        let schedule = compact.exists ? compact : app.segmentedControls["anchor.hosted.tabs"].buttons["Schedule"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 4))
+        if !schedule.isHittable { app.scrollViews["anchor.hosted.tabs"].swipeLeft() }
+        schedule.tap()
+        let linkedTitle = app.staticTexts["Synthetic linked planner entry"]
+        reveal(linkedTitle)
+        let linkedState = app.staticTexts["anchor.hosted.plan.state.f19df8fe-421e-4e97-8c94-5fc76e861cb1"]
+        XCTAssertTrue(linkedState.waitForExistence(timeout: 5))
+        XCTAssertEqual(linkedState.label, "planned")
+        keepScreenshot(app, named: "Hosted legacy linked planner entry remains planned")
     }
 
     func testDayBriefKeepsTodayAndTomorrowSeparateAndOpensSchedule() {

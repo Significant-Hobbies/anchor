@@ -13,6 +13,8 @@ public struct RemindersSettings: View {
 
     public init(coordinator: RemindersSyncCoordinator) {
         _coordinator = ObservedObject(wrappedValue: coordinator)
+        _enabled = AppStorage(wrappedValue: false, RemindersSyncCoordinator.enabledKey, store: coordinator.preferences)
+        _listID = AppStorage(wrappedValue: "", RemindersSyncCoordinator.listIDKey, store: coordinator.preferences)
     }
 
     public var body: some View {

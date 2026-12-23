@@ -170,8 +170,9 @@ private struct HostedJournalContent: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(RemindersSyncCoordinator.enabledKey) private var remindersEnabled = false
     @AppStorage(RemindersSyncCoordinator.listIDKey) private var remindersList = ""
-    @StateObject private var remindersCoordinator = RemindersSyncCoordinator.hostedOverlay()
+    @StateObject private var remindersCoordinator: RemindersSyncCoordinator
     @State private var remindersRefreshRevision = UUID()
+    @State private var remindersAccountSuspended = false
     @State private var showReminders = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -186,6 +187,16 @@ private struct HostedJournalContent: View {
     @State private var showMetadata = false
     @State private var showBehavior = false
     @State private var showPrivateHistory = false
+    init(workspace: AnchorHostedNativeWorkspace, onRevoke: @escaping () -> Void, onAuthorizeMcp: @escaping () -> Void) {
+        self.workspace = workspace
+        self.onRevoke = onRevoke
+        self.onAuthorizeMcp = onAuthorizeMcp
+        let defaults = RemindersSyncCoordinator.hostedOverlayPreferences
+        _remindersEnabled = AppStorage(wrappedValue: false, RemindersSyncCoordinator.enabledKey, store: defaults)
+        _remindersList = AppStorage(wrappedValue: "", RemindersSyncCoordinator.listIDKey, store: defaults)
+        _remindersCoordinator = StateObject(wrappedValue: RemindersSyncCoordinator.hostedOverlay(defaults: defaults))
+    }
+
     enum Tab: String, CaseIterable {
         case today = "Today"
         case focus = "Focus"
@@ -212,7 +223,7 @@ private struct HostedJournalContent: View {
                     Button("Projects & tags") { showMetadata = true }
                     Button("Patterns & replacements") { showBehavior = true }
                     Button("Private note history") { showPrivateHistory = true }
-                    Button("Apple Reminders") { showReminders = true }
+                    Button("Apple Reminders") { showReminders = true }.disabled(remindersAccountSuspended)
                     if workspace.authority?.mcpAllowed == false {
                         Button("Authorize ChatGPT access", action: onAuthorizeMcp).disabled(workspace.isBusy)
                     }
@@ -244,6 +255,7 @@ private struct HostedJournalContent: View {
             NavigationStack {
                 ScrollView {
                     Card(padding: 0) { RemindersSettings(coordinator: remindersCoordinator) }
+                        .disabled(remindersAccountSuspended)
                         .padding(Space.lg).frame(maxWidth: 680)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -260,7 +272,7 @@ private struct HostedJournalContent: View {
             #endif
             .anchorTheme()
         }.task(id: reminderRefreshTrigger) {
-            guard remindersEnabled, scenePhase == .active, workspace.status == .ready else { return }
+            guard remindersEnabled, !remindersAccountSuspended, scenePhase == .active, workspace.status == .ready else { return }
             await remindersCoordinator.refreshOpenItems()
         }.onChange(of: remindersEnabled) { _, enabled in
             if !enabled { remindersCoordinator.clearStatus() }
@@ -272,7 +284,15 @@ private struct HostedJournalContent: View {
         }.onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             if scenePhase == .active { remindersRefreshRevision = UUID() }
         }.onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+            remindersAccountSuspended = true
             remindersCoordinator.clearStatus()
+        }.onChange(of: workspace.lastSync) { _, _ in
+            // A currently verified owner has completed a fresh hosted pass.
+            // This also handles an account notification that reopens in place.
+            if remindersAccountSuspended, workspace.status == .ready {
+                remindersAccountSuspended = false
+                remindersRefreshRevision = UUID()
+            }
         }.onDisappear { remindersCoordinator.clearStatus() }
     }
 
@@ -728,6 +748,7 @@ private struct HostedPlanner: View {
                                 }
                             } else {
                                 Text(block.stateRaw).font(.caption).foregroundStyle(theme.textSecondary)
+                                    .accessibilityIdentifier("anchor.hosted.plan.state." + block.id.uuidString.lowercased())
                             }
                             if deletable(block) {
                                 Button(role: .destructive) {
