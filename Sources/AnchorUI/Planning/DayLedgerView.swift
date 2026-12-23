@@ -228,27 +228,20 @@ struct CalendarCheckButton: View {
     let block: PlanBlock
     let data: CalendarActualData
     var rowHeight: CGFloat? = nil
-    var showsLabel = false
     var acceptsTap: () -> Bool = { true }
 
     var body: some View {
         let checked = data.recordedIDs.contains(block.id)
         Button { if acceptsTap() { data.check(block) } } label: {
-            HStack(spacing: Space.xxs) {
-                Image(systemName: checked ? "checkmark.square.fill" : "square")
-                    .font(rowHeight == nil ? .body : .caption2)
-                if showsLabel {
-                    Text(checked ? "Done" : "Mark done").font(.caption2.weight(.medium))
-                }
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(minWidth: 24, minHeight: rowHeight ?? 28)
-            .contentShape(Rectangle())
+            Image(systemName: checked ? "checkmark.square.fill" : "square")
+                .font(rowHeight == nil ? .body : .caption2)
+                .frame(minWidth: 24, minHeight: rowHeight ?? 28)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!data.available)
-        .help(checked ? "Edit the copy in Done" : "Mark as done and copy to Done")
-        .accessibilityLabel((checked ? "Edit done entry for " : "Mark done: ") + block.title)
+        .help(checked ? "Edit recorded time" : "Record this time")
+        .accessibilityLabel((checked ? "Edit recorded time for " : "Mark done: ") + block.title)
         .accessibilityIdentifier("anchor.calendar.check." + block.id.uuidString)
     }
 }
@@ -487,6 +480,7 @@ private struct DayActualEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                ScheduleEntryDetails(title: entry.title)
                 TextField("What happened?", text: $entry.title).accessibilityIdentifier("anchor.actual.title")
                 DatePicker("Started", selection: $entry.start.plannerTime)
                 DatePicker("Ended", selection: $entry.end.plannerTime)

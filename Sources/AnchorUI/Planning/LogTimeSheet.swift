@@ -73,6 +73,7 @@ struct LogTimeSheet: View {
 
                     Card(padding: Space.lg) {
                         VStack(alignment: .leading, spacing: Space.md) {
+                            if block != nil { ScheduleEntryDetails(title: title) }
                             if let block, !block.isUnplannedTimeLog {
                                 Text(block.title).font(.headline)
                                 Text("Open Review to edit the details of this entry.").font(.caption).foregroundStyle(theme.textSecondary)

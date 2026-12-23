@@ -165,6 +165,20 @@ private func calendarEntryTitleFont(height: CGFloat, compact: Bool) -> Font {
     return AnchorTypography.control
 }
 
+struct ScheduleEntryDetails: View {
+    @Environment(\.calendarActivityTags) private var tags
+    let title: String
+    var category: ActivityCategory? = nil
+
+    var body: some View {
+        let activity = category ?? tags[title] ?? .suggestion(for: title)
+        HStack(spacing: Space.xs) {
+            Text(activity.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+            GoalBadge(title)
+        }
+    }
+}
+
 private struct SlotTimeRange: View {
     let category: ActivityCategory
     let start: Date
@@ -178,12 +192,9 @@ private struct SlotTimeRange: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            Text("\(category.rawValue.capitalized) · \(range)").fixedSize()
-            Text(range).lineLimit(1)
-        }
-        .font(AnchorTypography.label.monospacedDigit())
-        .accessibilityLabel("\(category.rawValue.capitalized), \(range)")
+        Text(range).lineLimit(1)
+            .font(AnchorTypography.label.monospacedDigit())
+            .accessibilityLabel("\(category.rawValue.capitalized), \(range)")
     }
 }
 
@@ -351,7 +362,6 @@ struct DayTimetable: View {
                     Text(item.title)
                         .font(calendarEntryTitleFont(height: height, compact: compact))
                         .lineLimit(height < 56 ? 1 : 2)
-                    GoalBadge(item.title)
                 }
                 .inlineSlotTime(SlotTimeRange(category: category, start: item.start, end: item.end),
                                 when: height < 38 && actuals.recordedIDs.contains(item.id))
@@ -372,6 +382,7 @@ struct DayTimetable: View {
             .background { CalendarCardBackground(category: category) }
 
         }
+        .suggestGoal(for: item.title)
         .help(category.rawValue.capitalized)
         .accessibilityValue(category.rawValue.capitalized)
         .buttonStyle(.plain)
@@ -710,7 +721,7 @@ private struct TimetableBlockCard: View {
                         Image(systemName: "calendar").font(.caption).foregroundStyle(theme.textSecondary)
                     } else {
                         CalendarCheckButton(block: block, data: actuals, rowHeight: height < 38 ? height : compact && height < 56 ? 18 : nil,
-                                        showsLabel: !compact && height >= 38 && block.plannedEnd <= Date(), acceptsTap: { interaction.acceptsTap })
+                                        acceptsTap: { interaction.acceptsTap })
                     }
                     Button { if interaction.acceptsTap { showsActions = true } } label: {
                         Label {
@@ -731,16 +742,12 @@ private struct TimetableBlockCard: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(actionLabel)
                     .accessibilityValue(category.rawValue.capitalized)
-                    GoalBadge(block.title).allowsHitTesting(false)
                     if !compact && height >= 38 { actionsButton }
 
                 }
                 if height >= (compact ? 38 : 56) {
                     SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
                         .foregroundStyle(theme.textPrimary.opacity(0.76))
-                }
-                if height >= 92 {
-                    metaLine
                 }
             }
             .padding(.leading, Space.xs)
@@ -764,15 +771,22 @@ private struct TimetableBlockCard: View {
                     )
                 ).allowsHitTesting(false)
         }
+        .suggestGoal(for: block.title)
         .help(category.rawValue.capitalized)
         .foregroundStyle(theme.textPrimary.opacity(0.91))
         .opacity(cardOpacity)
         .popover(isPresented: $showsActions, arrowEdge: actionsArrow) {
             VStack(alignment: .leading, spacing: Space.xxs) {
-                if let actions = entry.hostedActions {
-                    Text(block.title).font(.headline).padding(.horizontal, Space.xxs)
-                    SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
+                if !showsMore {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(block.title).font(.headline)
+                        SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
+                        ScheduleEntryDetails(title: block.title, category: category)
+                        if entry.hostedActions?.preview != true { metaLine }
+                    }.padding(Space.xxs)
                     Divider()
+                }
+                if let actions = entry.hostedActions {
                     if !actions.preview {
                         if let edit = actions.edit { actionRow("Edit entry", icon: "pencil") { choose(edit) } }
                         if let focus = actions.focus { actionRow("Start focus", icon: "play") { choose(focus) } }
