@@ -8,6 +8,71 @@ import SwiftData
 
 @Suite("Timetable layout")
 struct TimetableLayoutTests {
+    @Test func manualTimesUseFiveMinuteSlots() {
+        let base = Calendar.current.startOfDay(for: Date()).addingTimeInterval(11 * 3600 + 30 * 60)
+        #expect(PlannerGrid.selection(base.addingTimeInterval(120), from: base) == base)
+        #expect(PlannerGrid.selection(base.addingTimeInterval(60), from: base) == base.addingTimeInterval(300))
+        #expect(PlannerGrid.selection(base.addingTimeInterval(-60), from: base) == base.addingTimeInterval(-300))
+        #expect(PlannerGrid.floor(base.addingTimeInterval(179)) == base)
+        #expect(PlannerGrid.minutes(1) == 5)
+        #expect(PlannerGrid.minutes(33) == 35)
+    }
+
+    @MainActor @Test func nextFreeSlotSkipsShortHolesAndAllowsAdjacentPlans() {
+        let t = Calendar.current.startOfDay(for: Date())
+        let first = PlanBlock(title: "Call", plannedStart: t, plannedSeconds: 1800)
+        let second = PlanBlock(title: "Gym", plannedStart: t.addingTimeInterval(2100), plannedSeconds: 601)
+        let log = PlanBlock(title: "Actual", plannedStart: t, plannedSeconds: 7200)
+        log.isUnplannedTimeLog = true
+        let items = [second, log, first]
+        let result = PlannerGrid.conflict(start: t, seconds: 600, excluding: nil, in: items)
+        #expect(result?.free == t.addingTimeInterval(3000))
+        #expect(PlannerGrid.conflict(start: first.plannedEnd, seconds: 300, excluding: nil, in: items) == nil)
+        #expect(PlannerGrid.conflict(start: t, seconds: 2100, excluding: first.id, in: items) == nil)
+    }
+
+    @MainActor @Test func nearbyStandaloneLogsAreMatchedOnlyWhenUnambiguous() {
+        let t = Calendar.current.startOfDay(for: Date())
+        let gym = PlanBlock(title: "Gym", plannedStart: t, plannedSeconds: 3600)
+        let other = PlanBlock(title: "Gym", plannedStart: t.addingTimeInterval(300), plannedSeconds: 600)
+        let log = DayLedgerEntry(title: " gym ", start: t.addingTimeInterval(4200), end: t.addingTimeInterval(6000))
+        var edited: UUID?
+        let data = CalendarActualData(entries: [log], edit: { edited = $0.id }, record: { _ in
+            Issue.record("Unexpected second log")
+            return false
+        }, available: true, storedLogIDs: [log.id])
+        data.matching([gym]).check(gym)
+        #expect(edited == log.id)
+        #expect(data.matching([gym, other]).recordedEntry(for: gym.id) == nil)
+        gym.plannedStart = t.addingTimeInterval(15000)
+        #expect(data.matching([gym]).recordedEntry(for: gym.id) == nil)
+    }
+
+    @MainActor @Test func removingCalendarOccurrenceKeepsHistoryAndOtherDays() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let t = Date()
+        let imported = PlanBlock(title: "Standup", plannedStart: t, plannedSeconds: 1800)
+        imported.state = .completed
+        imported.actualStartedAt = t
+        let preview = PlanBlock(title: " StandUp ", plannedStart: t, plannedSeconds: 3600)
+        let next = PlanBlock(title: "Standup", plannedStart: t.addingTimeInterval(86400), plannedSeconds: 3600)
+        #expect(CalendarBlockVisibility.represents(imported, preview: preview, imported: true))
+        #expect(!CalendarBlockVisibility.represents(imported, preview: preview, imported: false))
+        #expect(!CalendarBlockVisibility.represents(next, preview: preview, imported: true))
+        let context = container.mainContext
+        context.insert(imported)
+        try context.save()
+        let keys: Set<String> = [CalendarBlockVisibility.marker(imported.id), "occurrence-key"]
+        try CalendarBlockVisibility.remember(keys, in: container)
+        try CalendarBlockVisibility.remember(keys, in: container)
+        let markers = try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>())
+        #expect(markers.count == 2)
+        #expect(try AnchorHostedOccurrenceExclusions.projection(context: context).isEmpty)
+        #expect(try context.fetch(FetchDescriptor<PlanBlock>()).first?.actualStartedAt == t)
+        let visible = CalendarBlockVisibility.filter([imported, next], accounts: [], disconnected: [], removed: keys)
+        #expect(visible.map(\.id) == [next.id])
+    }
+
     @Test func futureLogCanSwitchToStillHappening() {
         let now = Date()
         let start = now.addingTimeInterval(-3300)

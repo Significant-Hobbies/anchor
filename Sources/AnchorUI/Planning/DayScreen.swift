@@ -848,6 +848,10 @@ struct PlanScreen: View {
             return data.move(updated, drag.resizing)
         }
         let seconds = Int(updated.end.timeIntervalSince(updated.start))
+        if let conflict = PlannerGrid.conflict(start: updated.start, seconds: seconds, excluding: plan?.id, in: visibleBlocks) {
+            loadError = "Overlaps \(conflict.title). Next free at \(conflict.free.formatted(date: .abbreviated, time: .shortened))."
+            return false
+        }
         if drag.source == .actual && plan == nil {
             let copy = updated.scheduledCopy(startingAt: updated.start)
             context.insert(copy)
@@ -881,6 +885,10 @@ struct PlanScreen: View {
                                        end: seed.start.addingTimeInterval(Double(seed.minutes * 60)))
             if actuals.available && actuals.record(entry) { clearDraft() }
             // The ledger presenter reports save errors and keeps this draft open.
+            return
+        }
+        if let conflict = PlannerGrid.conflict(start: seed.start, seconds: seed.minutes * 60, excluding: nil, in: visibleBlocks) {
+            draftError = "Overlaps \(conflict.title). Next free at \(conflict.free.formatted(date: .abbreviated, time: .shortened))."
             return
         }
         let block = PlanBlock(title: title, plannedStart: seed.start, plannedSeconds: seed.minutes * 60)
@@ -1224,6 +1232,8 @@ struct TimetableOptionsSheet: View {
 }
 
 struct PlanBlockEditor: View {
+    @Query private var plans: [PlanBlock]
+    private var visibility = CalendarBlockVisibility()
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -1284,7 +1294,7 @@ struct PlanBlockEditor: View {
         _title = State(initialValue: block?.title ?? sourceTemplate?.title ?? suggestedTitle)
         _details = State(initialValue: block?.details ?? sourceTemplate?.details ?? "")
         _selectedProjectID = State(initialValue: block?.projectID ?? sourceTemplate?.projectID)
-        _plannedStart = State(initialValue: suggested)
+        _plannedStart = State(initialValue: block == nil ? PlannerGrid.floor(suggested) : suggested)
         let initialMinutes = max(5, (block?.plannedSeconds ?? sourceTemplate?.plannedSeconds ?? suggestedMinutes * 60) / 60)
         _minutes = State(initialValue: initialMinutes)
         maximumMinutes = max(240, initialMinutes)
@@ -1385,7 +1395,7 @@ struct PlanBlockEditor: View {
                             Toggle("Suggest a time", isOn: $usesSuggestedTime)
                                 .tint(theme.accent)
                             if usesSuggestedTime {
-                                DatePicker("Around", selection: $plannedStart, displayedComponents: .hourAndMinute)
+                                DatePicker("Around", selection: $plannedStart.plannerTime, displayedComponents: .hourAndMinute)
                             }
                             Text("The habit stays available all day. You can complete it directly or place it into Today when the day takes shape.")
                                 .font(.caption)
@@ -1395,7 +1405,7 @@ struct PlanBlockEditor: View {
                             HStack(spacing: Space.lg) {
                                 VStack(alignment: .leading, spacing: Space.xxs) {
                                     Text("STARTS").font(AnchorTypography.label).tracking(1).foregroundStyle(theme.textTertiary)
-                                    DatePicker("Starts", selection: $plannedStart)
+                                    DatePicker("Starts", selection: $plannedStart.plannerTime)
                                         .labelsHidden()
                                 }
                                 VStack(alignment: .leading, spacing: Space.xxs) {
@@ -1485,6 +1495,11 @@ struct PlanBlockEditor: View {
     private func save() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let calendar = Calendar.current
+        if !repeats, !isBehaviorHabit, block?.plannedStart != plannedStart || block?.plannedSeconds != minutes * 60,
+           let conflict = PlannerGrid.conflict(start: plannedStart, seconds: minutes * 60, excluding: block?.id, in: visibility.filter(plans)) {
+            saveError = "Overlaps \(conflict.title). Next free at \(conflict.free.formatted(date: .abbreviated, time: .shortened))."
+            return
+        }
         do {
             if let block {
                 let durationChanged = minutes != max(5, block.plannedSeconds / 60)

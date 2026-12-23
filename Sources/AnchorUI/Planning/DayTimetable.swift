@@ -6,6 +6,53 @@ import SwiftUI
 import UIKit
 #endif
 
+enum PlannerGrid {
+    static func floor(_ date: Date) -> Date {
+        let start = Calendar.current.startOfDay(for: date)
+        return start.addingTimeInterval((date.timeIntervalSince(start) / 300).rounded(.down) * 300)
+    }
+
+    static func next(_ date: Date) -> Date {
+        let lower = floor(date)
+        return lower == date ? date : lower.addingTimeInterval(300)
+    }
+
+    static func minutes(_ value: Int) -> Int { min(1440, max(5, (value + 2) / 5 * 5)) }
+
+    static func selection(_ date: Date, from previous: Date) -> Date {
+        let delta = date.timeIntervalSince(previous)
+        // A single arrow press must advance the control rather than snap back.
+        if abs(delta) == 60 { return delta > 0 ? next(date) : floor(date) }
+        let lower = floor(date)
+        let rounded = date.timeIntervalSince(lower) >= 150 ? lower.addingTimeInterval(300) : lower
+        return Calendar.current.isDate(date, inSameDayAs: rounded) ? rounded : lower
+    }
+
+    struct Conflict {
+        let title: String
+        let free: Date
+    }
+
+    static func conflict(start: Date, seconds: Int, excluding id: UUID?, in blocks: [PlanBlock]) -> Conflict? {
+        let end = start.addingTimeInterval(TimeInterval(seconds))
+        let busy = blocks.filter { !$0.isUnplannedTimeLog && $0.id != id && $0.plannedEnd > start }
+            .sorted { $0.plannedStart < $1.plannedStart }
+        guard let first = busy.first, first.plannedStart < end else { return nil }
+        var free = start
+        for block in busy {
+            if block.plannedStart >= free.addingTimeInterval(TimeInterval(seconds)) { break }
+            free = max(free, next(block.plannedEnd))
+        }
+        return Conflict(title: first.title, free: free)
+    }
+}
+
+extension Binding where Value == Date {
+    var plannerTime: Binding<Date> {
+        Binding(get: { wrappedValue }, set: { wrappedValue = PlannerGrid.selection($0, from: wrappedValue) })
+    }
+}
+
 enum TimetableStep: Int, CaseIterable {
     case five = 5, ten = 10, fifteen = 15, thirty = 30
     static let preferenceKey = "anchor.timetable.grid-step-minutes"
@@ -726,19 +773,17 @@ private struct TimetableBlockCard: View {
                     Text(block.title).font(.headline).padding(.horizontal, Space.xxs)
                     SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
                     Divider()
-                    if actions.preview {
-                        Label("Calendar · Read only", systemImage: "calendar").font(.caption)
-                    } else {
+                    if !actions.preview {
                         if let edit = actions.edit { actionRow("Edit entry", icon: "pencil") { choose(edit) } }
                         if let focus = actions.focus { actionRow("Start focus", icon: "play") { choose(focus) } }
                         actionRow(actuals.recordedIDs.contains(block.id) ? "Recorded time" : "Log actual time…", icon: "clock") {
                             choose { actuals.check(block) }
                         }.disabled(!actuals.available)
-                        if let remove = actions.remove {
-                            actionRow(block.templateID == nil ? "Remove from Anchor…" : "Delete this occurrence…", icon: "trash") {
-                                choose(remove)
-                            }.foregroundStyle(theme.negative)
-                        }
+                    }
+                    if let remove = actions.remove {
+                        actionRow(block.templateID == nil ? "Remove from Anchor…" : "Delete this occurrence…", icon: "trash") {
+                            choose(remove)
+                        }.foregroundStyle(theme.negative)
                     }
                 } else {
                     if showsMore {

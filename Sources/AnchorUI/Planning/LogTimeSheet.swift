@@ -34,7 +34,7 @@ struct LogTimeSheet: View {
         block: PlanBlock? = nil,
         onSave: @escaping () -> Void
     ) {
-        let now = Date()
+        let now = PlannerGrid.floor(Date())
         let calendar = Calendar.current
         let fallbackStart = calendar.isDateInToday(day)
             ? now
@@ -121,7 +121,7 @@ struct LogTimeSheet: View {
                             editorLabel("When it happened", detail: "Use the times you started and finished.")
                             VStack(alignment: .leading, spacing: Space.xxs) {
                                 Text("Started").font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
-                                DatePicker("Started", selection: $start)
+                                DatePicker("Started", selection: $start.plannerTime)
                                     .labelsHidden()
                                     .accessibilityIdentifier("anchor.log.start")
                             }
@@ -131,14 +131,14 @@ struct LogTimeSheet: View {
                                 .accessibilityIdentifier("anchor.log.still-happening")
                                 .onChange(of: stillHappening) { _, ongoing in
                                     guard !ongoing, end <= start else { return }
-                                    let now = Date()
+                                    let now = PlannerGrid.floor(Date())
                                     end = now
                                     if end <= start { start = now.addingTimeInterval(-30 * 60) }
                                 }
                             if !stillHappening {
                                 VStack(alignment: .leading, spacing: Space.xxs) {
                                     Text("Ended").font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
-                                    DatePicker("Ended", selection: $end, in: ...Date())
+                                    DatePicker("Ended", selection: $end.plannerTime, in: ...Date())
                                         .labelsHidden()
                                         .accessibilityIdentifier("anchor.log.end")
                                 }

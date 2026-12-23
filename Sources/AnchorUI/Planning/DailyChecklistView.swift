@@ -45,6 +45,7 @@ private struct DailyChecklistView: View {
     @State private var yesterday = false
     @State private var isEditing = false
     @State private var compactGoals = true
+    @ScaledMetric(relativeTo: .body) private var valueWidth = 96.0
     @State private var isAdding = false
     @FocusState private var addingTitle: Bool
     @State private var canRecover = false
@@ -67,7 +68,7 @@ private struct DailyChecklistView: View {
                 if let checklist {
                     Card(padding: Space.md) {
                         checklistRows(checklist.items, day: day)
-                            .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { compactGoals = $0 }
+                            .onGeometryChange(for: Bool.self) { $0.size.width < 610 } action: { compactGoals = $0 }
                     }
                     if textStorage != .available { textStorageNotice }
                 }
@@ -298,7 +299,10 @@ private struct DailyChecklistView: View {
                     noteButton(for: item, key: key, note: note)
                 }
 
-                if !isEditing && !compactGoals { GoalItemMenu(title: item.title, itemID: item.id) }
+                if !isEditing && !compactGoals {
+                    GoalItemMenu(title: item.title, itemID: item.id)
+                        .frame(width: 138, alignment: .trailing)
+                }
                 if isEditing {
                     Button("Rename \(item.title)", systemImage: "pencil") {
                         itemToRename = item
@@ -379,7 +383,7 @@ private struct DailyChecklistView: View {
         func toggle() {
             save { try store.setChecked(!isChecked, itemID: item.id, on: date) }
         }
-        return HStack(spacing: Space.xs) {
+        return HStack(spacing: Space.sm) {
             rowLabel(
                 Text(item.title)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -395,7 +399,7 @@ private struct DailyChecklistView: View {
                 Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                     .font(.title3.weight(.medium))
                     .foregroundStyle(isChecked ? theme.positive : theme.textSecondary)
-                    .frame(minWidth: rowHeight, minHeight: rowHeight, alignment: .trailing)
+                    .frame(minWidth: compactGoals ? rowHeight : min(valueWidth, 128), minHeight: rowHeight, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(ChecklistRowStyle())
@@ -669,7 +673,7 @@ private struct ChecklistNumberField: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Space.xxs) {
-            HStack(spacing: Space.xs) {
+            VStack(alignment: .trailing, spacing: Space.xxs) {
                 if draft != nil {
                     Button("Save", action: commit)
                         .buttonStyle(.plain)

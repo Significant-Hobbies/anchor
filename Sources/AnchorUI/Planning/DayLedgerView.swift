@@ -262,7 +262,36 @@ struct CalendarActualData {
     var move: (DayLedgerEntry, Bool) -> Bool = { _, _ in false }
     let storedLogIDs: Set<UUID>
     let ongoing: [DayLedgerEntry]
-    let recordedIDs: Set<UUID>
+    private(set) var recordedIDs: Set<UUID>
+    private var matchedLogs: [UUID: UUID] = [:]
+
+    /// A nearby standalone log can explain a plan, but never create a persistent link.
+    @MainActor func matching(_ plans: [PlanBlock]) -> Self {
+        var copy = self
+        let logs = entries.filter { storedLogIDs.contains($0.id) && $0.sourcePlanID == nil && $0.sourceSessionID == nil }
+        let byTitle = Dictionary(grouping: logs) { CalendarBlockVisibility.normalized($0.title) }
+        var pairs: [(UUID, UUID)] = []
+        for plan in plans where plan.state == .planned && plan.sessionID == nil && !recordedIDs.contains(plan.id) {
+            let title = CalendarBlockVisibility.normalized(plan.title)
+            guard !title.isEmpty, let candidates = byTitle[title] else { continue }
+            for log in candidates where abs(log.start.timeIntervalSince(plan.plannedStart)) <= 90 * 60 &&
+                Calendar.current.isDate(log.start, inSameDayAs: plan.plannedStart) {
+                pairs.append((plan.id, log.id))
+            }
+        }
+        let byLog = Dictionary(grouping: pairs, by: { $0.1 })
+        let byPlan = Dictionary(grouping: pairs, by: { $0.0 })
+        for (plan, log) in pairs where byLog[log]?.count == 1 && byPlan[plan]?.count == 1 {
+            copy.matchedLogs[plan] = log
+            copy.recordedIDs.insert(plan)
+        }
+        return copy
+    }
+
+    func recordedEntry(for id: UUID) -> DayLedgerEntry? {
+        let key = matchedLogs[id] ?? id
+        return entries.first { $0.id == key }
+    }
 
     init(entries: [DayLedgerEntry], edit: @escaping (DayLedgerEntry) -> Void,
          record: @escaping (DayLedgerEntry) -> Bool, available: Bool, ongoing: [DayLedgerEntry] = [], storedLogIDs: Set<UUID> = [], move: @escaping (DayLedgerEntry, Bool) -> Bool = { _, _ in false }) {
@@ -284,7 +313,7 @@ struct CalendarActualData {
 
     func check(_ block: PlanBlock) {
         guard available else { return }
-        if let existing = entries.first(where: { $0.id == block.id }) { edit(existing); return }
+        if let existing = recordedEntry(for: block.id) { edit(existing); return }
         _ = record(DayLedgerEntry(id: block.id, title: block.title, start: block.plannedStart,
                               end: block.plannedEnd, notes: block.recordedNotes, sourcePlanID: block.id))
     }
@@ -459,8 +488,8 @@ private struct DayActualEditor: View {
         NavigationStack {
             Form {
                 TextField("What happened?", text: $entry.title).accessibilityIdentifier("anchor.actual.title")
-                DatePicker("Started", selection: $entry.start)
-                DatePicker("Ended", selection: $entry.end)
+                DatePicker("Started", selection: $entry.start.plannerTime)
+                DatePicker("Ended", selection: $entry.end.plannerTime)
                 TextField("Notes (optional)", text: $entry.notes, axis: .vertical).lineLimit(2...6)
                 if !entry.retainedPlanNoteText.isEmpty {
                     DisclosureGroup("Notes from removed plan") {
