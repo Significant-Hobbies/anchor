@@ -547,6 +547,14 @@ describe('qualified private Anchor product service',()=>{
     const staged=await runtime.stage(principal,input);if(!staged.ok)throw new Error('Synthetic staging failed');
     const activated=await runtime.activate(principal,{grant,epoch,count:1,digest:await snapshotDigest(staged.data.records)});
     if(!activated.ok)throw new Error('Synthetic activation failed');
+    const nativeTimer={epoch,grant,name:'anchor_hosted_timer_status',arguments:{}};
+    expect(await runtime.nativeSemantic(principal,nativeTimer)).toMatchObject({ok:true,data:{
+      logicalTimer:true,deviceEffectsConfirmed:false,timer:{kind:'timerState',id:'active'},session:null,elapsedSeconds:0,deadline:null}});
+    expect(await runtime.nativeSemantic(principal,{...nativeTimer,arguments:{unused:true}})).toMatchObject({ok:false,error:{code:'invalid_input'}});
+    expect(await runtime.nativeSemantic(principal,{...nativeTimer,grant:{...grant,deviceId:'a'.repeat(64)}})).toMatchObject({ok:false,error:{code:'consent_changed'}});
+    const focusGoals={epoch,grant,name:'anchor_hosted_list_records',arguments:{kind:'goal',limit:20}};
+    expect(await runtime.nativeSemantic(principal,focusGoals)).toMatchObject({ok:true,data:{records:[],nextAfterID:null}});
+    expect(await runtime.nativeSemantic(principal,{...focusGoals,arguments:{kind:'focusSession',limit:20}})).toMatchObject({ok:false,error:{code:'invalid_input'}});
     const {consentRevision}=activated.data;
     const command={epoch,consentRevision,name:'anchor_hosted_execute',authorization:readToken,arguments:{requestId:requestId(),id:requestId(),expectedVersion:null,confirm:true,action:'save_plan_block',...plan}};
     expect(await runtime.tool(principal,command)).toMatchObject({ok:false,error:{code:'insufficient_scope'}});

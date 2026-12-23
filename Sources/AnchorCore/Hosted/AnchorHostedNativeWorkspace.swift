@@ -5,6 +5,27 @@ import Observation
 import PersonalSyncKit
 import SwiftData
 
+/// The explicit native consent request is pinned to the revision shown at
+/// confirmation. A response from an older or unrelated consent cannot satisfy it.
+struct AnchorHostedMcpConsent: Encodable {
+    let epoch: String
+    let expectedConsentRevision: Int64
+    let confirm = true
+
+    init?(authority: HostedJournalAuthority) {
+        guard authority.isValid, authority.state == .active, authority.nativeAllowed, !authority.mcpAllowed,
+            authority.consentRevision < 9_007_199_254_740_991
+        else { return nil }
+        epoch = authority.epoch
+        expectedConsentRevision = authority.consentRevision
+    }
+
+    func accepts(_ receipt: HostedJournalAuthority) -> Bool {
+        receipt.isValid && receipt.epoch == epoch && receipt.state == .active && receipt.nativeAllowed
+            && receipt.mcpAllowed && receipt.consentRevision == expectedConsentRevision + 1
+    }
+}
+
 /// A signed, owner-bound local replica. The legacy iCloud ModelContainer is
 /// never used as this journal's writable store. Startup gating must finish
 /// before the ordinary app world is created.
@@ -57,11 +78,7 @@ import SwiftData
     public init() {}
 
     nonisolated static func appleOwnerFingerprint() async throws -> String {
-        let container = CKContainer(identifier: AnchorStore.cloudKitIdentifier)
-        guard try await container.accountStatus() == .available else { throw HostedJournalError.accountMismatch }
-        let owner = try await container.userRecordID()
-        try Task.checkCancellation()
-        return AnchorHostedProjection.digest(Data(owner.recordName.utf8))
+        try await AnchorHostedAppleOwner.fingerprint()
     }
 
     private static var root: URL {
@@ -624,6 +641,38 @@ import SwiftData
             container = nil
             status = .directRestored
             message = "Migration cancelled. Your original private iCloud journal is preserved."
+        }
+    }
+
+    public func authorizeMcp(expectedEpoch: String, expectedConsentRevision: Int64, confirmed: Bool) async {
+        guard confirmed, !isBusy, status == .ready,
+            let authority, let consent = AnchorHostedMcpConsent(authority: authority),
+            consent.epoch == expectedEpoch, consent.expectedConsentRevision == expectedConsentRevision,
+            let owner = ownerFingerprint
+        else { return }
+        await perform(allowRejectedAction: true) { [self] in
+            let current = try await client.authority()
+            guard try await Self.appleOwnerFingerprint() == owner, ownerFingerprint == owner else {
+                throw HostedJournalError.accountMismatch
+            }
+            try Task.checkCancellation()
+            guard current.isValid, current.epoch == consent.epoch, current.state == .active, current.nativeAllowed else {
+                throw HostedJournalError.nativeAccessDisabled
+            }
+            self.authority = current
+            guard !current.mcpAllowed, current.consentRevision == consent.expectedConsentRevision else {
+                message = current.mcpAllowed ? "ChatGPT access is already authorized." : "ChatGPT consent changed. Review it before authorizing again."
+                return
+            }
+            let bytes = try await client.request(.authorizeMcp, payload: JSONEncoder().encode(consent), confirmed: true)
+            let receipt = try JSONDecoder().decode(HostedJournalAuthority.self, from: bytes)
+            guard consent.accepts(receipt) else { throw HostedJournalError.invalidResponse }
+            guard try await Self.appleOwnerFingerprint() == owner, ownerFingerprint == owner else {
+                throw HostedJournalError.accountMismatch
+            }
+            try Task.checkCancellation()
+            self.authority = receipt
+            message = "ChatGPT access is authorized. Reconnect Anchor in ChatGPT if needed."
         }
     }
 

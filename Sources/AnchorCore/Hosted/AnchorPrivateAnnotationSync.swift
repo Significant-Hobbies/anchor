@@ -3,42 +3,6 @@ import CloudKit
 import Foundation
 import PersonalSyncKit
 
-/// Keep the encrypted private transport bound to the Apple account verified
-/// for this local hosted replica. Never configure a Hub/hosted transport here.
-private struct AnchorOwnerBoundPrivateTransport: MirrorTransport {
-    let base: CloudKitMirrorTransport
-    let ownerFingerprint: String
-    var id: String { base.id }
-
-    func availability() async -> MirrorAvailability {
-        do {
-            try await validateSynchronization()
-            return await base.availability()
-        } catch { return .unavailable("Verify your Apple account") }
-    }
-    func beginSynchronization() async throws -> any MirrorTransport {
-        try await validateSynchronization()
-        return self
-    }
-    func validateSynchronization() async throws {
-        guard try await AnchorHostedNativeWorkspace.appleOwnerFingerprint() == ownerFingerprint else {
-            throw HostedJournalError.accountMismatch
-        }
-        try Task.checkCancellation()
-    }
-    func push(_ records: [MirrorRecord]) async throws {
-        try await validateSynchronization()
-        try await base.push(records)
-        try await validateSynchronization()
-    }
-    func pull(since token: Data?) async throws -> MirrorPullPage {
-        try await validateSynchronization()
-        let page = try await base.pull(since: token)
-        try await validateSynchronization()
-        return page
-    }
-}
-
 @MainActor
 final class AnchorPrivateAnnotationSync {
     private let annotations: AnchorPrivateAnnotations

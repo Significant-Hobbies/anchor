@@ -12,6 +12,16 @@ struct AnchorHostedRecord: Codable, Equatable, Sendable {
     let payload: String?
     let sourceModifiedAt: Int64
 
+    private enum CodingKeys: String, CodingKey { case kind, id, payload, sourceModifiedAt }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(id, forKey: .id)
+        try container.encode(payload, forKey: .payload)
+        try container.encode(sourceModifiedAt, forKey: .sourceModifiedAt)
+    }
+
     init(kind: String, id: String, fields: [String: Any]?, modifiedAt: Date? = nil) throws {
         self.kind = kind
         self.id = id

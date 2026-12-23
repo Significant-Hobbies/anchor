@@ -1,4 +1,3 @@
-#if !os(watchOS)
 import Foundation
 
 struct AnchorHostedVersionedRecord: Codable, Equatable, Sendable {
@@ -10,12 +9,23 @@ struct AnchorHostedVersionedRecord: Codable, Equatable, Sendable {
     var key: String { kind + "\t" + id }
 }
 
+#if !os(watchOS)
 struct AnchorHostedReplicaMutation: Codable, Equatable, Sendable {
     let kind: String
     let id: String
     let expectedVersion: String?
     let payload: String?
     var key: String { kind + "\t" + id }
+
+    private enum CodingKeys: String, CodingKey { case kind, id, expectedVersion, payload }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(id, forKey: .id)
+        try container.encode(expectedVersion, forKey: .expectedVersion)
+        try container.encode(payload, forKey: .payload)
+    }
 }
 
 struct AnchorHostedReplicaChange: Codable, Equatable, Sendable {

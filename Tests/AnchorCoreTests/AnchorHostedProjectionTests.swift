@@ -1,10 +1,37 @@
 #if !os(watchOS)
 import Foundation
+import PersonalSyncKit
 import SwiftData
 import Testing
 @testable import AnchorCore
 
 @Suite("Hosted Anchor approved projection") @MainActor struct AnchorHostedProjectionTests {
+    @Test func nativeMcpReauthorizationRequiresExactRevisionAndActiveOwnerReceipt() throws {
+        let epoch = UUID().uuidString.lowercased()
+        func authority(epoch value: String = epoch, revision: Int = 7, mcpAllowed: Bool = false,
+                       nativeAllowed: Bool = true, state: String = "active") throws -> HostedJournalAuthority {
+            let bytes = try JSONSerialization.data(withJSONObject: ["epoch": value, "consentRevision": revision,
+                "state": state, "sequence": 0, "mcpAllowed": mcpAllowed, "nativeAllowed": nativeAllowed,
+                "nativeRevision": 1])
+            return try JSONDecoder().decode(HostedJournalAuthority.self, from: bytes)
+        }
+        let consent = try #require(AnchorHostedMcpConsent(authority: authority()))
+        let wire = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(consent)) as? [String: Any])
+        #expect(Set(wire.keys) == ["epoch", "expectedConsentRevision", "confirm"])
+        #expect(wire["epoch"] as? String == epoch)
+        #expect(wire["expectedConsentRevision"] as? Int == 7)
+        #expect(wire["confirm"] as? Bool == true)
+        #expect(consent.accepts(try authority(revision: 8, mcpAllowed: true)))
+        #expect(!consent.accepts(try authority(revision: 7, mcpAllowed: true)))
+        #expect(!consent.accepts(try authority(revision: 9, mcpAllowed: true)))
+        #expect(!consent.accepts(try authority(epoch: UUID().uuidString.lowercased(), revision: 8, mcpAllowed: true)))
+        #expect(!consent.accepts(try authority(revision: 8, mcpAllowed: true, nativeAllowed: false)))
+        #expect(!consent.accepts(try authority(revision: 8)))
+        #expect(AnchorHostedMcpConsent(authority: try authority(mcpAllowed: true)) == nil)
+        #expect(AnchorHostedMcpConsent(authority: try authority(nativeAllowed: false)) == nil)
+        #expect(AnchorHostedMcpConsent(authority: try authority(state: "staging")) == nil)
+    }
+
     @Test func sourceSnapshotLeavesPrivateDataAndLegacyStoresIntact() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -101,6 +128,23 @@ import Testing
         let projection = AnchorHostedProjection(
             container: container, storeURL: URL(filePath: "/unused-synthetic-anchor"))
         #expect(throws: AnchorHostedProjection.Error.activeTimer) { try projection.snapshot() }
+    }
+
+    @Test func signedWireEncodesExplicitNullsAndAcceptsLegacyOmissions() throws {
+        let id = UUID().uuidString.lowercased()
+        let row = try AnchorHostedRecord(kind: "actualEntry", id: id, fields: nil)
+        let encoded = try JSONEncoder().encode(row)
+        let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(fields["payload"] is NSNull)
+        let oldRow = try JSONSerialization.data(withJSONObject: ["kind": "actualEntry", "id": id, "sourceModifiedAt": 0])
+        #expect(try JSONDecoder().decode(AnchorHostedRecord.self, from: oldRow) == row)
+
+        let mutation = AnchorHostedReplicaMutation(kind: "actualEntry", id: id, expectedVersion: nil, payload: nil)
+        let mutationFields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(mutation)) as? [String: Any])
+        #expect(mutationFields["expectedVersion"] is NSNull)
+        #expect(mutationFields["payload"] is NSNull)
+        let oldMutation = try JSONSerialization.data(withJSONObject: ["kind": "actualEntry", "id": id])
+        #expect(try JSONDecoder().decode(AnchorHostedReplicaMutation.self, from: oldMutation) == mutation)
     }
 
     @Test func manifestUsesExactRawUTF8AndStableTimestamp() throws {
