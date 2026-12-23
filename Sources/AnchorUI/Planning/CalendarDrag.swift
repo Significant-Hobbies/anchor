@@ -9,11 +9,48 @@ struct CalendarDrag {
     var keepsTime = false
 }
 
-@MainActor
+@MainActor @Observable
 final class CalendarEntryInteraction {
-    private var lastDrag: ContinuousClock.Instant?
+    private(set) var cancelled = false
+    #if os(macOS)
+    @ObservationIgnored private var monitor: Any?
+
+    func beginDrag() {
+        guard monitor == nil else { return }
+        cancelled = false
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .leftMouseDown {
+                // A previous drag may have lost its mouse-up when the window resigned key.
+                self.reset()
+            } else if event.keyCode == 53 {
+                self.cancelDrag()
+                return nil
+            }
+            return event
+        }
+    }
+
+    func cancelDrag() {
+        cancelled = true
+        noteDrag()
+    }
+
+    func finishDrag() -> Bool {
+        let commit = !cancelled
+        reset()
+        return commit
+    }
+
+    func reset() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        cancelled = false
+    }
+    #endif
+    @ObservationIgnored private var lastDrag: ContinuousClock.Instant?
     func noteDrag() { lastDrag = .now }
-    var acceptsTap: Bool { lastDrag.map { $0.duration(to: .now) > .milliseconds(180) } ?? true }
+    var acceptsTap: Bool { !cancelled && (lastDrag.map { $0.duration(to: .now) > .milliseconds(180) } ?? true) }
 }
 
 struct CalendarEntryGesture: ViewModifier {
@@ -36,6 +73,7 @@ struct CalendarEntryGesture: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let drag = interaction.cancelled ? nil : self.drag
         let resizing = drag != nil && draggingEnd
         let previewHeight = max(TimetableLayout.minimumRowHeight, frame.screen.height + (drag?.translation.height ?? 0))
         content
@@ -67,6 +105,9 @@ struct CalendarEntryGesture: ViewModifier {
             .simultaneousGesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
                 .updating($drag) { value, state, _ in state = value }
                 .onChanged { value in
+                    #if os(macOS)
+                    interaction.beginDrag()
+                    #endif
                     interaction.noteDrag()
                     if grabOffset == nil {
                         draggingEnd = resizes(value)
@@ -75,12 +116,15 @@ struct CalendarEntryGesture: ViewModifier {
                 }
                 .onEnded { value in
                     interaction.noteDrag()
+                    #if os(macOS)
+                    guard interaction.finishDrag() else { grabOffset = nil; return }
+                    #endif
                     let point = CGPoint(x: value.location.x - frame.screen.minX + frame.grid.minX,
                                         y: value.location.y - frame.screen.minY + frame.grid.minY - (grabOffset ?? 0) - (draggingEnd ? 0 : startInset))
                     commit(point, draggingEnd, abs(value.translation.height) < 3)
                     grabOffset = nil
                 })
-            .onChange(of: drag == nil) { _, idle in if idle { grabOffset = nil } }
+            .onChange(of: self.drag == nil) { _, idle in if idle { grabOffset = nil } }
             .zIndex(drag == nil ? 0 : 1)
     }
 }

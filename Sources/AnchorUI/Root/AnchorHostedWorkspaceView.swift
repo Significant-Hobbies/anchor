@@ -1185,12 +1185,12 @@ private struct HostedPlanner: View {
         if let time {
             if drag?.resizing == true { draft.end = max(draft.start.addingTimeInterval(60), time) }
             else { draft.end = time.addingTimeInterval(draft.end.timeIntervalSince(draft.start)); draft.start = time }
-            guard !draft.ongoing, draft.end <= Date(), draft.expectedVersion != nil else {
+            guard !draft.ongoing, draft.end <= Date() else {
                 notice = "Only finished time logs can move within the past."
                 return
             }
-            let arguments = draft.arguments
-            Task { _ = await workspace.semantic(name: "anchor_hosted_execute", arguments: arguments, confirmed: true) }
+            do { try draft.save(in: workspace) }
+            catch { notice = "Couldn’t move this log. Try again." }
             return
         }
         editingLog = draft
@@ -1218,7 +1218,9 @@ private struct HostedPlanner: View {
     }
     private func manual(_ block: PlanBlock) -> Bool {
         block.isUnplannedTimeLog && block.sessionID == nil && block.templateID == nil
-            && !workspace.isIntegrationProtected(blockID: block.id)
+            && block.externalEventKey == nil && block.reminderExternalIdentifier == nil
+            && (workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()) == nil
+                || !workspace.isIntegrationProtected(blockID: block.id))
     }
     private func deletable(_ block: PlanBlock) -> Bool {
         if manual(block) { return true }
@@ -1471,6 +1473,7 @@ private struct HostedPlanEditor: View {
 private struct HostedTimeLogDraft: Identifiable {
     let id: UUID
     let existing: Bool
+    let originalUpdate: Date?
     let expectedVersion: String?
     var title: String
     var notes: String
@@ -1484,6 +1487,7 @@ private struct HostedTimeLogDraft: Identifiable {
     init(day: Date) {
         id = UUID()
         existing = false
+        originalUpdate = nil
         expectedVersion = nil
         title = ""
         notes = ""
@@ -1498,6 +1502,7 @@ private struct HostedTimeLogDraft: Identifiable {
     init(block: PlanBlock, expectedVersion: String?, expectedReviewVersion: String?) {
         id = block.id
         existing = true
+        originalUpdate = block.updatedAt
         self.expectedVersion = expectedVersion
         title = block.title
         notes = block.recordedNotes
@@ -1509,22 +1514,115 @@ private struct HostedTimeLogDraft: Identifiable {
         kind = block.kind
         projectID = block.projectID
     }
-    var arguments: [String: Any] {
-        [
-            "action": "save_time_log", "requestId": UUID().uuidString.lowercased(), "confirm": true, "id": id.uuidString.lowercased(),
-            "expectedVersion": expectedVersion as Any? ?? NSNull(), "title": title, "start": hostedISO(start),
-            "expectedReviewVersion": expectedReviewVersion as Any? ?? NSNull(),
-            "end": ongoing ? NSNull() : hostedISO(end) as Any, "kindRaw": kind.rawValue,
-            "projectID": projectID?.uuidString.lowercased() as Any? ?? NSNull(),
-        ]
+    @MainActor func save(in workspace: AnchorHostedNativeWorkspace) throws {
+        try workspace.saveTimeLog(id: id, existing: existing, expectedVersion: expectedVersion,
+            expectedReviewVersion: expectedReviewVersion, originalUpdate: originalUpdate, title: title,
+            start: start, end: ongoing ? nil : end, kind: kind, projectID: projectID,
+            notes: notes == originalNotes ? nil : notes)
     }
 }
+
 private struct HostedTimeEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Project.name) private var projects: [Project]
     let workspace: AnchorHostedNativeWorkspace
     @State var draft: HostedTimeLogDraft
+    @State private var saveError: String?
     let onDelete: () -> Void
+    private var cannotSave: Bool {
+        workspace.blocksJournalInteraction || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (!draft.ongoing && draft.end <= draft.start)
+    }
+
+    @ViewBuilder private var details: some View {
+        Picker("Kind", selection: $draft.kind) {
+            ForEach(PlanBlockKind.allCases, id: \.self) { Text($0.label) }
+        }
+        Picker("Project", selection: $draft.projectID) {
+            Text("None").tag(UUID?.none)
+            ForEach(projects.filter { !$0.isArchived || $0.id == draft.projectID }) {
+                Text($0.name).tag(Optional($0.id))
+            }
+        }
+        TextField("Private notes", text: $draft.notes, axis: .vertical).lineLimit(2...5)
+    }
+
+    #if os(macOS)
+    @Environment(\.anchorTheme) private var theme
+    @FocusState private var typingActivity: Bool
+    @State private var showDetails = false
+
+    private var day: Binding<Date> {
+        Binding(get: { draft.start }, set: { date in
+            let calendar = Calendar.current
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: draft.start),
+                                               to: calendar.startOfDay(for: date)).day ?? 0
+            draft.start = date
+            draft.end = calendar.date(byAdding: .day, value: days, to: draft.end) ?? draft.end
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack {
+                Text("Log time").font(.title3.bold())
+                Spacer()
+                if !draft.ongoing && draft.end > draft.start {
+                    Text(Format.duration(draft.end.timeIntervalSince(draft.start)))
+                        .monospacedDigit().foregroundStyle(theme.textSecondary)
+                }
+            }
+            HStack(spacing: Space.xs) {
+                Image(systemName: ActivityCategory.suggestion(for: draft.title).calendarSymbol(for: draft.title))
+                    .foregroundStyle(theme.textSecondary).accessibilityHidden(true)
+                TextField("Activity", text: $draft.title).textFieldStyle(.plain).focused($typingActivity)
+            }
+            .padding(.horizontal, Space.sm).frame(height: 36)
+            .background(theme.surfaceRaised, in: .rect(cornerRadius: Radius.sm))
+            HStack(spacing: Space.xs) {
+                DatePicker("Date", selection: day, displayedComponents: .date)
+                Spacer()
+                DatePicker("Started", selection: $draft.start, displayedComponents: .hourAndMinute)
+                if !draft.ongoing {
+                    Image(systemName: "arrow.right").foregroundStyle(theme.textSecondary).accessibilityHidden(true)
+                    DatePicker("Ended", selection: $draft.end, displayedComponents: .hourAndMinute)
+                }
+            }.labelsHidden().datePickerStyle(.field).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Toggle("Still happening", isOn: $draft.ongoing)
+                Spacer()
+                Button { showDetails.toggle() } label: {
+                    HStack(spacing: Space.xxs) {
+                        Text("Details")
+                        Image(systemName: showDetails ? "chevron.up" : "chevron.down").font(.caption)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(theme.textSecondary)
+            }
+            if showDetails || (!draft.ongoing && (!Calendar.current.isDate(draft.start, inSameDayAs: draft.end) || draft.end <= draft.start)) {
+                Form {
+                    if !draft.ongoing { DatePicker("End date", selection: $draft.end, displayedComponents: .date) }
+                    if showDetails { details }
+                }.formStyle(.columns)
+            }
+            if let saveError { Text(saveError).font(.caption).foregroundStyle(theme.negative) }
+            Divider()
+            HStack(spacing: Space.sm) {
+                if draft.existing && draft.expectedVersion != nil {
+                    Button("Delete…", role: .destructive) {
+                        dismiss()
+                        DispatchQueue.main.async { onDelete() }
+                    }.buttonStyle(.plain).foregroundStyle(theme.negative)
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(cannotSave)
+            }
+        }
+        .padding(Space.lg).frame(width: 444).fixedSize(horizontal: false, vertical: true)
+        .background(theme.surface)
+        .onAppear { typingActivity = true }
+    }
+    #else
     var body: some View {
         NavigationStack {
             Form {
@@ -1532,45 +1630,27 @@ private struct HostedTimeEditor: View {
                 DatePicker("Started", selection: $draft.start)
                 Toggle("Still happening", isOn: $draft.ongoing)
                 if !draft.ongoing { DatePicker("Ended", selection: $draft.end) }
-                Picker("Kind", selection: $draft.kind) {
-                    ForEach(PlanBlockKind.allCases, id: \.self) { Text($0.label) }
-                }
-                Picker("Project", selection: $draft.projectID) {
-                    Text("None").tag(UUID?.none)
-                    ForEach(projects.filter { !$0.isArchived || $0.id == draft.projectID }) {
-                        Text($0.name).tag(Optional($0.id))
-                    }
-                }
-                TextField("Private notes", text: $draft.notes, axis: .vertical).lineLimit(2...5)
-                #if os(macOS)
-                if draft.existing {
-                    Button("Delete time log…", role: .destructive) {
-                        dismiss()
-                        DispatchQueue.main.async { onDelete() }
-                    }
-                }
-                #endif
-                if workspace.message != "Hosted journal is synced." { Text(workspace.message).font(.caption).foregroundStyle(.secondary) }
+                details
+                if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
             }.navigationTitle("Log time").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }.disabled(
-                        workspace.blocksJournalInteraction || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || (!draft.ongoing && draft.end <= draft.start))
-                }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(cannotSave) }
             }
         }.frame(minWidth: 320, minHeight: 400)
     }
+    #endif
+
     private func save() {
-        guard !draft.existing || draft.expectedVersion != nil else { return }
-        let args = draft.arguments
-        Task {
-            if await workspace.semantic(
-                name: "anchor_hosted_execute", arguments: args, confirmed: true,
-                privateNote: draft.notes == draft.originalNotes ? nil : draft.notes)
-            {
-                dismiss()
-            }
+        guard draft.title.utf16.count <= 240, draft.notes.utf8.count <= 100_000,
+              draft.ongoing ? draft.start <= Date() : draft.end <= Date().addingTimeInterval(60) else {
+            saveError = "Check the times and the length of your activity and notes."
+            return
+        }
+        do {
+            try draft.save(in: workspace)
+            dismiss()
+        } catch {
+            saveError = "Couldn’t save this log. Your draft is still here."
         }
     }
 }

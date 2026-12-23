@@ -20,6 +20,53 @@ import Testing
                     withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self))
     }
 
+    @Test func localTimeLogIsDurableBeforeNetworkAndKeepsNotesPrivate() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "replica.store")
+        let container = try AnchorHostedReplicaApplier(replicaURL: url).container
+        let id = UUID()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let end = start.addingTimeInterval(4200)
+        func save(existing: Bool, original: Date? = nil, end: Date?) throws {
+            try AnchorHostedNativeWorkspace.persistTimeLog(in: container, id: id, existing: existing,
+                originalUpdate: original, title: " Gym ", start: start, end: end, kind: .focus, projectID: nil,
+                notes: "private log note")
+        }
+        let duration = try ContinuousClock().measure { try save(existing: false, end: end) }
+        print("Local time log save (temporary disk replica):", duration)
+        let other = try AnchorHostedReplicaApplier(replicaURL: url).container
+        let log = try #require(other.mainContext.fetch(FetchDescriptor<PlanBlock>()).first)
+        #expect(log.title == "Gym" && log.isUnplannedTimeLog && log.actualEndedAt == end)
+        #expect(log.recordedNotes == "private log note")
+        try AnchorContinuityRecords(container: other).transaction(in: .hostedTimerState) {
+            $0.put(Data(#"{"activeSessionID":null,"planBlockID":null,"capturePending":false}"#.utf8), for: "active")
+        }
+        let projection = try AnchorHostedProjection(container: other, storeURL: url).snapshot(migrating: false)
+        let payload = try #require(projection.first { $0.kind == "planBlock" }?.payload)
+        #expect(!payload.contains("private log note"))
+        #expect(throws: AnchorCommandError.self) { try save(existing: false, end: end) }
+        #expect(throws: AnchorCommandError.self) { try save(existing: true, original: start, end: end) }
+        #expect(throws: AnchorCommandError.self) { try save(existing: true, original: log.updatedAt, end: start) }
+        let store = DayLedgerStore(storeURL: url, container: container)
+        try store.save(DayLedgerEntry(id: id, title: "Review", start: start, end: end), replacing: nil)
+        try save(existing: true, original: log.updatedAt, end: end.addingTimeInterval(60))
+        #expect(try store.load().entries.first?.end == end.addingTimeInterval(60))
+        #expect(try store.load().entries.first?.title == "Review")
+        #expect(try container.mainContext.fetchCount(FetchDescriptor<PlanBlock>()) == 1)
+        let updated = try #require(container.mainContext.fetch(FetchDescriptor<PlanBlock>()).first)
+        try AnchorHostedNativeWorkspace.persistTimeLog(in: container, id: id, existing: true,
+            originalUpdate: updated.updatedAt, title: "Gym", start: start, end: end, kind: .focus,
+            projectID: nil, notes: "")
+        let after = try AnchorHostedProjection(container: container, storeURL: url).snapshot(migrating: false)
+        for kind in ["planBlock", "actualEntry"] {
+            let row = try #require(after.first { $0.kind == kind }?.payload)
+            let fields = try #require(JSONSerialization.jsonObject(with: Data(row.utf8)) as? [String: Any])
+            #expect(fields["privateDeletionProtected"] as? Bool == true)
+        }
+    }
+
     @Test func ongoingTimeLogPrivateEditPreservesIndependentReviewNote() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
