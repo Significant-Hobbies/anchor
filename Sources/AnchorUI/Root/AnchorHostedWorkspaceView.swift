@@ -832,7 +832,7 @@ private struct HostedPlanner: View {
                                 Text(block.stateRaw).font(.caption).foregroundStyle(theme.textSecondary)
                                     .accessibilityIdentifier("anchor.hosted.plan.state." + block.id.uuidString.lowercased())
                             }
-                            if workspace.isCalendarProtected(blockID: block.id) && CalendarSyncPolicy.isUntouched(block.snapshot()) {
+                            if workspace.canRemoveCalendarBlock(block) {
                                 Button(role: .destructive) {
                                     deleting = block
                                     deletingVersion = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
@@ -1021,12 +1021,14 @@ private struct HostedPlanner: View {
 
     private func record(_ entry: DayLedgerEntry, immediately: Bool = false) {
         let version = workspace.version(kind: "actualEntry", id: entry.id.uuidString.lowercased())
-        if immediately, version == nil, entry.end <= Date(), !savingActual {
+        if immediately {
+            guard !savingActual else { notice = "Wait for the previous change to save."; return }
+            guard entry.end <= Date() else { notice = "Recorded time must be in the past."; return }
             savingActual = true
             Task {
                 defer { savingActual = false }
                 _ = await workspace.semantic(name: "anchor_hosted_execute",
-                    arguments: HostedRecordedEditor.arguments(entry, version: nil), confirmed: true)
+                    arguments: HostedRecordedEditor.arguments(entry, version: version), confirmed: true)
             }
         } else {
             actualVersion = version
@@ -1090,7 +1092,9 @@ private struct HostedPlanner: View {
 
     private func timetable(_ data: CalendarActualData) -> some View {
         let period = TimetableLayout.displayRange(for: day)
-        let plans = blocks.filter { !$0.isUnplannedTimeLog && $0.plannedStart < period.end && $0.plannedEnd > period.start }
+        let candidates = blocks.filter { !$0.isUnplannedTimeLog && $0.plannedStart < period.end && $0.plannedEnd > period.start }
+        let mirrors = Set(CalendarBlockVisibility.mirrors(candidates).values.map(\.id))
+        let plans = candidates.filter { !mirrors.contains($0.id) }
         let previews = previewBlocks.filter { event in
             event.plannedStart < period.end && event.plannedEnd > period.start && !plans.contains {
                 $0.plannedStart == event.plannedStart && $0.plannedEnd == event.plannedEnd &&
@@ -1106,7 +1110,7 @@ private struct HostedPlanner: View {
                     actions.edit = { editPlan(block) }
                     if let timer, timer.sessionID == nil { actions.focus = { start(block) } }
                 }
-                if deletable(block) || (workspace.isCalendarProtected(blockID: block.id) && CalendarSyncPolicy.isUntouched(block.snapshot())) {
+                if deletable(block) || (workspace.canRemoveCalendarBlock(block)) {
                     actions.remove = { removeBlock(block) }
                 }
             }
@@ -1129,12 +1133,22 @@ private struct HostedPlanner: View {
                !data.storedLogIDs.contains(entry.id) {
                 if drag.resizing { entry.end = max(entry.start.addingTimeInterval(60), time) }
                 else { entry.end = time.addingTimeInterval(entry.end.timeIntervalSince(entry.start)); entry.start = time }
-                record(entry)
+                record(entry, immediately: true)
                 return true
             }
-            guard let block = blocks.first(where: { $0.id == drag.id }) else { return false }
-            if drag.source == .plan && column == .scheduled && editable(block) {
-                editPlan(block, drag: drag, time: time)
+            guard let block = blocks.first(where: { $0.id == drag.id }) else {
+                notice = "Move this event in Calendar."
+                return false
+            }
+            if drag.source == .plan && column == .scheduled {
+                let start = drag.resizing ? block.plannedStart : time
+                let seconds = drag.resizing ? max(60, Int(time.timeIntervalSince(start))) : block.plannedSeconds
+                Task {
+                    if !(await workspace.moveScheduledBlock(block, start: start, seconds: seconds)) {
+                        notice = workspace.isCalendarProtected(blockID: block.id) || block.externalEventKey != nil
+                            ? "Move this event in Calendar." : "Couldn’t move this block. Check its status and try again."
+                    }
+                }
             } else if drag.source == .actual && column == .done && manual(block) {
                 editLog(block, drag: drag, time: time)
             } else if drag.source == .plan && column == .done {
@@ -1143,7 +1157,7 @@ private struct HostedPlanner: View {
                     id: block.id, title: block.title, start: block.plannedStart, end: block.plannedEnd, sourcePlanID: block.id)
                 entry.end = start.addingTimeInterval(entry.end.timeIntervalSince(entry.start))
                 entry.start = start
-                record(entry)
+                record(entry, immediately: true)
             } else { return false }
             return true
         }, onAddAt: { interval, dragged, column in
@@ -1160,13 +1174,8 @@ private struct HostedPlanner: View {
         })
     }
 
-    private func editPlan(_ block: PlanBlock, drag: CalendarDrag? = nil, time: Date? = nil) {
-        var draft = PlanDraft(block: block, expectedVersion: workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()))
-        if let time {
-            if drag?.resizing == true { draft.minutes = max(1, Int(time.timeIntervalSince(draft.start) / 60)) }
-            else { draft.start = time }
-        }
-        editing = draft
+    private func editPlan(_ block: PlanBlock) {
+        editing = PlanDraft(block: block, expectedVersion: workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()))
     }
 
     private func editLog(_ block: PlanBlock, drag: CalendarDrag? = nil, time: Date? = nil) {
@@ -1176,6 +1185,13 @@ private struct HostedPlanner: View {
         if let time {
             if drag?.resizing == true { draft.end = max(draft.start.addingTimeInterval(60), time) }
             else { draft.end = time.addingTimeInterval(draft.end.timeIntervalSince(draft.start)); draft.start = time }
+            guard !draft.ongoing, draft.end <= Date(), draft.expectedVersion != nil else {
+                notice = "Only finished time logs can move within the past."
+                return
+            }
+            let arguments = draft.arguments
+            Task { _ = await workspace.semantic(name: "anchor_hosted_execute", arguments: arguments, confirmed: true) }
+            return
         }
         editingLog = draft
     }
@@ -1493,6 +1509,15 @@ private struct HostedTimeLogDraft: Identifiable {
         kind = block.kind
         projectID = block.projectID
     }
+    var arguments: [String: Any] {
+        [
+            "action": "save_time_log", "requestId": UUID().uuidString.lowercased(), "confirm": true, "id": id.uuidString.lowercased(),
+            "expectedVersion": expectedVersion as Any? ?? NSNull(), "title": title, "start": hostedISO(start),
+            "expectedReviewVersion": expectedReviewVersion as Any? ?? NSNull(),
+            "end": ongoing ? NSNull() : hostedISO(end) as Any, "kindRaw": kind.rawValue,
+            "projectID": projectID?.uuidString.lowercased() as Any? ?? NSNull(),
+        ]
+    }
 }
 private struct HostedTimeEditor: View {
     @Environment(\.dismiss) private var dismiss
@@ -1537,16 +1562,8 @@ private struct HostedTimeEditor: View {
         }.frame(minWidth: 320, minHeight: 400)
     }
     private func save() {
-        let id = draft.id.uuidString.lowercased()
-        let version = draft.expectedVersion
-        guard !draft.existing || version != nil else { return }
-        let args: [String: Any] = [
-            "action": "save_time_log", "requestId": UUID().uuidString.lowercased(), "confirm": true, "id": id,
-            "expectedVersion": version as Any? ?? NSNull(), "title": draft.title, "start": hostedISO(draft.start),
-            "expectedReviewVersion": draft.expectedReviewVersion as Any? ?? NSNull(),
-            "end": draft.ongoing ? NSNull() : hostedISO(draft.end) as Any, "kindRaw": draft.kind.rawValue,
-            "projectID": draft.projectID?.uuidString.lowercased() as Any? ?? NSNull(),
-        ]
+        guard !draft.existing || draft.expectedVersion != nil else { return }
+        let args = draft.arguments
         Task {
             if await workspace.semantic(
                 name: "anchor_hosted_execute", arguments: args, confirmed: true,

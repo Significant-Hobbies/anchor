@@ -30,6 +30,11 @@ struct QuarterGoalsTests {
         #expect(try read().link("Debug distributed systems") == .goal(.learning))
         #expect(try read().link("Update resume") == .goal(.pay))
         #expect(try read().link("Dinner with friends") == .goal(.relationships))
+        for title in ["Games", "Games & TV", "Games and chill", "Play Game", "Gaming"] {
+            #expect(try read().resolved(title, suggestion: .unrelated) == .goal(.personal))
+        }
+        try QuarterGoals.correct("Games", to: .unrelated, in: container)
+        #expect(try read().link("Games") == .unrelated)
         #expect(try read().link("Guitar") == .goal(.personal))
     }
 

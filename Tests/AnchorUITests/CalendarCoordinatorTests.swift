@@ -8,6 +8,42 @@ import Testing
 @MainActor
 @Suite("Calendar sync coordinator")
 struct CalendarCoordinatorTests {
+    @Test func repeatedPreviewsAreOneSlotWithoutMergingDifferentMeetings() {
+        let start = Date()
+        let apple = GoogleCalendarEvent(accountID: "apple-eventkit", calendarID: "a", eventID: "1",
+            title: "Games & TV", start: start, end: start.addingTimeInterval(400_000))
+        var google = apple
+        google.accountID = "google"
+        google.title = " games & TV "
+        var other = apple
+        other.title = "Other"
+        var later = google
+        later.start.addTimeInterval(60)
+        #expect(CalendarSyncCoordinator.uniquePreviews([apple, google, other, later]) == [apple, other, later])
+    }
+
+    @Test func nativeScheduleMoveRetainsReminderAndRecordsDrift() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let start = Date()
+        let block = PlanBlock(title: "Walk", plannedStart: start, plannedSeconds: 900)
+        block.reminderExternalIdentifier = "local-only"
+        context.insert(block)
+        try context.save()
+        let moved = start.addingTimeInterval(600)
+        #expect(AnchorHostedNativeWorkspace.persistScheduleMove(block, start: moved, seconds: 1200, context: context))
+        let fresh = ModelContext(container)
+        let saved = try #require(fresh.fetch(FetchDescriptor<PlanBlock>()).first)
+        #expect(saved.reminderExternalIdentifier == "local-only")
+        #expect(saved.plannedStart == moved)
+        #expect(saved.plannedSeconds == 1200)
+        #expect(try fresh.fetch(FetchDescriptor<DivergenceEvent>()).map(\.blockID) == [block.id])
+        block.externalEventKey = "calendar"
+        try context.save()
+        #expect(!AnchorHostedNativeWorkspace.persistScheduleMove(block, start: start, seconds: 600, context: context))
+        #expect(block.plannedStart == moved)
+    }
+
     private let clientID = "test.apps.googleusercontent.com"
 
     private func makeCoordinator(
