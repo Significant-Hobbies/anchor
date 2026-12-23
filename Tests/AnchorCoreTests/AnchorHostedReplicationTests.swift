@@ -279,6 +279,13 @@ import Testing
         #expect(ledger.needsFeed(through: 2))
     }
 
+    @Test func blockedAdmissionNoticeRetainsTransientFailureDetailWithoutDuplicatePrefixes() {
+        let reason = "Hosted sync was interrupted. Automatically verifying this device again."
+        let notice = AnchorHostedNativeWorkspace.notSubmittedNotice(after: reason)
+        #expect(notice == "This action was not sent. " + reason)
+        #expect(AnchorHostedNativeWorkspace.notSubmittedNotice(after: notice) == notice)
+    }
+
     @Test func transientRetryBudgetNeverRetriesAuthorizationOrRealConflict() {
         var retry = AnchorHostedForegroundRetry()
         #expect(!retry.canRetry)

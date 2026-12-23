@@ -598,15 +598,31 @@ struct AnchorHostedForegroundRetry {
         }
     }
 
+    static func notSubmittedNotice(after detail: String) -> String {
+        let prefix = "This action was not sent."
+        return detail.hasPrefix(prefix) ? detail : "\(prefix) \(detail)"
+    }
+
+    private func reportUnsubmittedAction(after detail: String) {
+        let notice = Self.notSubmittedNotice(after: detail)
+        userRejectionNotice = notice
+        message = notice
+    }
+
     // A local semantic action always uses the same server-authoritative rules
     // as MCP and then imports its exact committed feed before exposing success.
     @discardableResult public func semantic(
         name: String, arguments: [String: Any], confirmed: Bool, privateNote: String? = nil
     ) async -> Bool {
-        guard confirmed, status == .ready, await reserveExplicitOperation() else { return false }
+        guard confirmed, status == .ready else { return false }
+        guard await reserveExplicitOperation() else {
+            reportUnsubmittedAction(after: "Anchor is verifying another operation. Try again after sync.")
+            return false
+        }
         defer { waitingForExplicitOperation = false }
         userRejectionNotice = nil
         var applied = false
+        var submissionAttempted = false
         await perform(allowRejectedAction: true, recoverOnTransient: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
             try await settleBeforeExplicitSemantic()
@@ -628,14 +644,19 @@ struct AnchorHostedForegroundRetry {
                 }
             }
             let receipt: AnchorHostedReplicaLedger.SemanticReceipt
+            submissionAttempted = true
             do {
                 receipt = try await replication.semantic(
                     name: name, arguments: wireArguments, confirmed: true, privateNote: privateNote)
-            } catch AnchorHostedReplicaLedger.LedgerError.pendingRequest { throw WorkspaceError.previousOperationPending }
+            } catch AnchorHostedReplicaLedger.LedgerError.pendingRequest {
+                submissionAttempted = false
+                throw WorkspaceError.previousOperationPending
+            }
             applied = true
             try await synchronizeActive(initial: false, through: receipt.sequence)
         }
-        if applied, status != .ready { message = "The hosted change was applied. Local synchronization is pending." }
+        if !submissionAttempted { reportUnsubmittedAction(after: message) }
+        else if applied, status != .ready { message = "The hosted change was applied. Local synchronization is pending." }
         return applied
     }
 
@@ -729,12 +750,18 @@ struct AnchorHostedForegroundRetry {
     }
 
     public func materializeDay(_ day: String, timeZone: String, confirmed: Bool) async {
-        guard confirmed, status == .ready, await reserveExplicitOperation() else { return }
+        guard confirmed, status == .ready else { return }
+        guard await reserveExplicitOperation() else {
+            reportUnsubmittedAction(after: "Anchor is verifying another operation. Try again after sync.")
+            return
+        }
         defer { waitingForExplicitOperation = false }
         userRejectionNotice = nil
+        var submissionAttempted = false
         await perform(allowRejectedAction: true, recoverOnTransient: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
             try await settleBeforeExplicitSemantic()
+            submissionAttempted = true
             let receipt = try await replication.semantic(
                 name: "anchor_hosted_execute",
                 arguments: [
@@ -743,6 +770,7 @@ struct AnchorHostedForegroundRetry {
                 ], confirmed: true)
             try await synchronizeActive(initial: false, through: receipt.sequence)
         }
+        if !submissionAttempted { reportUnsubmittedAction(after: message) }
     }
 
     public func abortMigration(confirmed: Bool) async {
@@ -1408,9 +1436,7 @@ struct AnchorHostedForegroundRetry {
         }
         rejectedLocalDraft = nil
         if allowRejectedAction, error as? WorkspaceError == .previousOperationPending {
-            let notice = "This action was not sent. Anchor is verifying an earlier change. Try again after sync."
-            userRejectionNotice = notice
-            message = notice
+            reportUnsubmittedAction(after: "Anchor is verifying an earlier change. Try again after sync.")
             return
         }
         // A committed local edit during a quiet network read supersedes the
