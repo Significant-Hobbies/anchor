@@ -268,6 +268,37 @@ public struct DayLedgerStore {
         }
     }
 
+    /// Preserve the exact recorded history before a scheduled row disappears.
+    /// The caller saves this continuity edit and the removal marker atomically.
+    @MainActor func stageScheduledRemoval(_ block: PlanBlock, session: FocusSession?, context: ModelContext,
+                                         readLegacy: Bool) throws {
+        guard let continuity else { throw CocoaError(.validationMissingMandatoryProperty) }
+        let legacy = readLegacy ? availableLegacy() : (entries: [], hasUnreadableFiles: false)
+        guard !legacy.hasUnreadableFiles else { throw CocoaError(.fileReadCorruptFile) }
+        let id = block.id
+        let key = id.uuidString
+        try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { tx in
+            tx.importLegacy(try legacyPayloads(legacy.entries.filter { $0.id == id }), retainConflicts: true)
+            guard tx.legacyAlternates.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            let prior = try tx.payloads[key].map { try JSONDecoder().decode(DayLedgerEntry.self, from: $0) }
+            guard prior?.sourcePlanID == nil || prior?.sourcePlanID == id,
+                  session == nil || prior?.sourceSessionID == nil || prior?.sourceSessionID == session?.id else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            guard let actual = prior ?? session.flatMap({ DayLedgerActuals.sessionEntry($0, linkedBlockID: id) })
+                ?? DayLedgerActuals.blockEntry(block) else { return }
+            var saved = DayLedgerEntry(id: id, title: actual.title, start: actual.start, end: actual.end,
+                                       notes: actual.notes, sourcePlanID: id,
+                                       sourceSessionID: session?.id ?? actual.sourceSessionID)
+            saved.retainedPlanNotes = actual.retainedPlanNotes
+            if let note = DayLedgerEntry.RetainedPlanNote(block), !(saved.retainedPlanNotes ?? []).contains(note) {
+                if saved.retainedPlanNotes == nil { saved.retainedPlanNotes = [] }
+                saved.retainedPlanNotes?.append(note)
+            }
+            tx.put(try AnchorContinuityRecords.encode(saved), for: key)
+        }
+    }
+
     #if !os(watchOS)
     @MainActor func agentRows(query: AnchorNativeRecords.Query, interval: DateInterval?) throws -> [[String: Any]] {
         guard let continuity else { throw AnchorCommandError.protected }
@@ -342,37 +373,6 @@ public struct DayLedgerStore {
         return try continuity.inspect(in: .actuals, keys: [key]) { transaction in
             transaction.importLegacy(try legacyPayloads(legacy.entries.filter { $0.id == id }), retainConflicts: true)
             return transaction.containsVersion(for: key)
-        }
-    }
-
-    /// Preserve the exact recorded history before a scheduled row disappears.
-    /// The caller saves this continuity edit and the removal marker atomically.
-    @MainActor func stageScheduledRemoval(_ block: PlanBlock, session: FocusSession?, context: ModelContext,
-                                         readLegacy: Bool) throws {
-        guard let continuity else { throw CocoaError(.validationMissingMandatoryProperty) }
-        let legacy = readLegacy ? availableLegacy() : (entries: [], hasUnreadableFiles: false)
-        guard !legacy.hasUnreadableFiles else { throw CocoaError(.fileReadCorruptFile) }
-        let id = block.id
-        let key = id.uuidString
-        try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { tx in
-            tx.importLegacy(try legacyPayloads(legacy.entries.filter { $0.id == id }), retainConflicts: true)
-            guard tx.legacyAlternates.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-            let prior = try tx.payloads[key].map { try JSONDecoder().decode(DayLedgerEntry.self, from: $0) }
-            guard prior?.sourcePlanID == nil || prior?.sourcePlanID == id,
-                  session == nil || prior?.sourceSessionID == nil || prior?.sourceSessionID == session?.id else {
-                throw CocoaError(.validationMissingMandatoryProperty)
-            }
-            guard let actual = prior ?? session.flatMap({ DayLedgerActuals.sessionEntry($0, linkedBlockID: id) })
-                ?? DayLedgerActuals.blockEntry(block) else { return }
-            var saved = DayLedgerEntry(id: id, title: actual.title, start: actual.start, end: actual.end,
-                                       notes: actual.notes, sourcePlanID: id,
-                                       sourceSessionID: session?.id ?? actual.sourceSessionID)
-            saved.retainedPlanNotes = actual.retainedPlanNotes
-            if let note = DayLedgerEntry.RetainedPlanNote(block), !(saved.retainedPlanNotes ?? []).contains(note) {
-                if saved.retainedPlanNotes == nil { saved.retainedPlanNotes = [] }
-                saved.retainedPlanNotes?.append(note)
-            }
-            tx.put(try AnchorContinuityRecords.encode(saved), for: key)
         }
     }
 
