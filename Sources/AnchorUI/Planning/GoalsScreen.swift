@@ -15,10 +15,7 @@ import UniformTypeIdentifiers
     @ObservationIgnored private var latest = QuarterGoals()
 
     func link(_ title: String, in goals: QuarterGoals) -> GoalLink {
-        let base = goals.link(title)
-        guard base == .review, !goals.isManual(title),
-              outcomes == goals.modelContext else { return base }
-        return results[title] ?? base
+        goals.resolved(title, suggestion: outcomes == goals.modelContext ? results[title] : nil)
     }
 
     func request(_ title: String, in goals: QuarterGoals) async {
@@ -83,7 +80,7 @@ struct GoalBadge: View {
     private var link: GoalLink {
         if let pillar { return .goal(pillar) }
         if let assignment { return assignment }
-        return suggestions?.link(title, in: goals) ?? goals.link(title)
+        return suggestions?.link(title, in: goals) ?? goals.resolved(title)
     }
 
     @Environment(\.colorScheme) private var scheme
@@ -295,6 +292,7 @@ struct GoalsScreen: View {
     @State private var importing = false
     @State private var failed = false
     @State private var review = false
+    @State private var settingFailed = false
     @State private var needsReview = false
     @State private var date = Date()
     @State private var saved: [GoalActivity] = []
@@ -334,33 +332,16 @@ struct GoalsScreen: View {
                             needsReview = false
                         }.buttonStyle(QuietButtonStyle(expands: false))
                     }
-                    if !review {
-                        if goals.isEmpty {
-                            Button("Import goals", systemImage: "square.and.arrow.down") { importing = true }
-                        }
-                        if wide && !goals.isEmpty {
-                            HStack {
-                                Text("Pillar").frame(width: 132, alignment: .leading)
-                                Text("Outcome by March 31").frame(maxWidth: .infinity, alignment: .leading)
-                                Text("Weekly commitment").frame(width: 242, alignment: .leading)
-                            }.font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
-                        }
-                        ForEach(goals.pillars, id: \.self) { pillar in
-                            Divider()
-                            Button {
-                                editor = GoalEdit(original: goals[pillar])
-                            } label: {
-                                goalRow(goals[pillar], wide: wide)
-                            }.buttonStyle(.plain)
-                            linkedItems(pillar)
-                        }
-                        Divider()
-                    }
-                    reviewHeader
                     if notice { Text("Some activity could not be loaded.").foregroundStyle(theme.caution) }
                     CalendarActuals(blocks: visible, sessions: sessions, allBlocks: plans) { data in
-                        activityList(data)
+                        if review {
+                            reviewHeader
+                            activityList(data)
+                        } else {
+                            overview(data, wide: wide)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(Space.md).frame(maxWidth: max(width, 1040)).frame(maxWidth: .infinity)
             }
@@ -394,7 +375,96 @@ struct GoalsScreen: View {
                 try QuarterGoals.save(imported, in: context.container, onlyIfEmpty: true)
             } catch { failed = true }
         }
+        .alert("Couldn’t update automatic review", isPresented: $settingFailed) {}
         .alert("Couldn’t save goals", isPresented: $failed) {}
+    }
+
+    private func resolve(_ title: String) -> GoalLink {
+        suggestions?.link(title, in: goals) ?? goals.resolved(title)
+    }
+
+    @ViewBuilder private func overview(_ data: CalendarActualData, wide: Bool) -> some View {
+        let entries = data.entries + data.ongoing.filter { !data.recordedIDs.contains($0.id) }
+        let period = DateInterval(start: week.start, end: max(week.start, min(Date(), week.end)))
+        let times = AnalyticsEngine().goalTime(entries, in: period, link: resolve)
+        let titles = Set(entries.filter { $0.start < period.end && $0.end > period.start }.map(\.title))
+        VStack(alignment: .leading, spacing: Space.md) {
+            if goals.isEmpty {
+                Button("Import goals", systemImage: "square.and.arrow.down") { importing = true }
+            } else if data.available {
+                timeSummary(times, wide: wide)
+            } else {
+                Text("Recorded time unavailable").foregroundStyle(theme.caution)
+            }
+            if wide && !goals.isEmpty {
+                HStack {
+                    Text("Pillar").frame(width: 132, alignment: .leading)
+                    Text("Outcome by March 31").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Weekly commitment").frame(width: 242, alignment: .leading)
+                }.font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+            }
+            ForEach(goals.pillars, id: \.self) { pillar in
+                Divider()
+                Button {
+                    editor = GoalEdit(original: goals[pillar])
+                } label: {
+                    goalRow(goals[pillar], wide: wide)
+                }.buttonStyle(.plain)
+                HStack {
+                    if data.available {
+                        Text(times[.goal(pillar)].map(Format.duration) ?? "0m").monospacedDigit().bold()
+                    }
+                    linkedItems(pillar)
+                }.font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+            }
+        }
+        .task(id: titles.sorted() + goals.modelContext) {
+            guard let suggestions else { return }
+            for title in titles {
+                guard !Task.isCancelled else { return }
+                await suggestions.request(title, in: goals)
+            }
+        }
+    }
+
+    private func timeSummary(_ times: [GoalLink: TimeInterval], wide: Bool) -> some View {
+        let total = times.values.reduce(0, +)
+        let linked = goals.pillars.reduce(0.0) { $0 + times[.goal($1), default: 0] }
+        let keys = goals.pillars.map(GoalLink.goal) + [.unrelated, .review]
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            HStack {
+                Text("This week").font(AnchorTypography.sectionTitle)
+                Spacer()
+                Text(total > 0 ? "\(Format.duration(total)) recorded" : "No recorded time")
+                    .font(.callout).foregroundStyle(theme.textSecondary)
+            }
+            if total > 0 {
+                GeometryReader { proxy in
+                    HStack(spacing: 0) {
+                        ForEach(keys, id: \.self) { key in
+                            segmentColor(key).frame(width: proxy.size.width * (times[key, default: 0] / total))
+                        }
+                    }
+                }.frame(height: 10).clipShape(Capsule()).accessibilityHidden(true)
+                let layout = wide ? AnyLayout(HStackLayout(spacing: Space.lg)) : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs))
+                layout {
+                    Text("\(Format.duration(linked)) toward goals · \((linked / total).formatted(.percent.precision(.fractionLength(0))))").bold()
+                    Text("\(times[.unrelated].map(Format.duration) ?? "0m") no goal").foregroundStyle(theme.textSecondary)
+                    if let pending = times[.review] {
+                        Text("\(Format.duration(pending)) needs review").foregroundStyle(theme.caution)
+                    }
+                }.font(.callout).monospacedDigit()
+            }
+        }
+        .padding(Space.md).background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func segmentColor(_ link: GoalLink) -> Color {
+        switch link {
+        case .goal(let pillar): pillar.chartColor
+        case .unrelated: theme.textTertiary.opacity(0.45)
+        case .review: theme.caution
+        }
     }
 
     private func goalRow(_ goal: QuarterGoal, wide: Bool) -> some View {
@@ -417,22 +487,28 @@ struct GoalsScreen: View {
     private var visible: [PlanBlock] { CalendarBlockVisibility().filter(plans) }
 
     private var reviewHeader: some View {
-        HStack {
-            if review {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Toggle("Automatically mark unmatched items “No goal”", isOn: Binding(
+                get: { goals.automaticReview },
+                set: { enabled in
+                    do { try QuarterGoals.setAutomaticReview(enabled, in: context.container) }
+                    catch { settingFailed = true }
+                }
+            )).toggleStyle(.switch).font(.callout)
+            HStack {
                 Button("Previous week", systemImage: "chevron.left") { date = week.start.addingTimeInterval(-1) }.labelStyle(.iconOnly)
                 Text(week.start, format: .dateTime.month().day().year())
                 Button("Next week", systemImage: "chevron.right") { date = week.end }.labelStyle(.iconOnly)
-            } else {
-                Text("This week").font(AnchorTypography.sectionTitle)
+                Spacer()
+                Toggle("Needs review", isOn: $needsReview).toggleStyle(.button)
             }
-            Spacer()
-            Toggle("Needs review", isOn: $needsReview).toggleStyle(.button)
+            Divider()
         }
     }
 
     private func link(_ row: GoalActivity) -> GoalLink {
         if let id = row.itemID, let assignment = goals.assignment(for: id) { return assignment }
-        return suggestions?.link(row.title, in: goals) ?? goals.link(row.title)
+        return resolve(row.title)
     }
 
     @ViewBuilder private func linkedItems(_ pillar: Pillar) -> some View {
@@ -454,7 +530,7 @@ struct GoalsScreen: View {
         LazyVStack(alignment: .leading, spacing: Space.sm) {
             if !data.available { Text("Recorded time unavailable") }
             if rows.isEmpty { Text(needsReview ? "Nothing to review" : "No activity this week").foregroundStyle(theme.textSecondary) }
-            ForEach(Array(rows.prefix(review ? rows.count : 8))) { row in
+            ForEach(rows) { row in
                 activityRow(row)
             }
         }

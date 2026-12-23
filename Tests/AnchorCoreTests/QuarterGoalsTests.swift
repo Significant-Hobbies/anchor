@@ -160,3 +160,33 @@ struct QuarterGoalsTests {
         #expect(row?.recorded == 2400)
     }
 }
+
+extension QuarterGoalsTests {
+    @MainActor @Test func automaticReviewRespectsCorrectionsAndCanBeReversed() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        func read() throws -> QuarterGoals {
+            try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
+        }
+        try QuarterGoals.save([QuarterGoal(.fitness, outcome: "Run")], in: container)
+        #expect(try read().resolved("Exercise today") == .goal(.fitness))
+        #expect(try read().resolved("Generic") == .unrelated)
+        #expect(try read().resolved("Generic", suggestion: .goal(.fitness)) == .goal(.fitness))
+        try QuarterGoals.correct("Workout", to: .review, in: container)
+        #expect(try read().resolved("Workout", suggestion: .goal(.fitness)) == .review)
+        try QuarterGoals.setAutomaticReview(false, in: container)
+        #expect(try read().resolved("Generic") == .review)
+        #expect(try read().resolved("Exercise today") == .goal(.fitness))
+    }
+
+    @Test func recordedGoalTimeClipsAndSplitsConcurrentGoalsOnce() {
+        let start = Date(timeIntervalSince1970: 0)
+        func row(_ title: String, _ a: Double, _ b: Double) -> DayLedgerEntry {
+            .init(title: title, start: start.addingTimeInterval(a), end: start.addingTimeInterval(b))
+        }
+        let entries = [row("A", -60, 90), row("A", 0, 60), row("B", 30, 150), row("C", 120, 300)]
+        let time = AnalyticsEngine().goalTime(entries, in: DateInterval(start: start, duration: 120)) {
+            $0 == "A" ? .goal(.pay) : .unrelated
+        }
+        #expect(time == [.goal(.pay): 60, .unrelated: 60])
+    }
+}

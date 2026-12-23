@@ -37,7 +37,7 @@ public struct QuarterGoal: Codable, Equatable, Sendable {
     }
 }
 
-public enum GoalLink: Codable, Equatable, Sendable {
+public enum GoalLink: Codable, Hashable, Sendable {
     case goal(Pillar), unrelated, review
 
     public var label: String {
@@ -53,11 +53,13 @@ public enum GoalLink: Codable, Equatable, Sendable {
 /// the same title, never a blanket assignment for a whole calendar or category.
 public struct QuarterGoals: Sendable {
     private enum Edit: Codable {
+        case automatic(Bool)
         case goal(QuarterGoal)
         case rule(String, GoalLink)
         case item(UUID, GoalLink)
     }
 
+    public private(set) var automaticReview = true
     private var goals: [Pillar: QuarterGoal] = [:]
     private var items: [UUID: GoalLink] = [:]
     private var rules: [String: GoalLink] = [:]
@@ -79,6 +81,7 @@ public struct QuarterGoals: Sendable {
             guard let payload = latest[key]?.payload,
                   let edit = try? JSONDecoder().decode(Edit.self, from: payload) else { continue }
             switch edit {
+            case .automatic(let enabled): automaticReview = enabled
             case .goal(let goal): goals[goal.pillar] = goal
             case .rule(let name, let link): rules[name] = link
             case .item(let id, let link): items[id] = link
@@ -202,12 +205,28 @@ public struct QuarterGoals: Sendable {
 
     public func isManual(_ title: String) -> Bool { active(rules[Self.normalize(title)]) != nil }
 
+    public static func setAutomaticReview(_ enabled: Bool, in container: ModelContainer) throws {
+        let key = "automaticReview"
+        try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals, keys: [key]) {
+            $0.put(try AnchorContinuityRecords.encode(Edit.automatic(enabled)), for: key)
+        }
+    }
+
+    /// Leave the underlying classifier undecided so future suggestions and
+    /// changes to the review preference never require undoing synthetic rules.
+    public func resolved(_ title: String, suggestion: GoalLink? = nil) -> GoalLink {
+        let base = link(title)
+        guard base == .review, !isManual(title), !isEmpty else { return base }
+        if let suggestion = active(suggestion), suggestion != .review { return suggestion }
+        return automaticReview ? .unrelated : .review
+    }
+
     private static let cues: [Pillar: [String]] = [
-        .pay: ["job search", "apply for", "job application", "applications", "resume", "salary", "compensation", "interview prep"],
+        .pay: ["job search", "apply for", "job application", "applications", "resume", "salary", "compensation", "interview prep", "job interview", "job hunt", "career move", "interview with"],
         .learning: ["llm", "llms", "post training", "study", "database", "databases", "distributed systems", "sql", "replication"],
-        .fitness: ["gym", "workout", "steps", "walking", "walk", "strength training", "jogging", "running", "yoga", "cycling"],
-        .relationships: ["first date", "date night", "friends", "meetup", "dating"],
-        .personal: ["trip", "travel", "vacation", "guitar", "hobby", "painting", "photography"]
+        .fitness: ["gym", "workout", "steps", "walking", "walk", "strength training", "jogging", "running", "yoga", "cycling", "exercise", "strolling", "creatine", "move your body"],
+        .relationships: ["first date", "date night", "friends", "meetup", "dating", "social interaction", "reach out to someone"],
+        .personal: ["trip", "travel", "vacation", "guitar", "hobby", "painting", "photography", "dance class", "play games"]
     ]
 
     public func link(_ title: String) -> GoalLink {
