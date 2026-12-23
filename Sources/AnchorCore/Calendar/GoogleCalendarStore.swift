@@ -166,15 +166,19 @@ public struct URLSessionGoogleCalendarStore: GoogleCalendarStoreProtocol {
             let url = try Self.url(baseURL, queryItems: queryItems, pageToken: pageToken)
             let (data, _) = try await get(url, accessToken: accessToken)
             let list = try JSONDecoder().decode(EventListBody.self, from: data)
-            events += list.items.compactMap { item in
+            events += try list.items.map { item in
                 let cancelled = item.status == "cancelled"
                 let timed = Self.parseInterval(item)
-                if !cancelled && timed == nil { return nil }
+                let allDay = item.start?.dateTime == nil && item.end?.dateTime == nil
+                    && Self.validDay(item.start?.date) && Self.validDay(item.end?.date)
+                    && (item.start?.date ?? "") < (item.end?.date ?? "")
+                guard !item.id.isEmpty, cancelled || timed != nil || allDay else { throw GoogleCalendarError.invalidResponse }
+                let title = item.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return GoogleCalendarEvent(
                     accountID: accountID,
                     calendarID: calendarID,
                     eventID: item.id,
-                    title: item.summary ?? "",
+                    title: title.isEmpty ? "Busy" : title,
                     start: timed?.start ?? window.start,
                     end: timed?.end ?? window.start,
                     isAllDay: timed == nil,
@@ -192,9 +196,20 @@ public struct URLSessionGoogleCalendarStore: GoogleCalendarStoreProtocol {
     /// original times but are allowed through either way.
     private static func parseInterval(_ item: EventItem) -> (start: Date, end: Date)? {
         guard let startRaw = item.start?.dateTime, let endRaw = item.end?.dateTime,
-              let start = Self.parseDateTime(startRaw), let end = Self.parseDateTime(endRaw)
+              let start = Self.parseDateTime(startRaw), let end = Self.parseDateTime(endRaw), end > start
         else { return nil }
         return (start, end)
+    }
+
+    private static func validDay(_ raw: String?) -> Bool {
+        guard let raw, raw.range(of: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", options: .regularExpression) != nil else { return false }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.isLenient = false
+        return formatter.date(from: raw).map { formatter.string(from: $0) == raw } ?? false
     }
 
     private static func parseDateTime(_ raw: String) -> Date? {
@@ -244,6 +259,7 @@ public struct URLSessionGoogleCalendarStore: GoogleCalendarStoreProtocol {
     struct EventItem: Decodable {
         struct Point: Decodable {
             let dateTime: String?
+            let date: String?
         }
         let id: String
         let status: String?

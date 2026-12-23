@@ -43,6 +43,8 @@ public struct CalendarSettings: View {
             Text("Shared calendar").font(AnchorTypography.sectionTitle)
             Text(coordinator.publisher?.isPublisher == true ? "This device publishes selected calendar events to Anchor." : "Selected calendars are available as local previews. Choose a publishing device to share their titles and times.")
                 .font(.caption).foregroundStyle(theme.textSecondary)
+            Text("A missing event may have moved outside the fetched period. Shared entries are retained until the provider reports cancellation or you remove the entry from Anchor.")
+                .font(.caption).foregroundStyle(theme.textSecondary)
             if let message = coordinator.publisherMessage { Text(message).font(.caption).foregroundStyle(theme.caution) }
             if coordinator.publisher?.isPublisher != true {
                 Button("Publish from this device") { confirmPublishing = true }

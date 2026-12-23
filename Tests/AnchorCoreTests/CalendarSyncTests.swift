@@ -95,6 +95,23 @@ struct CalendarSyncTests {
         #expect(deleted.detachments == [local.id] && deleted.deletions.isEmpty)
     }
 
+    @Test("Hosted bounded fetch never removes an event that merely moved outside the displayed window")
+    func hostedAbsenceIsNotCancellation() {
+        let old = event("Moving")
+        let linked = block(for: old)
+        let missing = CalendarSyncPolicy.plan(events: [], blocks: [linked], window: window,
+            fetchedCalendars: ["acct-1": ["primary"]], inferAbsence: false)
+        #expect(missing.deletions.isEmpty && missing.detachments.isEmpty)
+        let moved = event("Moving", start: old.start.addingTimeInterval(86400))
+        let next = CalendarSyncPolicy.plan(events: [moved], blocks: [linked], window: window,
+            fetchedCalendars: ["acct-1": ["primary"]], inferAbsence: false)
+        #expect(next.updates.map(\.blockID) == [linked.id])
+        #expect(next.creations.isEmpty)
+        let cancelled = CalendarSyncPolicy.plan(events: [event("Moving", cancelled: true)], blocks: [linked], window: window,
+            fetchedCalendars: ["acct-1": ["primary"]], inferAbsence: false)
+        #expect(cancelled.deletions == [linked.id])
+    }
+
     @Test("Cancelled events delete untouched blocks and detach touched ones")
     func cancellationHandling() {
         let cancelled = event("Gone", cancelled: true)
@@ -402,6 +419,23 @@ struct CalendarSyncTests {
         #expect(events.map(\.eventID) == ["event-1", "event-2"])
         #expect(http.requests.count == 2)
         #expect(http.pageToken(for: http.requests[1]) == "event-page-2")
+    }
+
+    @Test("Malformed Google timed rows invalidate the account fetch while untitled and all-day rows remain explicit")
+    func googleEventCompleteness() async throws {
+        let http = StubGoogleHTTP()
+        let store = URLSessionGoogleCalendarStore(http: http, apiBaseURL: URL(string: "https://calendar.test/calendar/v3")!,
+            userInfoURL: URL(string: "https://calendar.test/userinfo")!)
+        let interval = DateInterval(start: Date(timeIntervalSince1970: 1_767_225_600), duration: 86400 * 3)
+        http.responsesByPageToken[""] = #"{"items":[{"id":"malformed","start":{"dateTime":"2026-01-01T10:00:00Z"}}]}"#
+        await #expect(throws: GoogleCalendarError.invalidResponse) {
+            try await store.events(accessToken: "token", accountID: "account", calendarID: "primary", window: interval)
+        }
+        http.responsesByPageToken[""] = #"{"items":[{"id":"untitled","start":{"dateTime":"2026-01-01T10:00:00Z"},"end":{"dateTime":"2026-01-01T11:00:00Z"}},{"id":"all-day","start":{"date":"2026-01-01"},"end":{"date":"2026-01-02"}},{"id":"cancelled","status":"cancelled"}]}"#
+        let values = try await store.events(accessToken: "token", accountID: "account", calendarID: "primary", window: interval)
+        #expect(values.map(\.title) == ["Busy", "Busy", "Busy"])
+        #expect(values[1].isAllDay && !values[1].isCancelled)
+        #expect(values[2].isCancelled)
     }
 
     @Test("ID token identity decodes sub, email, and name")

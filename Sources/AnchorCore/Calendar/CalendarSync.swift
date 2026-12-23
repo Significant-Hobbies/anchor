@@ -122,7 +122,8 @@ public enum CalendarSyncPolicy {
         blocks: [PlanBlockRecord],
         window: DateInterval,
         fetchedCalendars: [String: Set<String>],
-        removedEventKeys: Set<String> = []
+        removedEventKeys: Set<String> = [],
+        inferAbsence: Bool = true
     ) -> CalendarSyncPlan {
         var plan = CalendarSyncPlan()
 
@@ -178,7 +179,7 @@ public enum CalendarSyncPolicy {
         }
 
         for block in managed
-        where !block.isTemplateOverride && block.externalEventKey != nil
+        where inferAbsence && !block.isTemplateOverride && block.externalEventKey != nil
             && isInWindow(block, window: window)
             && !seenKeys.contains(block.externalEventKey!) {
             if isUntouched(block) { plan.deletions.append(block.id) }

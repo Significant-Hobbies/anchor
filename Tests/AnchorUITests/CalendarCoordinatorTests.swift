@@ -79,6 +79,19 @@ struct CalendarCoordinatorTests {
         #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
+    @Test("Connecting a hosted Google account requires explicit calendar selection")
+    func hostedGoogleRequiresSelection() async throws {
+        let http = StubGoogleHTTP()
+        let payload = "eyJzdWIiOiIxMDgiLCJlbWFpbCI6Im1lQGdtYWlsLmNvbSIsIm5hbWUiOiJNZSJ9"
+        http.body = """
+        {"access_token":"ya29.a","refresh_token":"1//r","expires_in":3600,"id_token":"h.\(payload).s"}
+        """
+        let coordinator = makeCoordinator(defaults: freshDefaults(), http: http, hostedWorkspace: AnchorHostedNativeWorkspace())
+        #expect(await coordinator.connect())
+        #expect(coordinator.accounts.count == 1)
+        #expect(coordinator.accounts.first?.selectedCalendarIDs.isEmpty == true)
+    }
+
     @Test("Schedule refresh reports Apple failures and clears them on a successful retry")
     func scheduleRefreshFeedback() async throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)

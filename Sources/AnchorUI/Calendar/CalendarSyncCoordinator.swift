@@ -350,7 +350,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             account.displayName = identity.displayName
             let fetchedIDs = Set(calendars.map(\.id))
             account.selectedCalendarIDs = previous?.selectedCalendarIDs.filter { fetchedIDs.contains($0) }
-                ?? calendars.filter(\.isPrimary).map(\.id)
+                ?? (isHosted ? [] : calendars.filter(\.isPrimary).map(\.id))
             upsert(account)
             var disconnected = disconnectedAccountIDs
             if disconnected.remove(account.id) != nil { persistDisconnected(disconnected) }

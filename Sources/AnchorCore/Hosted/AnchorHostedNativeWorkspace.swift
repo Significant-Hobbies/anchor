@@ -1105,7 +1105,12 @@ struct AnchorHostedForegroundRetry {
                 guard let key = GoogleCalendarEvent.linkedCalendar(link.eventKey), key.accountID == "apple-eventkit" else { return nil }
                 return key.calendarID
             })
-            guard map.baseline.appleInstallation == installation, oldCalendars.isSubset(of: availableAppleCalendars) else {
+            // An unrelated known calendar remains usable even if a retired
+            // source disappears. A new identifier while any prior source is
+            // missing is ambiguous: never silently re-import that source.
+            let selected = fetchedCalendars["apple-eventkit"] ?? []
+            guard map.baseline.appleInstallation == installation,
+                  oldCalendars.isSubset(of: availableAppleCalendars) || selected.isSubset(of: oldCalendars) else {
                 throw AnchorHostedCalendarMapping.MappingError.appleSourceChanged
             }
         }
@@ -1131,7 +1136,7 @@ struct AnchorHostedForegroundRetry {
             var snapshot = block.snapshot(); snapshot.externalEventKey = key; managed.append(snapshot)
         }
         let plan = CalendarSyncPolicy.plan(events: eligible, blocks: managed, window: window,
-                                           fetchedCalendars: fetchedCalendars, removedEventKeys: suppressed)
+                                           fetchedCalendars: fetchedCalendars, removedEventKeys: suppressed, inferAbsence: false)
         if availableAppleCalendars != nil {
             // EventKit may lose/reassign identifiers after calendar rebuilds.
             // A simultaneous disappearance and new unrelated key in the

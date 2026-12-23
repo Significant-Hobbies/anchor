@@ -153,6 +153,8 @@ describe('Native owner-bound calendar publication',()=>{
     expect(nextStatus.calendarBlockCount).toBe(2);
     expect(nextStatus.calendarBlockDigest).toBe(await sha256([existing,newID].sort().join('\n')));
     await expect(journal.calendar.apply(principal,{...create,requestId:requestId()},publisherA,authorized)).rejects.toMatchObject({code:'conflict'});
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:existing,
+      expectedVersion:original.version,payload:JSON.stringify({...calendarBlock(),title:'Bypass synthetic publisher'})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
     const edit={epoch,requestId:requestId(),confirm:true as const,publisherRevision:grant.publisherRevision,...mapped(nextStatus),operations:[{action:'update' as const,id:existing,expectedVersion:original.version,title:'Updated source event',plannedStart:date(4000000),plannedSeconds:1200}]};
     const updated=await journal.calendar.apply(principal,edit,publisherA,authorized);
     expect(updated.records[0]!.id).toBe(existing);
