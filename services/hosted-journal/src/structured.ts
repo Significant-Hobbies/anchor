@@ -181,8 +181,8 @@ export class AnchorHostedStructured {
       if(sourceSessionID&&!prior.data?.sourceSessionID) {
         const session=await this.live(owner,'focusSession',sourceSessionID);
         if(session.data.stateRaw!=='finished')protectedRecord();
-        await assertUnambiguousSessionLink(owner,this.store,input.id,sourceSessionID);
       }
+      if(sourceSessionID)await assertUnambiguousSessionLink(owner,this.store,input.id,sourceSessionID);
       return [this.write('actualEntry',input.id,{title:input.title,start:input.start,end:input.end,sourcePlanID,
         ...(sourceSessionID?{sourceSessionID}:{}),privateDeletionProtected:protectedDeletion},prior.record,now)];
     }

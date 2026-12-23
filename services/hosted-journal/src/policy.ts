@@ -398,8 +398,8 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
           const plan=await live(owner,store,'planBlock',record.id);
           const session=await live(owner,store,'focusSession',next.sourceSessionID);
           if(plan?.data.sessionID!==next.sourceSessionID||session?.data.stateRaw!=='finished') protectedLink();
-          await assertUnambiguousSessionLink(owner,store,record.id,next.sourceSessionID);
         }
+        if(next?.sourceSessionID)await assertUnambiguousSessionLink(owner,store,record.id,next.sourceSessionID);
         if(prior&&next&&privateProtectionDowngraded(prior.data.privateDeletionProtected,next.privateDeletionProtected)) {
           throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
         }
