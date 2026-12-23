@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { HostedJournalError, newRecord, type HostedStore, type HostedPrincipal, type Owner, type ReplicaAuthorization,
   type HostedRecord, type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
-import { anchorPolicy, parsePayload, type AnchorKind, type Payload } from './policy';
+import { anchorPolicy, parsePayload, assertNewQuarterItem, isRemovedPlanID, type AnchorKind, type Payload } from './policy';
 
 const uuid=z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u);
 const base={epoch:z.uuid(),requestId:uuid,confirm:z.literal(true),expectedVersion:uuid.nullable()};
@@ -100,6 +100,7 @@ export class AnchorHostedStructured {
         return [this.write('threeThing',id,{...prior.data,isDone:input.checked},prior.record,now)];
       }
       if((prior.data?.title??'')===input.title)return [];
+      if(input.title)await assertNewQuarterItem(owner,this.store,input.requestId);
       // A changed title is a replacement priority with a distinct stable UUID
       // and reset completion, matching native ThreeThings behavior.
       return [this.write('threeThing',id,input.title?{day:input.day,slot:input.slot,thingID:input.requestId,title:input.title,isDone:false}:null,prior.record,now)];
@@ -108,6 +109,7 @@ export class AnchorHostedStructured {
       const prior=await this.exact(owner,'checklistItem',input.id,input.expectedVersion);
       if(input.action==='add_checklist_item') {
         if(prior.record)conflict();
+        await assertNewQuarterItem(owner,this.store,input.id);
         const items=await this.checklist(owner),rank=items.reduce((maximum,item)=>Math.max(maximum,item.data.rank),-1)+1;
         return [this.write('checklistItem',input.id,{title:input.title,kind:input.kind,rank,archived:false},null,now)];
       }
@@ -164,8 +166,16 @@ export class AnchorHostedStructured {
       // Existing Review copies keep their separate linkage; private reflection
       // text is never accepted by this action or overwritten by a hosted edit.
       const protectedDeletion=input.privateDeletionProtected===true||(prior.data?prior.data.privateDeletionProtected!==false:false);
-      return [this.write('actualEntry',input.id,{title:input.title,start:input.start,end:input.end,sourcePlanID:prior.data?.sourcePlanID??null,
-        privateDeletionProtected:protectedDeletion},prior.record,now)];
+      const plan=await this.store.read(owner,'planBlock',input.id);
+      const block=plan?.payload?parsePayload({...plan,kind:'planBlock'})!:null;
+      const sourcePlanID=prior.data?.sourcePlanID??(block&&!block.isUnplannedTimeLog?input.id:null);
+      const sourceSessionID=prior.data?.sourceSessionID??(sourcePlanID===input.id?block?.sessionID??undefined:undefined);
+      if(sourceSessionID&&!prior.data?.sourceSessionID) {
+        const session=await this.live(owner,'focusSession',sourceSessionID);
+        if(session.data.stateRaw!=='finished')protectedRecord();
+      }
+      return [this.write('actualEntry',input.id,{title:input.title,start:input.start,end:input.end,sourcePlanID,
+        ...(sourceSessionID?{sourceSessionID}:{}),privateDeletionProtected:protectedDeletion},prior.record,now)];
     }
     if(input.action==='delete_actual_entry') {
       const prior=await this.exact(owner,'actualEntry',input.id,input.expectedVersion);
@@ -224,6 +234,7 @@ export class AnchorHostedStructured {
       // overlay, when the user's timetable log is removed.
       return [this.write('planBlock',input.id,null,prior.record,now)];
     }
+    if(!prior.record&&await isRemovedPlanID(owner,this.store,input.id))protectedRecord();
     const start=Date.parse(input.start),end=input.end===null?null:Date.parse(input.end);
     if(end===null?start>now:end<=start||end>now+60_000) throw new HostedJournalError('invalid_input','Invalid recorded time interval.');
     if(input.projectID && (await this.live(owner,'project',input.projectID)).data.archivedAt) protectedRecord();

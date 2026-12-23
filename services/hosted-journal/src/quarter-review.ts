@@ -45,13 +45,13 @@ function page<T>(rows:T[],query:{offset?:number;limit?:number}) {
 function actualIntervals(plans:QuarterValue<'planBlock'>[],sessions:QuarterValue<'focusSession'>[],
   saved:QuarterValue<'actualEntry'>[],legacyGoals:Map<string,string>,now:number) {
   const ongoingIDs=new Set(plans.filter(value=>value.data.isUnplannedTimeLog&&value.data.stateRaw==='inProgress'&&value.data.actualEndedAt===null).map(value=>value.record.id));
-  const actuals=new Map<string,Interval>();
+  const actuals=new Map<string,Interval>(),linked=new Map<string,string>();
   for(const value of saved) {
     if(ongoingIDs.has(value.record.id))continue;
+    if(value.data.sourceSessionID)linked.set(value.data.sourceSessionID,value.record.id);
     actuals.set(value.record.id,{id:value.record.id,sourceKind:'actualEntry',sourceID:value.record.id,sourceVersion:value.record.version,
       title:value.data.title,start:Date.parse(value.data.start),end:Date.parse(value.data.end),sourcePlanID:value.data.sourcePlanID,ongoing:false});
   }
-  const linked=new Map<string,string>();
   for(const value of plans)if(!value.data.isUnplannedTimeLog&&value.data.sessionID&&!linked.has(value.data.sessionID))linked.set(value.data.sessionID,value.record.id);
   for(const value of sessions) {
     const planID=linked.get(value.record.id)??null,id=planID??value.record.id;

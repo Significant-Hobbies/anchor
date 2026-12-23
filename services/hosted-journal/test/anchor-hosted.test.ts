@@ -262,7 +262,9 @@ describe('Anchor planner day and manual time parity',()=>{
     expect(parsePayload({...created,kind:'planBlock'})).toMatchObject({templateID:scheduleID,templateOccurrenceDay:dayStart,
       plannedStart:'2026-11-01T07:00:00.000Z',plannedSeconds:900,isTemplateOverride:false});
     expect(await journal.execute(principal,materialize,mcp)).toEqual(first);
-    await journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:created.id,expectedVersion:created.version,payload:null}]},authorized);
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:created.id,expectedVersion:created.version,payload:null}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'delete_schedule_occurrence',id:created.id,
+      day,timeZone,expectedVersion:created.version,expectedExclusionVersion:null},mcp);
     expect((await journal.execute(principal,{...materialize,requestId:requestId()},mcp)).records).toEqual([]);
     await expect(journal.execute(principal,{...materialize,requestId:requestId(),timeZone:'Invalid/Zone'},mcp)).rejects.toMatchObject({code:'invalid_input'});
   });
@@ -719,6 +721,7 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     await expect(journal.execute(principal,{...command,items:[{...command.items[0],basisVersion:'0'.repeat(64)}]},authorized,true)).rejects.toMatchObject({code:'conflict'});
     const applied=await journal.execute(principal,command,authorized,true);expect(applied.records).toHaveLength(3);
     expect(await journal.execute(principal,command,authorized,true)).toEqual(applied);
+    await expect(journal.execute(principal,command,mcp)).rejects.toMatchObject({code:'protected_record'});
     const query={epoch,quarter:'2027Q1',weekStart:'2026-12-21',timeZone:'UTC'};
     const summary=await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp);
     expect(summary).toMatchObject({from:'2026-12-21T00:00:00.000Z',to:'2026-12-23T13:00:00.000Z',basisVersion:basis,
@@ -741,13 +744,27 @@ describe('quarterly goals and occurrence removal coverage',()=>{
       fixtureRecord('scheduleTemplate',templateID,templateFixture),fixtureRecord('focusSession',sessionID,session),
       fixtureRecord('planBlock',blockID,standalone('Moved routine',moved,{templateID,templateOccurrenceDay:'2026-12-23T00:00:00.000Z',isTemplateOverride:true,
         stateRaw:'completed',sessionID,actualStartedAt:session.startedAt,actualEndedAt:session.endedAt})),
+      fixtureRecord('actualEntry',blockID,{title:'Edited session',start:'2026-12-24T05:00:00Z',end:'2026-12-24T06:00:00Z',sourcePlanID:blockID,privateDeletionProtected:false}),
     ]);
     clock(Date.parse('2026-12-25T10:00:00Z'));
     const block=(await journal.get(principal,{epoch,kind:'planBlock',id:blockID},mcp)).record!;
     const remove={epoch,requestId:requestId(),confirm:true,action:'delete_schedule_occurrence',id:blockID,expectedVersion:block.version,day,timeZone:'UTC',expectedExclusionVersion:null};
     await expect(journal.execute(principal,{...remove,day:'2026-12-24'},mcp)).rejects.toMatchObject({code:'protected_record'});
+    const query={epoch,quarter:'2027Q1',weekStart:'2026-12-21',timeZone:'UTC'};
+    const before=await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp);
     const deleted=await journal.execute(principal,remove,mcp);
-    expect(deleted.records.map(record=>record.kind)).toEqual(['planBlock','routineOccurrenceExclusion']);
+    expect(deleted.records.map(record=>record.kind)).toEqual(['planBlock','routineOccurrenceExclusion','actualEntry']);
+    expect(parsePayload({...deleted.records[2]!,kind:'actualEntry'})).toMatchObject({
+      title:'Edited session',start:'2026-12-24T05:00:00Z',end:'2026-12-24T06:00:00Z',sourcePlanID:blockID,sourceSessionID:sessionID});
+    expect(before).toMatchObject({totals:{recordedSeconds:3600}});
+    expect(await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp)).toMatchObject({totals:{recordedSeconds:3600}});
+    const edit={epoch,requestId:requestId(),confirm:true,action:'save_actual_entry',id:blockID,expectedVersion:deleted.records[2]!.version,
+      title:'Edited again',start:'2026-12-24T05:00:00Z',end:'2026-12-24T05:30:00Z'};
+    const edited=await journal.execute(principal,edit,mcp);
+    expect(parsePayload({...edited.records[0]!,kind:'actualEntry'})).toMatchObject({sourcePlanID:blockID,sourceSessionID:sessionID});
+    const raw=parsePayload({...edited.records[0]!,kind:'actualEntry'})!;
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:blockID,expectedVersion:edited.records[0]!.version,
+      payload:JSON.stringify({...raw,sourceSessionID:requestId()})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
     expect(parsePayload({...deleted.records[1]!,kind:'routineOccurrenceExclusion'})).toEqual({templateID,day,removedBlockIDs:[blockID]});
     expect(await journal.execute(principal,remove,mcp)).toEqual(deleted);
     expect((await journal.get(principal,{epoch,id:sessionID,kind:'focusSession'},mcp)).record).not.toBeNull();
@@ -758,6 +775,50 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_schedule_template',id:templateID,expectedVersion:template.version,day:'2026-12-25',timeZone:'UTC',
       title,projectID,kindRaw,flexibilityRaw,startMinutesFromMidnight,plannedSeconds,weekdayMask,isBehaviorHabit,habitUsesSuggestedTime},mcp);
     expect((await materialize()).records).toEqual([]);
+  });
+
+  it('preserves actual fallback for completed non-timer occurrences and guards migrated removal IDs',async()=>{
+    const id=requestId(),removed=requestId(),excluded=requestId(),templateID=requestId(),day='2026-12-23';
+    const {journal,principal,epoch,clock}=await qualify([
+      fixtureRecord('planBlock',id,standalone('Synthetic completed work',day+'T09:00:00Z',{stateRaw:'completed',
+        actualStartedAt:day+'T09:00:00Z',actualEndedAt:day+'T10:00:00Z'})),
+      fixtureRecord('planRemoval',removed,{blockID:removed}),
+      fixtureRecord('routineOccurrenceExclusion',templateID+'/'+day,{templateID,day,removedBlockIDs:[excluded]}),
+    ]);
+    clock(Date.parse(day+'T12:00:00Z'));
+    const query={epoch,quarter:'2027Q1',weekStart:'2026-12-21',timeZone:'UTC'};
+    expect(await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp)).toMatchObject({totals:{recordedSeconds:3600}});
+    const block=(await journal.get(principal,{epoch,kind:'planBlock',id},mcp)).record!;
+    const deleted=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'delete_schedule_occurrence',id,expectedVersion:block.version,
+      expectedExclusionVersion:null,day,timeZone:'UTC'},mcp);
+    expect(deleted.records.map(row=>row.kind)).toEqual(['planBlock','planRemoval','actualEntry']);
+    expect(parsePayload({...deleted.records[2]!,kind:'actualEntry'})).toMatchObject({title:'Synthetic completed work',sourcePlanID:id,start:day+'T09:00:00Z',end:day+'T10:00:00Z'});
+    expect(await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp)).toMatchObject({totals:{recordedSeconds:3600}});
+    for(const blockedID of [removed,excluded]) {
+      const {title,plannedStart,plannedSeconds,kindRaw,flexibilityRaw,projectID}=standalone('Synthetic planned',day+'T11:00:00Z') as typeof plan;
+      await expect(journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_plan_block',id:blockedID,expectedVersion:null,
+        title,plannedStart,plannedSeconds,kindRaw,flexibilityRaw,projectID},mcp)).rejects.toMatchObject({code:'protected_record'});
+      await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:blockedID,expectedVersion:null,
+        payload:JSON.stringify(standalone('Synthetic planned',day+'T11:00:00Z'))}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    }
+  });
+
+  it('rejects cross-domain priority/checklist item UUID collisions at cutover and after activation',async()=>{
+    const id=requestId(),day='2026-12-23',priority={day,slot:0,thingID:id,title:'Synthetic priority',isDone:false};
+    const checklist={title:'Synthetic checklist',kind:'checkbox',rank:0,archived:false};
+    await expect(qualify([fixtureRecord('threeThing',day+'/0',priority),fixtureRecord('checklistItem',id,checklist)])).rejects.toMatchObject({code:'invalid_record'});
+    const {journal,principal,epoch,clock}=await qualify([fixtureRecord('threeThing',day+'/0',priority)]);
+    clock(Date.parse(day+'T12:00:00Z'));
+    await expect(journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'add_checklist_item',id,expectedVersion:null,
+      title:checklist.title,kind:checklist.kind},mcp)).rejects.toMatchObject({code:'invalid_record'});
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'checklistItem',id,expectedVersion:null,
+      payload:JSON.stringify(checklist)}]},authorized)).rejects.toMatchObject({code:'conflict'});
+    const other=requestId();
+    const added=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'add_checklist_item',id:other,expectedVersion:null,
+      title:checklist.title,kind:checklist.kind},mcp);
+    await expect(journal.execute(principal,{epoch,requestId:other,confirm:true,action:'set_three_thing_title',day,timeZone:'UTC',slot:1,
+      expectedVersion:null,title:'Synthetic priority'},mcp)).rejects.toMatchObject({code:'invalid_record'});
+    expect((await journal.get(principal,{epoch,kind:'checklistItem',id:other},mcp)).record).toEqual(added.records[0]);
   });
 
   it('keeps blocker suppression on old standalone deletion and derives drift from finished linked actual intervals',async()=>{

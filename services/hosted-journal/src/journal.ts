@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { HostedStore, HostedReplicaSync, HostedJournalError, newRecord, authorityResult, validUUID,
   type HostedPrincipal, type JournalCipher, type Owner, type ReplicaAuthorization, type HostedRecord,
   type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
-import { anchorPolicy, anchorGraph, kinds, parsePayload, type AnchorKind, type Payload } from './policy';
+import { anchorPolicy, anchorGraph, kinds, parsePayload, isRemovedPlanID, type AnchorKind, type Payload } from './policy';
 import { AnchorLogicalTimer } from './timer';
 import { AnchorReplicaGrants } from './replicas';
 import { AnchorHostedStructured } from './structured';
@@ -123,6 +123,7 @@ export class AnchorHostedJournal {
       const quarter=quarterAction.safeParse(raw);
       if(quarter.success) {
         const input=quarter.data,now=this.clock();
+        if(input.action==='set_quarter_activity_attributions'&&!allowPrivatePreservation)protectedRecord();
         return this.store.mutate(principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
           `anchor:request:${input.requestId}`,raw,async owner=>{
             const writes=await this.quarterGoals.plan(owner,input,now,allowPrivatePreservation);
@@ -251,6 +252,7 @@ export class AnchorHostedJournal {
       const marker=await this.store.read(owner,'planRemoval',input.id);
       return [this.write('planBlock',input.id,null,prior,now),this.write('planRemoval',input.id,{blockID:input.id},marker,now)];
     }
+    if(!prior&&await isRemovedPlanID(owner,this.store,input.id))protectedRecord();
     if (input.projectID) {
       const project=await this.store.read(owner,'project',input.projectID);
       if (!project?.payload || parsePayload({...project,kind:'project'})!.archivedAt) protectedRecord();

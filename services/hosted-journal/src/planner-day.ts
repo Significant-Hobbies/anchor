@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { canonicalJson, HostedJournalError, MAX_BATCH_RECORDS, newRecord, sha256,
   type HostedRecord, type HostedStore, type Owner, type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
-import { anchorPolicy, parsePayload, type AnchorKind, type Payload } from './policy';
+import { anchorPolicy, parsePayload, isRemovedPlanID, type AnchorKind, type Payload } from './policy';
 
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -193,9 +193,18 @@ export class AnchorHostedPlannerDay {
       block.integrationProtection!=='none'||(block.privateDeletionProtected!==false&&!(allowPrivatePreservation&&input.preservePrivate===true))) protectedRecord();
     const timer=await this.store.read(owner,'timerState','active');
     if(!timer?.payload||parsePayload({...timer,kind:'timerState'})!.planBlockID===input.id)protectedRecord();
+    let session:Payload<'focusSession'>|null=null;
     if(block.sessionID) {
-      const session=await this.store.read(owner,'focusSession',block.sessionID);
-      if(!session?.payload||parsePayload({...session,kind:'focusSession'})!.stateRaw!=='finished')protectedRecord();
+      const row=await this.store.read(owner,'focusSession',block.sessionID);
+      if(!row?.payload)protectedRecord();
+      session=parsePayload({...row,kind:'focusSession'})!;
+      if(session.stateRaw!=='finished')protectedRecord();
+      for await(const other of this.scan(owner,'planBlock')) {
+        if(other.record.id!==input.id&&other.data.sessionID===block.sessionID)protectedRecord();
+      }
+      for await(const other of this.scan(owner,'actualEntry')) {
+        if(other.record.id!==input.id&&other.data.sourceSessionID===block.sessionID)protectedRecord();
+      }
     }
     // A scheduled row is independent of completed timer, actual-entry and
     // divergence history. Keep those records and remember its removal for
@@ -211,6 +220,23 @@ export class AnchorHostedPlannerDay {
       const marker=await this.store.read(owner,'planRemoval',input.id);
       if((marker?.version??null)!==input.expectedExclusionVersion)conflict();
       writes.push(this.write('planRemoval',input.id,{blockID:input.id},marker,now));
+    }
+    const saved=await this.store.read(owner,'actualEntry',input.id);
+    const existing=saved?.payload?parsePayload({...saved,kind:'actualEntry'})!:null;
+    if(existing?.sourcePlanID&&existing.sourcePlanID!==input.id)protectedRecord();
+    if(existing?.sourceSessionID&&existing.sourceSessionID!==block.sessionID)protectedRecord();
+    const start=session?.startedAt??block.actualStartedAt,end=session?.endedAt??block.actualEndedAt;
+    // Preserve the same interval that Review used before removal, including
+    // a saved edit that superseded a linked focus session.
+    if(existing||(start&&end&&Date.parse(end)>Date.parse(start))) {
+      const goal=session?.goalID?await this.store.read(owner,'goal',session.goalID):null;
+      const title=session?(session.intent||(goal?.payload?parsePayload({...goal,kind:'goal'})!.title:'')||'Focus session'):block.title;
+      const history:Payload<'actualEntry'>={
+        title:existing?.title??title,start:existing?.start??start!,end:existing?.end??end!,
+        sourcePlanID:input.id,...(block.sessionID?{sourceSessionID:block.sessionID}:{}),
+        privateDeletionProtected:block.privateDeletionProtected!==false||(existing!==null&&existing.privateDeletionProtected!==false),
+      };
+      writes.push(this.write('actualEntry',input.id,history,saved,now));
     }
     return writes;
   }
@@ -233,7 +259,7 @@ export class AnchorHostedPlannerDay {
     if(input.action==='place_habit') {
       if(!day.contains(input.plannedStart)) protectedRecord();
       if(state.placed) return [];
-      if(await this.store.read(owner,'planBlock',input.id)) conflict();
+      if(await this.store.read(owner,'planBlock',input.id)||await isRemovedPlanID(owner,this.store,input.id)) conflict();
       return [this.write('planBlock',input.id,this.block(state.habit,day,input.plannedStart,input.plannedSeconds,true,now),null,now)];
     }
     if(day.key>day.keyAt(now)) protectedRecord();
@@ -290,8 +316,10 @@ export class AnchorHostedPlannerDay {
     }
     if(!prior&&!occupied&&day.applies(next)&&(await this.exclusion(owner,input.id,day))?.payload==null) {
       const id=await this.occurrenceID(template,day);
-      const start=new Date(day.start+next.startMinutesFromMidnight*60_000).toISOString();
-      writes.push(this.write('planBlock',id,this.block(template,day,start,next.plannedSeconds,false,now),null,now));
+      if(!await this.store.read(owner,'planBlock',id)&&!await isRemovedPlanID(owner,this.store,id)) {
+        const start=new Date(day.start+next.startMinutesFromMidnight*60_000).toISOString();
+        writes.push(this.write('planBlock',id,this.block(template,day,start,next.plannedSeconds,false,now),null,now));
+      }
     }
     if(writes.length>MAX_BATCH_RECORDS) throw new HostedJournalError('too_many_records','Too many future occurrences for one atomic template edit.');
     return writes;
@@ -304,7 +332,7 @@ export class AnchorHostedPlannerDay {
       const block=value.data;
       if(block.isUnplannedTimeLog||!source.contains(block.plannedStart)||(selected&&!selected.has(value.record.id))) continue;
       const id=await deterministicID('copy-day',[input.requestId,value.record.id]);
-      if(await this.store.read(owner,'planBlock',id)) conflict();
+      if(await this.store.read(owner,'planBlock',id)||await isRemovedPlanID(owner,this.store,id)) conflict();
       const plannedStart=target.atClock(source.secondsAt(Date.parse(block.plannedStart)));
       writes.push(this.write('planBlock',id,{title:block.title,projectID:block.projectID,kindRaw:block.kindRaw,flexibilityRaw:block.flexibilityRaw,
         plannedStart,plannedSeconds:block.plannedSeconds,stateRaw:'planned',createdAt:timestamp,updatedAt:timestamp,templateID:null,
@@ -329,7 +357,7 @@ export class AnchorHostedPlannerDay {
       const id=await this.occurrenceID(template,day);
       // An existing tombstone represents an owner deletion. Preserve it even
       // if every device later opens the same day and requests materialization.
-      if(await this.store.read(owner,'planBlock',id)) continue;
+      if(await this.store.read(owner,'planBlock',id)||await isRemovedPlanID(owner,this.store,id)) continue;
       if(writes.length===MAX_BATCH_RECORDS) return {writes,hasMore:true};
       const start=new Date(day.start+template.data.startMinutesFromMidnight*60_000).toISOString();
       writes.push(this.write('planBlock',id,this.block(template,day,start,template.data.plannedSeconds,false,now),null,now));

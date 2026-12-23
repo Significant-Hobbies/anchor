@@ -3,7 +3,7 @@ import {
   HostedJournalError, type JournalRecordPolicy, type NativeRecord, type HostedRecord,
   type HostedStore, type Owner, type JournalGraphValidation,
 } from 'significant-hobbies-hub/hosted-journal';
-import { quarterSchemas, quarterKey, quarterIdentity, normalizedGoalName, type QuarterKind } from './quarter-policy';
+import { quarterSchemas, quarterKey, quarterIdentity, normalizedGoalName, quarterUUID, type QuarterKind } from './quarter-policy';
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u);
 const date = z.iso.datetime({ offset: true });
@@ -59,7 +59,7 @@ export const schemas = {
   checklistItem: z.strictObject({ title, kind: z.enum(['checkbox','number']), rank: nonnegativeInt, archived: z.boolean() }),
   checklistCheck: z.strictObject({ itemID: uuid, day, checked: z.boolean() }),
   checklistNumber: z.strictObject({ itemID: uuid, day, value: z.number().finite() }),
-  actualEntry: z.strictObject({ title, ...timed, sourcePlanID: uuid.nullable(), privateDeletionProtected: z.boolean().optional() }),
+  actualEntry: z.strictObject({ title, ...timed, sourcePlanID: uuid.nullable(), sourceSessionID: quarterUUID.optional(), privateDeletionProtected: z.boolean().optional() }),
   plannerCheckIn: z.strictObject({ title, plannedStart: date, outcome: z.enum(['Successful','Unsuccessful','Blocked']) }),
   timerState: z.strictObject({ activeSessionID: uuid.nullable(), planBlockID: uuid.nullable(), capturePending: z.boolean() }),
   ...quarterSchemas,
@@ -140,7 +140,7 @@ function validateIdentity(record: NativeRecord<AnchorKind>, data: Payload<Anchor
     }
     case 'actualEntry': {
       const value = data as Payload<'actualEntry'>;
-      if (Date.parse(value.end) <= Date.parse(value.start)) invalid();
+      if (Date.parse(value.end) <= Date.parse(value.start) || (value.sourceSessionID && value.sourcePlanID !== record.id)) invalid();
       break;
     }
     case 'focusSession': {
@@ -169,11 +169,42 @@ async function live<K extends AnchorKind>(owner: Owner, store: HostedStore<Ancho
   return {record: row, data: parsePayload({...row, kind})!};
 }
 
+function protectedLink():never {
+  throw new HostedJournalError('protected_record','A recorded time entry cannot silently change its source session.');
+}
+
+export async function isRemovedPlanID(owner:Owner,store:HostedStore<AnchorKind>,id:string) {
+  if((await store.read(owner,'planRemoval',id))?.payload!=null)return true;
+  let after={kind:'',id:''};
+  for(;;) {
+    const page=await store.scanPage(owner,after,['routineOccurrenceExclusion']);
+    if(!page.length)return false;
+    for(const row of page)if(row.payload!==null&&parsePayload({...row,kind:'routineOccurrenceExclusion'})!.removedBlockIDs.includes(id))return true;
+    after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
+  }
+}
+
+export async function assertNewQuarterItem(owner:Owner,store:HostedStore<AnchorKind>,id:string) {
+  if(await live(owner,store,'checklistItem',id))invalid();
+  let after={kind:'',id:''};
+  for(;;) {
+    const page=await store.scanPage(owner,after,['threeThing']);
+    if(!page.length)return;
+    for(const row of page)if(row.payload!==null&&parsePayload({...row,kind:'threeThing'})!.thingID===id)invalid();
+    after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
+  }
+}
+
 /** The generic replica outbox must not introduce two separately identified
  * records for the same normalized day or materialized template occurrence. */
 function logicalIdentity(record:NativeRecord<AnchorKind>):string|null {
   if(record.payload===null) return null;
-  if(record.kind==='threeThing') return `thing/${parsePayload({...record,kind:'threeThing'})!.thingID}`;
+  if(record.kind==='threeThing') return 'quarterItem/'+parsePayload({...record,kind:'threeThing'})!.thingID;
+  if(record.kind==='checklistItem') return 'quarterItem/'+record.id;
+  if(record.kind==='actualEntry') {
+    const session=parsePayload({...record,kind:'actualEntry'})!.sourceSessionID;
+    if(session)return 'actualSession/'+session;
+  }
   if(record.kind==='habitCompletion') {
     const value=parsePayload({...record,kind:'habitCompletion'})!;
     return `habitCompletion/${value.habitID}/${Date.parse(value.day)}`;
@@ -201,6 +232,9 @@ async function validateLogicalIdentities(owner:Owner,store:HostedStore<AnchorKin
     if(!key) continue;
     if(identities.has(key)) throw new HostedJournalError('conflict','A planner day record already exists. Refresh before retrying.');
     identities.add(key);relevant.add(record.kind);
+    if(record.kind==='threeThing'||record.kind==='checklistItem') {
+      relevant.add('threeThing');relevant.add('checklistItem');
+    }
   }
   if(!relevant.size) return;
   let after={kind:'',id:''};
@@ -231,6 +265,8 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
     const quarterGoalNames = new Set<string>();
     const quarterAssignments:Payload<'quarterGoalAssignment'>[] = [];
     const removedPlanIDs = new Set<string>();
+    const planSessions = new Map<string,string>();
+    const actualSessions = new Map<string,string>();
     const requiredEdges: [AnchorKind, string][] = [];
     const readings: {itemID:string; kind:string}[] = [];
     do {
@@ -248,7 +284,19 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
             break;
           case 'planBlock': {
             const value = parsePayload({...row, kind:'planBlock'})!;
-            if (value.sessionID !== null) requiredEdges.push(['focusSession', value.sessionID]);
+            if (value.sessionID !== null) {
+              requiredEdges.push(['focusSession', value.sessionID]);
+              planSessions.set(row.id,value.sessionID);
+            }
+            break;
+          }
+          case 'actualEntry': {
+            const sessionID=parsePayload({...row,kind:'actualEntry'})!.sourceSessionID;
+            if(sessionID) {
+              if(actualSessions.has(sessionID))invalid();
+              actualSessions.set(sessionID,row.id);
+              requiredEdges.push(['focusSession',sessionID]);
+            }
             break;
           }
           case 'distraction': {
@@ -291,6 +339,14 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
     } while (true);
     if (requiredEdges.some(([kind,id]) => !liveKeys.has(`${kind}/${id}`)) ||
         readings.some(reading => checklistKinds.get(reading.itemID) !== reading.kind)) invalid();
+    if([...threeThingIDs].some(id=>checklistKinds.has(id)))invalid();
+    for(const [sessionID,id] of actualSessions) {
+      if(planSessions.get(id)!==sessionID&&!removedPlanIDs.has(id))invalid();
+    }
+    for(const [id,sessionID] of planSessions) {
+      const actual=actualSessions.get(sessionID);
+      if(actual&&actual!==id)invalid();
+    }
     for(const assignment of quarterAssignments) {
       if(assignment.itemKind==='threeThing'?!threeThingIDs.has(assignment.itemID):!checklistKinds.has(assignment.itemID)) invalid();
       if(assignment.link==='goal'&&quarterGoals.get(assignment.pillarID!)!==assignment.goalGeneration) invalid();
@@ -318,6 +374,12 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
         if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
           throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');
         }
+        if(next&&prior?.data.sourceSessionID!==next.sourceSessionID) {
+          if(prior?.data.sourceSessionID||!next.sourceSessionID) protectedLink();
+          const plan=await live(owner,store,'planBlock',record.id);
+          const session=await live(owner,store,'focusSession',next.sourceSessionID);
+          if(plan?.data.sessionID!==next.sourceSessionID||session?.data.stateRaw!=='finished') protectedLink();
+        }
         if(prior&&next&&privateProtectionDowngraded(prior.data.privateDeletionProtected,next.privateDeletionProtected)) {
           throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
         }
@@ -335,8 +397,11 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
       if (record.kind === 'planBlock') {
         const prior = await live(owner, store, 'planBlock', record.id);
         const next = parsePayload({...record, kind:'planBlock'});
-        if(next&&(await store.read(owner,'planRemoval',record.id))?.payload!=null) {
+        if(next&&await isRemovedPlanID(owner,store,record.id)) {
           throw new HostedJournalError('protected_record','A removed planner entry cannot be recreated.');
+        }
+        if(prior&&next===null&&!prior.data.isUnplannedTimeLog) {
+          throw new HostedJournalError('protected_record','Use the confirmed planner occurrence operation to preserve history and exclusion.');
         }
         if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
           throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');

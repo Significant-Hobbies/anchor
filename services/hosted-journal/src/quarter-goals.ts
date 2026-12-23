@@ -136,10 +136,10 @@ export class AnchorHostedQuarterGoals {
         if(!item) missing();
         if(item.version!==input.expectedItemVersion)conflict();
         const prior=await this.exact(owner,'quarterGoalAssignment',input.itemID,input.expectedVersion);
+        if(prior.data&&prior.data.itemKind!==input.itemKind)conflict();
         if(input.link==='automatic') {
           return prior.record?[this.write('quarterGoalAssignment',input.itemID,null,prior.record,now)]:[];
         }
-        if(prior.data&&prior.data.itemKind!==input.itemKind)conflict();
         const data={itemKind:input.itemKind,itemID:input.itemID,link:input.link,pillarID:input.pillarID,goalGeneration:input.goalGeneration};
         this.validateLink(data,goals);
         return [this.write('quarterGoalAssignment',input.itemID,data,prior.record,now)];
