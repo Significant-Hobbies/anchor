@@ -228,7 +228,7 @@ private struct HostedJournalContent: View {
                     Button("Patterns & replacements") { showBehavior = true }
                     Button("Private note history") { showPrivateHistory = true }
                     Button("Apple Reminders") { showReminders = true }.disabled(remindersAccountSuspended)
-                    Button("Calendars") { showCalendars = true }
+                    Button("Calendars") { showCalendars = true }.accessibilityIdentifier("anchor.hosted.calendars")
 
                     if workspace.authority?.mcpAllowed == false {
                         Button("Authorize ChatGPT access", action: onAuthorizeMcp).disabled(workspace.blocksJournalInteraction)
@@ -646,7 +646,7 @@ private struct HostedCalendarPreview: View {
                     HStack { Text(event.title); Spacer(); Text(event.start.formatted(date: .omitted, time: .shortened)) }
                         .font(.caption).foregroundStyle(theme.textSecondary)
                 }
-            }.font(.caption).padding(.vertical, Space.xs)
+            }.font(.caption).padding(.vertical, Space.xs).accessibilityIdentifier("anchor.hosted.calendar.preview")
         }
     }
 }

@@ -127,6 +127,16 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     public convenience init(hosted workspace: AnchorHostedNativeWorkspace) {
         self.init()
         hostedWorkspace = workspace
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if environment["ANCHOR_HOSTED_FIXTURE"] == "1", environment["ANCHOR_HOSTED_CALENDAR_FIXTURE"] == "1",
+           let fixtureDefaults = UserDefaults(suiteName: "anchor.hosted.calendar.synthetic.fixture") {
+            defaults = fixtureDefaults
+            accounts = []
+            appleStore = HostedCalendarPreviewFixture()
+            selectAppleCalendars(["fixture-calendar"])
+        }
+        #endif
     }
 
     public func refreshPublisher() async {

@@ -69,4 +69,18 @@ actor AppleCalendarStore: AppleCalendarReading {
         return original.map { "\(base):\(Int($0.timeIntervalSince1970))" } ?? base
     }
 }
+#if DEBUG
+/// Synthetic hosted UI fixture, opt-in by the test runner only.
+struct HostedCalendarPreviewFixture: AppleCalendarReading {
+    func authorize() async throws -> Bool { true }
+    func read(selection: Set<String>, window: DateInterval) async throws -> AppleCalendarBatch {
+        let choice = AppleCalendarChoice(id: "fixture-calendar", title: "Fixture Calendar", source: "Synthetic")
+        let fetched = selection.intersection([choice.id])
+        let start = Calendar.current.startOfDay(for: Date()).addingTimeInterval(10 * 3600)
+        let event = GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: choice.id,
+            eventID: "fixture-event", title: "Synthetic calendar preview", start: start, end: start.addingTimeInterval(1800))
+        return .init(choices: [choice], fetched: fetched, events: fetched.isEmpty || !window.contains(start) ? [] : [event])
+    }
+}
+#endif
 #endif
