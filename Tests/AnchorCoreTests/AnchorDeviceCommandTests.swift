@@ -271,6 +271,33 @@ struct AnchorDeviceCommandTests {
         #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
+    @Test("Read-only reminder policy allows local edits and deletion of legacy links")
+    func readOnlyReminderCommands() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let block = PlanBlock(title: "Former link", plannedStart: .now, plannedSeconds: 300)
+        let originalStart = block.plannedStart
+        block.reminderExternalIdentifier = "legacy"
+        block.reminderLastSyncedAt = .now
+        context.insert(block)
+        try context.save()
+        let controller = FocusController(context: context)
+        let executor = AnchorDeviceCommandExecutor(controller: controller, context: context,
+                                                   linkedReminderMutation: RemindersSyncPolicy.keepChangesLocal)
+        let update = try command(.updateBlock, ["blockID": block.id.uuidString, "expectedUpdatedAt": timestamp(block.updatedAt),
+                                               "title": "Renamed former link", "plannedStart": timestamp(block.plannedStart),
+                                               "plannedSeconds": 300, "kind": "focus", "flexibility": "flexible"])
+        #expect(executor.execute(update, deviceID: device, generation: generation).status == .applied)
+        #expect(block.title == "Renamed former link" && block.reminderExternalIdentifier == "legacy")
+        #expect(block.plannedStart == originalStart)
+        #expect(try context.fetchCount(FetchDescriptor<DivergenceEvent>()) == 0)
+        let result = executor
+            .execute(try command(.deleteBlock, ["blockID": block.id.uuidString, "expectedUpdatedAt": timestamp(block.updatedAt)]),
+                     deviceID: device, generation: generation)
+        #expect(result.status == .applied)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
     @Test("Recurring edits reconcile future derivatives and keep personalized occurrences")
     func recurringWrites() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)

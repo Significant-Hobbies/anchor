@@ -1,94 +1,49 @@
 import Foundation
 
-/// What one sync pass did, for status display and tests.
-public struct RemindersSyncReport: Sendable, Equatable {
-    public var upserted: Int = 0
-    public var deleted: Int = 0
-    public var externalCompletions: [UUID] = []
-    public var writebacks: [ReminderWriteback] = []
-    public var syncedAt: Date
+public struct RemindersSyncReport: Sendable {
+    public let open: [SyncedReminder]
+    public let completedIDs: Set<String>
+    public let window: DateInterval
+    public let syncedAt: Date
 
-    public init(syncedAt: Date) {
-        self.syncedAt = syncedAt
+    /// Only legacy links can affect the schedule. A missing reminder never deletes a block.
+    public func shouldComplete(_ block: PlanBlockRecord) -> Bool {
+        guard block.state == .planned || block.state == .inProgress,
+              block.plannedStart >= window.start, block.plannedStart < window.end,
+              let id = block.reminderExternalIdentifier, !id.isEmpty else { return false }
+        return completedIDs.contains(id)
     }
 }
 
-/// Orchestrates one reconciliation pass between the current plan window and
-/// the linked Reminders list. The service holds no EventKit dependency — the
-/// store protocol supplies it — and returns writebacks/completions rather
-/// than touching SwiftData, so callers decide when to commit.
 public struct RemindersSyncService: Sendable {
-    public var store: any RemindersStoreProtocol
-    public var calendar: Calendar
+    public let store: any RemindersStoreProtocol
+    public let calendar: Calendar
 
     public init(store: any RemindersStoreProtocol, calendar: Calendar = .current) {
         self.store = store
         self.calendar = calendar
     }
 
-    public func sync(
-        blocks: [PlanBlockRecord],
-        listID: String?,
-        exportDetails: Bool,
-        now: Date = Date()
-    ) async throws -> RemindersSyncReport {
-        let resolvedList = if let listID, !listID.isEmpty { listID } else { try await store.defaultListID() }
-        guard let resolvedList else { throw RemindersSyncError.noList }
-
+    public func sync(listID: String?, now: Date = Date()) async throws -> RemindersSyncReport {
+        let selected = if let listID, !listID.isEmpty { listID } else { try await store.defaultListID() }
+        guard let selected, !selected.isEmpty else { throw RemindersSyncError.noList }
         let window = RemindersSyncPolicy.syncWindow(now: now, calendar: calendar)
-        let links = Dictionary(
-            blocks.compactMap { block in
-                block.reminderExternalIdentifier.map { (block.id, $0) }
-            },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let linked = try await store.fetchLinkedReminders(links: links)
-        let plan = RemindersSyncPolicy.plan(
-            blocks: blocks,
-            linkedReminders: linked,
-            listID: resolvedList,
-            exportDetails: exportDetails,
-            window: window
-        )
-
-        var report = RemindersSyncReport(syncedAt: now)
-        report.externalCompletions = plan.externalCompletions
-
-        for upsert in plan.upserts {
-            let externalID = try await store.upsert(
-                upsert.reminder, blockID: upsert.blockID, listID: resolvedList
-            )
-            report.upserted += 1
-            report.writebacks.append(
-                ReminderWriteback(blockID: upsert.blockID, externalID: externalID, syncedAt: now)
-            )
-        }
-        let blockByReminder = Dictionary(
-            linked.compactMap { reminder in reminder.blockID.map { (reminder.externalID, $0) } },
-            uniquingKeysWith: { first, _ in first }
-        )
-        for externalID in plan.deletions {
-            try await store.delete(externalID: externalID)
-            report.deleted += 1
-            if let blockID = blockByReminder[externalID] {
-                report.writebacks.append(
-                    ReminderWriteback(blockID: blockID, externalID: "", syncedAt: now)
-                )
+        let items = try await store.reminders(in: selected)
+        var completed = Set<String>()
+        var seen = Set<String>()
+        var open: [SyncedReminder] = []
+        for item in items {
+            if item.isCompleted {
+                completed.insert(item.id)
+                if let externalID = item.externalID { completed.insert(externalID) }
+            } else if (item.dueDate ?? .distantPast) < window.end, seen.insert(item.id).inserted {
+                open.append(item)
             }
         }
-        // Blocks whose link disappeared (reminder deleted in Reminders, or the
-        // list changed) also need their stale identifier cleared — unless this
-        // pass already issued them a fresh link via upsert.
-        let linkedBlockIDs = Set(linked.compactMap(\.blockID))
-        let upsertedBlockIDs = Set(plan.upserts.map(\.blockID))
-        for block in blocks
-        where block.reminderExternalIdentifier != nil
-            && !linkedBlockIDs.contains(block.id)
-            && !upsertedBlockIDs.contains(block.id) {
-            report.writebacks.append(
-                ReminderWriteback(blockID: block.id, externalID: "", syncedAt: now)
-            )
+        open.sort {
+            if $0.dueDate == $1.dueDate { return $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            return ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture)
         }
-        return report
+        return RemindersSyncReport(open: open, completedIDs: completed, window: window, syncedAt: now)
     }
 }

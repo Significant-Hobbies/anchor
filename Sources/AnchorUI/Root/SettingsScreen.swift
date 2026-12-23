@@ -192,8 +192,8 @@ public struct SettingsScreen: View {
                 systemImage: "checklist",
                 title: Detail.reminders.rawValue,
                 detail: remindersCoordinator.status ?? (remindersEnabled
-                    ? "Sync on for today and the next seven days"
-                    : "Sync scheduled entries and completions")
+                    ? "Read only in Today"
+                    : "Show open reminders in Today")
             ) {
                 detail = .reminders
             }
