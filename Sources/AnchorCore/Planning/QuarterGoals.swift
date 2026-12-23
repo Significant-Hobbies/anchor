@@ -310,7 +310,7 @@ public struct QuarterGoals: Sendable {
         .learning: ["llm", "llms", "post training", "study", "database", "databases", "distributed systems", "sql", "replication"],
         .fitness: ["gym", "workout", "steps", "walking", "walk", "strength training", "jogging", "running", "yoga", "cycling", "exercise", "strolling", "creatine", "move your body"],
         .relationships: ["first date", "date night", "friends", "meetup", "dating", "social interaction", "reach out to someone"],
-        .personal: ["trip", "travel", "vacation", "guitar", "hobby", "painting", "photography", "dance class", "play games"]
+        .personal: ["trip", "travel", "vacation", "guitar", "hobby", "painting", "photography", "dance class", "play games", "play game", "gaming"]
     ]
 
     public func link(_ title: String) -> GoalLink {
@@ -320,6 +320,10 @@ public struct QuarterGoals: Sendable {
         let matches = goals.keys.filter { pillar in
             let label = Self.normalize(self[pillar].title)
             let preset = Pillar.presets.first { Self.normalize($0.rawValue) == label }
+            if (preset ?? pillar) == .personal,
+               [" games ", " games tv ", " games and tv ", " games chill ", " games and chill ", " game "].contains(words) {
+                return true
+            }
             if let cues = Self.cues[preset ?? pillar], cues.contains(where: { words.contains(" " + $0 + " ") }) {
                 return true
             }

@@ -211,7 +211,21 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             if event.accountID == AppleCalendarStore.account { return selectedApple.contains(event.calendarID) }
             return selectedGoogle.contains { $0.id == event.accountID && $0.selectedCalendarIDs.contains(event.calendarID) }
         }
-        return hostedWorkspace?.unrepresentedCalendarEvents(dayEvents, publisher: publisher) ?? dayEvents
+        return Self.uniquePreviews(hostedWorkspace?.unrepresentedCalendarEvents(dayEvents, publisher: publisher) ?? dayEvents)
+    }
+
+    // Combine identical display slots only. Reconciliation still sees every provider key.
+    static func uniquePreviews(_ events: [GoogleCalendarEvent]) -> [GoogleCalendarEvent] {
+        struct Slot: Hashable {
+            let title: String
+            let start: Date
+            let end: Date
+        }
+        var seen = Set<Slot>()
+        return events.filter { event in
+            let title = event.title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return seen.insert(Slot(title: title, start: event.start, end: event.end)).inserted
+        }
     }
 
     public var isConfigured: Bool { !syntheticCalendarFixture && !clientID.isEmpty }

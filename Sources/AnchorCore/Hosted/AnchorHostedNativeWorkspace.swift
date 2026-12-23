@@ -1008,6 +1008,66 @@ struct AnchorHostedForegroundRetry {
         }
     }
 
+    // Calendar removal cannot discard a reminder link or retained history.
+    public func canRemoveCalendarBlock(_ block: PlanBlock) -> Bool {
+        guard CalendarSyncPolicy.isUntouched(block.snapshot()), let ledger else { return false }
+        let id = block.id.uuidString.lowercased()
+        guard let row = try? calendarRows().first(where: { $0.0.id == id }),
+              row.1["integrationProtection"] as? String == "calendar",
+              row.1["privateDeletionProtected"] as? Bool == false else { return false }
+        return !ledger.currentRecords(kinds: ["actualEntry", "divergenceEvent"]).contains { record in
+            guard let payload = record.payload,
+                  let fields = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return true }
+            return fields[record.kind == "actualEntry" ? "sourcePlanID" : "blockID"] as? String == id
+        }
+    }
+
+    // Native replica edits retain the integration fields. The generic save_plan_block
+    // operation cannot update linked rows. Never write back to EventKit here.
+    public func moveScheduledBlock(_ block: PlanBlock, start: Date, seconds: Int) async -> Bool {
+        let id = block.id.uuidString.lowercased()
+        let expected = version(kind: "planBlock", id: id)
+        guard status == .ready, await reserveExplicitOperation() else { return false }
+        defer { waitingForExplicitOperation = false }
+        guard let context = container?.mainContext else { return false }
+        if let ledger {
+            guard expected != nil, ledger.version(kind: "planBlock", id: id) == expected,
+                  ledger.pendingPage == nil, ledger.pendingCommit == nil, ledger.pendingSemantic == nil,
+                  let payload = ledger.currentRecords(kinds: ["planBlock"]).first(where: { $0.id == id })?.payload,
+                  let fields = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+                  let link = fields["integrationProtection"] as? String, ["none", "reminder"].contains(link)
+            else { return false }
+        } else {
+            #if DEBUG
+            guard ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" else { return false }
+            #else
+            return false
+            #endif
+        }
+        guard start != block.plannedStart || seconds != block.plannedSeconds else { return true }
+        guard Self.persistScheduleMove(block, start: start, seconds: seconds, context: context) else { return false }
+        userRejectionNotice = nil
+        if ledger != nil {
+            await perform(background: true, recoverOnTransient: true) { [self] in
+                try await synchronizeActive(initial: false)
+            }
+        }
+        return true
+    }
+
+    static func persistScheduleMove(_ block: PlanBlock, start: Date, seconds: Int, context: ModelContext) -> Bool {
+        guard block.modelContext === context, !context.hasChanges, block.externalEventKey == nil,
+              block.state == .planned, block.sessionID == nil, block.templateID == nil,
+              !block.isUnplannedTimeLog, block.actualStartedAt == nil, block.actualEndedAt == nil,
+              (60...86400).contains(seconds) else { return false }
+        block.plannedStart = start
+        block.plannedSeconds = seconds
+        block.updatedAt = .now
+        context.insert(DivergenceEvent(blockID: block.id, kind: .deliberateReplan, evidence: .scheduleChange, userConfirmed: false))
+        do { try context.save() } catch { context.rollback(); return false }
+        return true
+    }
+
     public func isCalendarProtected(blockID: UUID) -> Bool {
         (try? calendarRows().contains { $0.0.id == blockID.uuidString.lowercased() }) ?? false
     }
@@ -1829,8 +1889,11 @@ struct AnchorHostedForegroundRetry {
         if allowRejectedAction, let hosted = error as? HostedJournalError, case .server(let code, _) = hosted,
             Self.definitiveUserRejections.contains(code)
         {
-            userRejectionNotice = hosted.localizedDescription
-            message = hosted.localizedDescription
+            let detail = code == "protected_record"
+                ? "Change blocked to preserve linked data or history. The original entry is unchanged."
+                : hosted.localizedDescription
+            userRejectionNotice = detail
+            message = detail
             return
         }
         if recoverOnTransient, token == generation, !Task.isCancelled,

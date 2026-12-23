@@ -374,6 +374,7 @@ struct DayTimetable: View {
                     blockCard(entry, height: height, compact: laneWidth < 180)
                     .frame(width: laneWidth, height: height, alignment: .topLeading)
                     .clipped()
+                    .contentShape(Rectangle())
                     .background(theme.canvas, in: .rect(cornerRadius: Radius.sm))
                     .modifier(CalendarEntryGesture(interaction: interaction, startInset: row.startInset) { point, resize, keepsTime in
                         drop(CalendarDrag(id: entry.id, source: .plan, resizing: resize, keepsTime: keepsTime), at: point)
@@ -398,6 +399,7 @@ struct DayTimetable: View {
                     doneCard(item, height: height, compact: width < 180)
                     .frame(width: width, height: height)
                     .clipped()
+                    .contentShape(Rectangle())
                     .background(theme.canvas, in: .rect(cornerRadius: Radius.sm))
                     .modifier(CalendarEntryGesture(interaction: interaction, startInset: row.startInset) { point, resize, keepsTime in
                         drop(CalendarDrag(id: item.id, source: .actual, resizing: resize, keepsTime: keepsTime), at: point)
