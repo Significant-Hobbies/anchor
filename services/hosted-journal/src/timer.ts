@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { HostedJournalError, newRecord, validUUID, type HostedPrincipal, type HostedStore,
   type HostedRecord, type Owner, type RecordWrite, type ReplicaAuthorization } from 'significant-hobbies-hub/hosted-journal';
+import { readCurrent } from './read-consistency';
 import { anchorPolicy, parsePayload, TIMER_ID, type AnchorKind, type Payload } from './policy';
 
 type Session = Payload<'focusSession'>;
@@ -113,11 +114,10 @@ export class AnchorLogicalTimer {
   /** Natural timer completion is an effect of the previously committed start,
    * not a new user mutation. A late read freezes at the original deadline. */
   private async settleDue(principal: HostedPrincipal, epoch: string, authorize: ReplicaAuthorization) {
-    const owner = await this.store.authority(principal);
-    requireEpoch(owner, epoch); await authorize(owner);
-    const {timer, session} = await this.active(owner);
+    const {timer,session}=await readCurrent(this.store,principal,async owner=>{requireEpoch(owner,epoch);await authorize(owner);},
+      owner=>this.active(owner));
     const deadline = session ? dueAt(session.data) : null;
-    if (!session || deadline === null || this.clock() < deadline) { await this.store.assertUnchanged(owner); return; }
+    if (!session || deadline === null || this.clock() < deadline) return;
     const key = `timer:due:${session.record.id}:${session.record.version}`;
     await this.store.mutate(principal, async current => { requireEpoch(current, epoch); await authorize(current); },
       key, {epoch, sessionID: session.record.id, version: session.record.version, deadline}, async current => {
@@ -130,12 +130,11 @@ export class AnchorLogicalTimer {
 
   async status(principal: HostedPrincipal, epoch: string, authorize: ReplicaAuthorization) {
     await this.settleDue(principal, epoch, authorize);
-    const owner = await this.store.authority(principal);
-    requireEpoch(owner, epoch); await authorize(owner);
-    const {timer, session} = await this.active(owner);
-    await this.store.assertUnchanged(owner);
-    return { logicalTimer: true, deviceEffectsConfirmed: false, timer: timer.record, session: session?.record ?? null,
-      elapsedSeconds: session ? elapsed(session.data, Math.min(this.clock(), dueAt(session.data) ?? Infinity)) : 0, deadline: session ? dueAt(session.data) : null };
+    return readCurrent(this.store,principal,async owner=>{requireEpoch(owner,epoch);await authorize(owner);},async owner=>{
+      const {timer,session}=await this.active(owner);
+      return {logicalTimer:true,deviceEffectsConfirmed:false,timer:timer.record,session:session?.record??null,
+        elapsedSeconds:session?elapsed(session.data,Math.min(this.clock(),dueAt(session.data)??Infinity)):0,deadline:session?dueAt(session.data):null};
+    });
   }
 
   async execute(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization): Promise<TimerReceipt> {

@@ -4,6 +4,7 @@ import { HostedStore, HostedReplicaSync, HostedJournalError, newRecord, authorit
   type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
 import { anchorPolicy, anchorGraph, kinds, parsePayload, isRemovedPlanID, type AnchorKind, type Payload } from './policy';
 import { AnchorLogicalTimer } from './timer';
+import { readCurrent } from './read-consistency';
 import { AnchorReplicaGrants } from './replicas';
 import { AnchorHostedStructured } from './structured';
 import { AnchorHostedPlannerDay, plannerDayAction, plannerDayRead } from './planner-day';
@@ -72,10 +73,7 @@ export class AnchorHostedJournal {
   }
 
   async authority(principal: HostedPrincipal, authorize: ReplicaAuthorization) {
-    const owner = await this.store.authority(principal);
-    await authorize(owner);
-    await this.store.assertUnchanged(owner);
-    return authorityResult(owner);
+    return readCurrent(this.store,principal,authorize,async owner=>authorityResult(owner));
   }
 
   async get(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization) {
@@ -86,14 +84,13 @@ export class AnchorHostedJournal {
     // Read history after settling any due logical session, so a disconnected
     // device is not needed to observe its completed elapsed time.
     await this.timer.status(principal,requestedEpoch,authorize);
-    const owner = await this.store.authority(principal);
-    requireActive(owner,requestedEpoch); await authorize(owner);
-    const record = await this.store.read(owner,kind,id);
-    const removedAssignment=record?.payload!=null&&kind==='quarterGoalAssignment'&&
-      !await this.quarterGoals.assignmentCurrent(owner,record,await this.quarterGoals.goals(owner));
-    await this.store.assertUnchanged(owner);
-    return {record:record?.payload == null || removedAssignment ? null : record,
-      tombstoneVersion:record&&(record.payload===null||removedAssignment)?record.version:null,sequence:owner.sequence};
+    return readCurrent(this.store,principal,async owner=>{requireActive(owner,requestedEpoch);await authorize(owner);},async owner=>{
+      const record=await this.store.read(owner,kind,id);
+      const removedAssignment=record?.payload!=null&&kind==='quarterGoalAssignment'&&
+        !await this.quarterGoals.assignmentCurrent(owner,record,await this.quarterGoals.goals(owner));
+      return {record:record?.payload == null || removedAssignment ? null : record,
+        tombstoneVersion:record&&(record.payload===null||removedAssignment)?record.version:null,sequence:owner.sequence};
+    });
   }
 
   async list(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization) {
@@ -102,19 +99,18 @@ export class AnchorHostedJournal {
     const {epoch:requestedEpoch,kind,afterID='',limit=20} = parsed.data;
     if (afterID) anchorPolicy.validate({kind,id:afterID,payload:null});
     await this.timer.status(principal,requestedEpoch,authorize);
-    const owner = await this.store.authority(principal);
-    requireActive(owner,requestedEpoch); await authorize(owner);
-    const page = await this.store.recordPage(owner,{kind,id:afterID},[kind],limit+1);
-    const rows = page.slice(0,limit);
-    let visible=rows.filter(row=>row.payload!==null);
-    if(kind==='quarterGoalAssignment') {
-      const goals=await this.quarterGoals.goals(owner);
-      const current:Row[]=[];
-      for(const row of visible)if(await this.quarterGoals.assignmentCurrent(owner,row,goals))current.push(row);
-      visible=current;
-    }
-    await this.store.assertUnchanged(owner);
-    return {records:visible, nextAfterID:page.length>limit ? rows.at(-1)!.id : null, sequence:owner.sequence};
+    return readCurrent(this.store,principal,async owner=>{requireActive(owner,requestedEpoch);await authorize(owner);},async owner=>{
+      const page=await this.store.recordPage(owner,{kind,id:afterID},[kind],limit+1);
+      const rows=page.slice(0,limit);
+      let visible=rows.filter(row=>row.payload!==null);
+      if(kind==='quarterGoalAssignment') {
+        const goals=await this.quarterGoals.goals(owner);
+        const current:Row[]=[];
+        for(const row of visible)if(await this.quarterGoals.assignmentCurrent(owner,row,goals))current.push(row);
+        visible=current;
+      }
+      return {records:visible,nextAfterID:page.length>limit ? rows.at(-1)!.id:null,sequence:owner.sequence};
+    });
   }
 
   async execute(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization,allowPrivatePreservation=false):Promise<ExecutionReceipt> {
@@ -157,11 +153,8 @@ export class AnchorHostedJournal {
     if(!parsed.success) throw new HostedJournalError('invalid_input','Invalid planner day request.');
     const input=parsed.data;
     await this.timer.status(principal,input.epoch,authorize);
-    const owner=await this.store.authority(principal);
-    requireActive(owner,input.epoch);await authorize(owner);
-    const result=await this.plannerDay.read(owner,input);
-    await this.store.assertUnchanged(owner);
-    return result;
+    return readCurrent(this.store,principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
+      owner=>this.plannerDay.read(owner,input));
   }
 
   async getAnalytics(principal:HostedPrincipal,raw:unknown,authorize:ReplicaAuthorization) {
@@ -169,11 +162,8 @@ export class AnchorHostedJournal {
     if(!parsed.success) throw new HostedJournalError('invalid_input','Invalid Anchor analytics query.');
     const input=parsed.data;
     await this.timer.status(principal,input.epoch,authorize);
-    const owner=await this.store.authority(principal);
-    requireActive(owner,input.epoch);await authorize(owner);
-    const result=await this.analytics.read(owner,input,this.clock());
-    await this.store.assertUnchanged(owner);
-    return result;
+    return readCurrent(this.store,principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
+      owner=>this.analytics.read(owner,input,this.clock()));
   }
 
   async getQuarter(principal:HostedPrincipal,name:QuarterReadName,raw:unknown,authorize:ReplicaAuthorization) {
@@ -181,14 +171,12 @@ export class AnchorHostedJournal {
       name==='anchor_hosted_list_quarter_review_items'?quarterItemsQuery:categoryDriftQuery).safeParse(raw);
     if(!parsed.success)throw new HostedJournalError('invalid_input','Invalid Anchor quarter review request.');
     await this.timer.status(principal,parsed.data.epoch,authorize);
-    const owner=await this.store.authority(principal);
-    requireActive(owner,parsed.data.epoch);await authorize(owner);
-    const now=this.clock();
-    const result=name==='anchor_hosted_get_quarter_goal_review'?await this.quarterReview.review(owner,quarterReviewQuery.parse(raw),now):
-      name==='anchor_hosted_list_quarter_review_items'?await this.quarterReview.items(owner,quarterItemsQuery.parse(raw),now):
-        await this.quarterReview.drift(owner,categoryDriftQuery.parse(raw),now);
-    await this.store.assertUnchanged(owner);
-    return result;
+    return readCurrent(this.store,principal,async owner=>{requireActive(owner,parsed.data.epoch);await authorize(owner);},async owner=>{
+      const now=this.clock();
+      return name==='anchor_hosted_get_quarter_goal_review'?this.quarterReview.review(owner,quarterReviewQuery.parse(raw),now):
+        name==='anchor_hosted_list_quarter_review_items'?this.quarterReview.items(owner,quarterItemsQuery.parse(raw),now):
+          this.quarterReview.drift(owner,categoryDriftQuery.parse(raw),now);
+    });
   }
 
   private write<K extends AnchorKind>(kind: K, id: string, data: Payload<K> | null, prior: Row | null, now: number) {
