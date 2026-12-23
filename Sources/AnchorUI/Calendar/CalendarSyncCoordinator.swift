@@ -136,6 +136,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         publisherMessage = nil
     }
     public var isHosted: Bool { hostedWorkspace != nil }
+    var hostedCalendarIDs: Set<UUID> { hostedWorkspace?.calendarBlockIDs ?? [] }
 
     public convenience init(hosted workspace: AnchorHostedNativeWorkspace) {
         self.init()

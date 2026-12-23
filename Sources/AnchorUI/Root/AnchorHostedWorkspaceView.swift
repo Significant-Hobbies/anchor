@@ -781,8 +781,15 @@ private struct HostedPlanner: View {
             $0.start == block.plannedStart && !$0.isAllDay && !$0.isCancelled &&
             CalendarBlockVisibility.normalized($0.title) == CalendarBlockVisibility.normalized(block.title)
         }
-        for event in matches where event.end == block.plannedEnd || matches.count == 1 {
-            keys.insert(event.linkKey)
+        if let exact = matches.first(where: { $0.linkKey == block.externalEventKey }) {
+            for event in matches where event.end == exact.end && (event.linkKey == exact.linkKey ||
+                (event.accountID == AppleCalendarStore.account) != (exact.accountID == AppleCalendarStore.account)) {
+                keys.insert(event.linkKey)
+            }
+        } else if block.externalEventKey == nil {
+            for event in matches where event.end == block.plannedEnd || matches.count == 1 {
+                keys.insert(event.linkKey)
+            }
         }
         return keys
     }
@@ -1187,11 +1194,9 @@ private struct HostedPlanner: View {
         let entries = (plans + previews).map { block in
             let preview = previews.contains { $0.id == block.id }
             var actions = DayTimetable.HostedActions(preview: preview)
-            if !preview {
-                if editable(block) {
-                    actions.edit = { editPlan(block) }
-                    if let timer, timer.sessionID == nil { actions.focus = { start(block) } }
-                }
+            if !preview && editable(block) {
+                actions.edit = { editPlan(block) }
+                if let timer, timer.sessionID == nil { actions.focus = { start(block) } }
             }
             if preview || calendarIDs.contains(block.id) || block.externalEventKey != nil {
                 actions.remove = {
@@ -1234,7 +1239,8 @@ private struct HostedPlanner: View {
             if drag.source == .plan && column == .scheduled {
                 let start = drag.resizing ? block.plannedStart : time
                 let seconds = drag.resizing ? max(300, Int(time.timeIntervalSince(start))) : PlannerGrid.minutes(block.plannedSeconds / 60) * 60
-                if let conflict = PlannerGrid.conflict(start: start, seconds: seconds, excluding: block.id, in: plans + previews) {
+                if let conflict = calendar.conflict(start: start, minutes: seconds / 60, excluding: block.id,
+                                                    plans: blocks, removals: removals) {
                     notice = "Overlaps \(conflict.title). Next free at \(conflict.free.formatted(date: .abbreviated, time: .shortened))."
                     return false
                 }
@@ -1525,9 +1531,17 @@ private extension CalendarSyncCoordinator {
             !removed.contains(CalendarBlockVisibility.marker($0.id)) && !removed.contains($0.externalEventKey ?? "")
         }
         let days = Set([start, start.addingTimeInterval(TimeInterval(minutes * 60))].map { Calendar.current.startOfDay(for: $0) })
-        let events = days.flatMap { selectedEvents(day: $0) }.filter { !$0.isCancelled && !$0.isAllDay && !removed.contains($0.linkKey) }
-        let local = events.filter { $0.end > start }.map {
-            PlanBlock(title: $0.title, plannedStart: $0.start, plannedSeconds: Int($0.end.timeIntervalSince($0.start)))
+        let events = days.flatMap { selectedEvents(day: $0) }
+        let imported = hostedCalendarIDs
+        let local = events.compactMap { event -> PlanBlock? in
+            guard !event.isCancelled, !event.isAllDay, event.end > start, !removed.contains(event.linkKey) else { return nil }
+            let preview = PlanBlock(title: event.title, plannedStart: event.start, plannedSeconds: Int(event.end.timeIntervalSince(event.start)))
+            preview.externalEventKey = event.linkKey
+            // Use the same interval the user sees, including shortened imports.
+            if visible.contains(where: {
+                CalendarBlockVisibility.represents($0, preview: preview, imported: $0.externalEventKey != nil || imported.contains($0.id))
+            }) { return nil }
+            return preview
         }
         return PlannerGrid.conflict(start: start, seconds: minutes * 60, excluding: id, in: visible + local)
     }
@@ -1543,7 +1557,9 @@ private struct HostedPlanEditor: View {
     @Query private var removals: [RemovedCalendarOccurrence]
 
     private var conflict: PlannerGrid.Conflict? {
-        calendar.conflict(start: draft.start, minutes: draft.minutes, excluding: draft.id, plans: plans, removals: removals)
+        if let original = plans.first(where: { $0.id == draft.id }),
+           original.plannedStart == draft.start && original.plannedSeconds == draft.minutes * 60 { return nil }
+        return calendar.conflict(start: draft.start, minutes: draft.minutes, excluding: draft.id, plans: plans, removals: removals)
     }
     var body: some View {
         NavigationStack {
@@ -1568,7 +1584,13 @@ private struct HostedPlanEditor: View {
                     }
                 }
                 if !workspace.blocksJournalInteraction && workspace.message != "Hosted journal is synced." { Text(workspace.message).font(.caption).foregroundStyle(.secondary) }
-            }.navigationTitle(draft.existing ? "Edit block" : "New block").toolbar {
+            }
+            #if os(macOS)
+            .padding(.horizontal, Space.lg)
+            .padding(.vertical, Space.md)
+            .frame(minWidth: 460)
+            #endif
+            .navigationTitle(draft.existing ? "Edit block" : "New block").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(
