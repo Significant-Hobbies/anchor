@@ -1089,11 +1089,12 @@ struct AnchorHostedForegroundRetry {
                                         window: DateInterval, availableAppleCalendars: Set<String>? = nil,
                                         isCurrent: @escaping @MainActor () -> Bool) async throws -> Bool {
         guard !isBusy, !waitingForExplicitOperation, status == .ready, isCurrent() else { return false }
-        await runForegroundSync(background: true)
-        guard !isBusy, !waitingForExplicitOperation, status == .ready, isCurrent() else { return false }
+        // Quiet foreground journal polling owns replica freshness. Provider
+        // previews never force a separate full journal pass or cancel it.
+        guard privateAnnotationsReady, ledger?.pendingSemantic == nil, ledger?.pendingCommit == nil, ledger?.pendingPage == nil else { return false }
         var published = false
         var preparationError: (any Error)?
-        await perform(background: true, recoverOnTransient: true) { [self] in
+        await perform(background: true, recoverOnTransient: true, preserveCalendarOnCancellation: true) { [self] in
             guard let replication else { return }
             let prepared: CalendarPreparation
             do {
@@ -1736,6 +1737,7 @@ struct AnchorHostedForegroundRetry {
 
     private func perform(
         allowRejectedAction: Bool = false, background: Bool = false, recoverOnTransient: Bool = false,
+        preserveCalendarOnCancellation: Bool = false,
         _ action: @escaping @MainActor () async throws -> Void
     ) async {
         guard !isBusy else { return }
@@ -1758,6 +1760,14 @@ struct AnchorHostedForegroundRetry {
                     self.status = .suspended
                 }
             } catch {
+                if preserveCalendarOnCancellation, error is CancellationError, token == self.generation, self.status == .ready {
+                    // No new data is exposed after a cancelled optional task.
+                    // The verified replica and exact pending request remain;
+                    // foreground polling resolves it. Account/background
+                    // suspension changes the generation and uses the ordinary fence.
+                    self.privateAnnotationsReady = false
+                    return
+                }
                 await self.handleOperationFailure(error, token: token, allowRejectedAction: allowRejectedAction,
                     recoverOnTransient: recoverOnTransient)
             }

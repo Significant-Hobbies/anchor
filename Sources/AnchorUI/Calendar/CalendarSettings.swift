@@ -131,9 +131,7 @@ public struct CalendarSettings: View {
                             calendarRow(choice.title, detail: choice.source, selection: Binding(
                                 get: { coordinator.appleSelection?.contains(choice.id) == true },
                                 set: { selected in
-                                    var ids = coordinator.appleSelection ?? []
-                                    if selected { ids.insert(choice.id) } else { ids.remove(choice.id) }
-                                    coordinator.selectAppleCalendars(ids)
+                                    coordinator.setAppleCalendarSelected(choice.id, selected: selected)
                                     refreshApple()
                                 }
                             ))
@@ -141,9 +139,9 @@ public struct CalendarSettings: View {
                     }
                 }
             }
-            if let retained = coordinator.availableSelection {
+            if coordinator.availableSelection != nil {
                 Button("Clear unavailable calendars") {
-                    coordinator.selectAppleCalendars(retained)
+                    coordinator.clearUnavailableAppleCalendars()
                     refreshApple()
                 }
                 .buttonStyle(.borderless)

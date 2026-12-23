@@ -140,6 +140,32 @@ struct CalendarCoordinatorTests {
         #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
+    @Test("Two hosted calendar windows preserve newer deselection and clear stale previews")
+    func hostedMultiWindowSelection() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let defaults = freshDefaults(), workspace = AnchorHostedNativeWorkspace()
+        let context = container.mainContext
+        let credentials = InMemoryCredentialStore()
+        try await seedAccount(.init(id: "108", email: "", displayName: "Fixture", selectedCalendarIDs: ["primary", "team"]),
+            into: defaults, store: credentials)
+        let first = makeCoordinator(defaults: defaults, hostedWorkspace: workspace)
+        first.selectAppleCalendars(["home"])
+        let second = makeCoordinator(defaults: defaults, hostedWorkspace: workspace)
+        let now = Date.now
+        first.appleStore = AppleFixture(events: [.init(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "synthetic", title: "Private preview", start: now, end: now.addingTimeInterval(600))])
+        _ = await first.syncApple(context: context, publish: false)
+        #expect(first.preview(day: now).count == 1)
+        second.setAppleCalendarSelected("home", selected: false)
+        first.setAppleCalendarSelected("other", selected: true)
+        #expect(first.appleSelection == ["other"])
+        #expect(first.preview(day: now).isEmpty)
+        first.refreshHostedSelections()
+        #expect(first.previews.isEmpty)
+        second.setCalendarSelected(accountID: "108", calendarID: "primary", selected: false)
+        first.setCalendarSelected(accountID: "108", calendarID: "other", selected: true)
+        #expect(Set(first.accounts.first?.selectedCalendarIDs ?? []) == ["team", "other"])
+    }
+
     @Test("Schedule refresh reports Apple failures and clears them on a successful retry")
     func scheduleRefreshFeedback() async throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)

@@ -295,12 +295,19 @@ private struct HostedJournalContent: View {
             guard scenePhase == .active else { return }
             calendar.resumeHostedPreview()
             while !Task.isCancelled {
+                calendar.refreshHostedSelections()
                 if calendar.hasCalendarSelection { _ = await calendar.sync(context: context, window: CalendarSyncPolicy.syncWindow(now: Date())) }
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            }
+        }.task(id: tab) {
+            if tab == .today, calendar.hasCalendarSelection, let interval = Calendar.current.dateInterval(of: .day, for: Date()) {
+                _ = await calendar.sync(context: context, window: interval, publish: false)
             }
         }.task(id: reminderRefreshTrigger) {
             guard remindersEnabled, !remindersAccountSuspended, scenePhase == .active, workspace.status == .ready else { return }
             await remindersCoordinator.refreshOpenItems()
+        }.onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            calendar.refreshHostedSelections()
         }.onChange(of: remindersEnabled) { _, enabled in
             if !enabled { remindersCoordinator.clearStatus() }
         }.onChange(of: scenePhase) { _, phase in
@@ -720,6 +727,13 @@ private struct HostedPlanner: View {
                 }
                 DatePicker("Day", selection: $day, displayedComponents: .date)
                 HostedCalendarPreview(events: calendar.preview(day: day))
+                if calendar.publisher?.isPublisher == true, calendar.hasCalendarSelection {
+                    Button("Sync calendars for this day") {
+                        if let interval = Calendar.current.dateInterval(of: .day, for: day) {
+                            Task { _ = await calendar.sync(context: calendarContext, window: interval) }
+                        }
+                    }.font(.caption)
+                }
                 HStack {
                     Button("Refresh recurring plan") {
                         Task { await workspace.materializeDay(dayKey, timeZone: dateZone, confirmed: true) }
@@ -868,7 +882,7 @@ private struct HostedPlanner: View {
             }
         }.task(id: dayKey) {
             if calendar.hasCalendarSelection, let interval = Calendar.current.dateInterval(of: .day, for: day) {
-                _ = await calendar.sync(context: calendarContext, window: interval)
+                _ = await calendar.sync(context: calendarContext, window: interval, publish: false)
             }
         }.confirmationDialog("Archive this recurring item?", isPresented: $confirmArchive, titleVisibility: .visible) {
             Button("Archive", role: .destructive) {

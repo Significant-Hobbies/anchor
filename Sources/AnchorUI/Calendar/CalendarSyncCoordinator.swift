@@ -109,7 +109,19 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     private var hostedPreviewActive = true
     private static let googleSelectionRevisionKey = "anchor.calendar.selection-revision"
     private static let appleSelectionRevisionKey = "anchor.apple-calendar.selection-revision"
-    public func resumeHostedPreview() { hostedPreviewActive = true }
+    public func resumeHostedPreview() { hostedPreviewActive = true; refreshHostedSelections() }
+    public func refreshHostedSelections() {
+        guard isHosted else { return }
+        loadAppleSelection()
+        let stored = Self.loadAccounts(defaults: defaults)
+        if accounts != stored { accounts = stored }
+        let apple = (previewBySource["apple"] ?? []).filter { appleSelection?.contains($0.calendarID) == true }
+        let google = (previewBySource["google"] ?? []).filter { event in
+            stored.contains { $0.id == event.accountID && $0.selectedCalendarIDs.contains(event.calendarID) }
+        }
+        if apple != previewBySource["apple"] ?? [] { replacePreview(source: "apple", events: apple) }
+        if google != previewBySource["google"] ?? [] { replacePreview(source: "google", events: google) }
+    }
     private func isHostedRefreshCurrent(_ generation: UUID) -> Bool {
         !isHosted || hostedPreviewActive && hostedRefreshGeneration == generation
     }
@@ -177,7 +189,13 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
 
     public func preview(day: Date) -> [GoogleCalendarEvent] {
         guard let interval = Calendar.current.dateInterval(of: .day, for: day) else { return [] }
-        let dayEvents = previews.filter { $0.start < interval.end && $0.end > interval.start }
+        let selectedApple = defaults.data(forKey: Self.appleSelectionKey).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+        let selectedGoogle = Self.loadAccounts(defaults: defaults)
+        let dayEvents = previews.filter { event in
+            guard event.start < interval.end, event.end > interval.start else { return false }
+            if event.accountID == AppleCalendarStore.account { return selectedApple.contains(event.calendarID) }
+            return selectedGoogle.contains { $0.id == event.accountID && $0.selectedCalendarIDs.contains(event.calendarID) }
+        }
         return hostedWorkspace?.unrepresentedCalendarEvents(dayEvents, publisher: publisher) ?? dayEvents
     }
 
@@ -193,8 +211,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     private var appleRevision = UUID()
 
     private func loadAppleSelection() {
-        guard let data = defaults.data(forKey: Self.appleSelectionKey) else { return }
-        let ids = try? JSONDecoder().decode(Set<String>.self, from: data)
+        let ids = defaults.data(forKey: Self.appleSelectionKey).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) }
         if ids != appleSelection {
             appleRevision = UUID()
             appleSelection = ids
@@ -216,12 +233,25 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         appleStatus = ids.isEmpty ? "Choose a calendar to import its timed events." : nil
     }
 
+    func setAppleCalendarSelected(_ id: String, selected: Bool) {
+        loadAppleSelection()
+        var updated = appleSelection ?? []
+        if selected { updated.insert(id) } else { updated.remove(id) }
+        selectAppleCalendars(updated)
+    }
+
+    func clearUnavailableAppleCalendars() {
+        loadAppleSelection()
+        if let retained = availableSelection { selectAppleCalendars(retained) }
+    }
+
     func connectApple(context: ModelContext) async {
         guard !requestingAppleAccess else { return }
         requestingAppleAccess = true
         defer { requestingAppleAccess = false }
         do {
             guard try await appleStore.authorize() else { throw AppleCalendarError.denied }
+            loadAppleSelection()
             selectAppleCalendars(appleSelection ?? [])
             await syncApple(context: context)
         } catch AppleCalendarError.denied {
@@ -236,9 +266,9 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     }
 
     @discardableResult
-    func syncApple(context: ModelContext, window: DateInterval = CalendarSyncPolicy.syncWindow(now: Date())) async -> String? {
+    func syncApple(context: ModelContext, window: DateInterval = CalendarSyncPolicy.syncWindow(now: Date()), publish: Bool = true) async -> String? {
         // Other windows can change this device's selection during a fetch.
-        loadAppleSelection()
+        if isHosted { refreshHostedSelections() } else { loadAppleSelection() }
         let hostedGeneration = hostedRefreshGeneration
         guard let selection = appleSelection, !Task.isCancelled, isHostedRefreshCurrent(hostedGeneration) else { return nil }
         let revision = appleRevision
@@ -266,6 +296,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         if let workspace = hostedWorkspace {
             guard !context.hasChanges else { return "Save your planner changes before syncing." }
             replacePreview(source: "apple", events: batch.events)
+            guard publish else { return nil }
             guard batch.identityComplete else {
                 appleStatus = "Calendar identity is ambiguous. Previous shared entries were kept."
                 return appleStatus
@@ -369,6 +400,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
                     + Self.connectionMessage(for: error)
                 return false
             }
+            if isHosted { accounts = Self.loadAccounts(defaults: defaults) }
             guard expected == nil || accounts.contains(where: { $0.id == identity.id }) else {
                 connectionIssue = "This account was removed during sign-in. Add it again to reconnect."
                 return false
@@ -384,6 +416,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             calendarListRequests.removeValue(forKey: identity.id)
             calendarListIssues.removeValue(forKey: identity.id)
             availableCalendars[identity.id] = calendars
+            if isHosted { accounts = Self.loadAccounts(defaults: defaults) }
             let previous = accounts.first(where: { $0.id == identity.id })
             var account = previous
                 ?? ConnectedGoogleAccount(
@@ -423,6 +456,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         }
         try? await credentialStore.delete(accountID: accountID)
         reconnectAccounts.remove(accountID)
+        if isHosted { accounts = Self.loadAccounts(defaults: defaults) }
         accounts.removeAll { $0.id == accountID }
         persistAccounts()
         availableCalendars.removeValue(forKey: accountID)
@@ -441,6 +475,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     }
 
     public func setCalendarSelected(accountID: String, calendarID: String, selected: Bool) {
+        if isHosted { accounts = Self.loadAccounts(defaults: defaults) }
         guard var account = accounts.first(where: { $0.id == accountID }) else { return }
         if selected && !account.selectedCalendarIDs.contains(calendarID) {
             account.selectedCalendarIDs.append(calendarID)
@@ -479,19 +514,20 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     /// Import the displayed period. Each caller awaits its own period, even when
     /// a rolling import or another window is already in flight.
     @discardableResult
-    public func sync(context: ModelContext, window: DateInterval) async -> String? {
+    public func sync(context: ModelContext, window: DateInterval, publish: Bool = true) async -> String? {
+        refreshHostedSelections()
         let hostedGeneration = hostedRefreshGeneration
         let googleRevision = defaults.string(forKey: Self.googleSelectionRevisionKey)
         guard isHostedRefreshCurrent(hostedGeneration) else { return nil }
-        let appleIssue = await syncApple(context: context, window: window)
+        let appleIssue = await syncApple(context: context, window: window, publish: publish)
         guard !Task.isCancelled, isHostedRefreshCurrent(hostedGeneration),
               !isHosted || googleRevision == defaults.string(forKey: Self.googleSelectionRevisionKey) else { return nil }
-        let googleIssue = await syncGoogle(context: context, window: window, hostedGeneration: hostedGeneration, selectionRevision: googleRevision)
+        let googleIssue = await syncGoogle(context: context, window: window, hostedGeneration: hostedGeneration, selectionRevision: googleRevision, publish: publish)
         let issues = [appleIssue, googleIssue].compactMap { $0 }
         return issues.isEmpty ? nil : issues.joined(separator: "\n")
     }
 
-    private func syncGoogle(context: ModelContext, window: DateInterval, hostedGeneration: UUID, selectionRevision: String?) async -> String? {
+    private func syncGoogle(context: ModelContext, window: DateInterval, hostedGeneration: UUID, selectionRevision: String?, publish: Bool) async -> String? {
         if isHosted { accounts = Self.loadAccounts(defaults: defaults) }
         guard accounts.contains(where: { !$0.selectedCalendarIDs.isEmpty }) else { return nil }
         guard isConfigured else {
@@ -536,6 +572,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             guard !context.hasChanges else { return "Save your planner changes before syncing." }
             let snapshot = batch.hostedSnapshot(eligibleAccountIDs: eligible)
             replacePreview(source: "google", events: snapshot.events)
+            guard publish else { return nil }
             do {
                 let observed = try await workspace.calendarPublisherStatus()
                 guard isHostedRefreshCurrent(hostedGeneration) else { return nil }
@@ -648,6 +685,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     }
 
     private func upsert(_ account: ConnectedGoogleAccount) {
+        if isHosted { accounts = Self.loadAccounts(defaults: defaults) }
         if let index = accounts.firstIndex(where: { $0.id == account.id }) {
             accounts[index] = account
         } else {
