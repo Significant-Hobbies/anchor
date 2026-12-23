@@ -8,6 +8,18 @@ import SwiftData
 
 @Suite("Timetable layout")
 struct TimetableLayoutTests {
+    @MainActor @Test func escapeSuppressesDropAndClickOnlyForCancelledDrag() {
+        let gesture = CalendarEntryInteraction()
+        gesture.beginDrag()
+        gesture.cancelDrag()
+        gesture.beginDrag()
+        #expect(gesture.cancelled)
+        #expect(!gesture.finishDrag())
+        #expect(!gesture.acceptsTap)
+        gesture.beginDrag()
+        #expect(gesture.finishDrag())
+    }
+
     @Test("Recording a hosted block retains its link and leaves notes private")
     @MainActor func hostedRecording() throws {
         let id = UUID()

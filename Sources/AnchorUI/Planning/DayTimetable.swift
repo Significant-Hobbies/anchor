@@ -279,6 +279,9 @@ struct DayTimetable: View {
             }
             grid
         }.coordinateSpace(name: "anchor.day.grid")
+        #if os(macOS)
+        .onDisappear { interaction.reset() }
+        #endif
     }
 
     private func blockCard(_ entry: Entry, height: CGFloat, compact: Bool = false) -> some View {
@@ -408,7 +411,7 @@ struct DayTimetable: View {
                     .animation(reduceMotion ? nil : Motion.snappy, value: row)
                 }
 
-                if let selection {
+                if let selection, !interaction.cancelled {
                     RoundedRectangle(cornerRadius: Radius.sm)
                         .fill(theme.accent.opacity(0.22))
                         .overlay { RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(theme.accent) }
@@ -465,7 +468,11 @@ struct DayTimetable: View {
         let surface = Color.clear.contentShape(Rectangle())
         return surface.gesture(DragGesture(minimumDistance: 0)
             .updating($selection) { drag, selected, _ in selected = (interval(for: drag), column) }
-            .onEnded { drag in onAddAt(interval(for: drag), abs(drag.translation.height) >= 3, column) })
+            .onChanged { _ in interaction.beginDrag() }
+            .onEnded { drag in
+                guard interaction.finishDrag() else { return }
+                onAddAt(interval(for: drag), abs(drag.translation.height) >= 3, column)
+            })
         #else
         return TimetableTouchSurface { start, end in
             selection = (TimetableLayout.selection(from: start, to: end, hourHeight: hourHeight, range: range, step: step), column)

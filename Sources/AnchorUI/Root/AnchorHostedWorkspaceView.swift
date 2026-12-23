@@ -1185,12 +1185,12 @@ private struct HostedPlanner: View {
         if let time {
             if drag?.resizing == true { draft.end = max(draft.start.addingTimeInterval(60), time) }
             else { draft.end = time.addingTimeInterval(draft.end.timeIntervalSince(draft.start)); draft.start = time }
-            guard !draft.ongoing, draft.end <= Date(), draft.expectedVersion != nil else {
+            guard !draft.ongoing, draft.end <= Date() else {
                 notice = "Only finished time logs can move within the past."
                 return
             }
-            let arguments = draft.arguments
-            Task { _ = await workspace.semantic(name: "anchor_hosted_execute", arguments: arguments, confirmed: true) }
+            do { try draft.save(in: workspace) }
+            catch { notice = "Couldn’t move this log. Try again." }
             return
         }
         editingLog = draft
@@ -1218,7 +1218,9 @@ private struct HostedPlanner: View {
     }
     private func manual(_ block: PlanBlock) -> Bool {
         block.isUnplannedTimeLog && block.sessionID == nil && block.templateID == nil
-            && !workspace.isIntegrationProtected(blockID: block.id)
+            && block.externalEventKey == nil && block.reminderExternalIdentifier == nil
+            && (workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()) == nil
+                || !workspace.isIntegrationProtected(blockID: block.id))
     }
     private func deletable(_ block: PlanBlock) -> Bool {
         if manual(block) { return true }
@@ -1471,6 +1473,7 @@ private struct HostedPlanEditor: View {
 private struct HostedTimeLogDraft: Identifiable {
     let id: UUID
     let existing: Bool
+    let originalUpdate: Date?
     let expectedVersion: String?
     var title: String
     var notes: String
@@ -1484,6 +1487,7 @@ private struct HostedTimeLogDraft: Identifiable {
     init(day: Date) {
         id = UUID()
         existing = false
+        originalUpdate = nil
         expectedVersion = nil
         title = ""
         notes = ""
@@ -1498,6 +1502,7 @@ private struct HostedTimeLogDraft: Identifiable {
     init(block: PlanBlock, expectedVersion: String?, expectedReviewVersion: String?) {
         id = block.id
         existing = true
+        originalUpdate = block.updatedAt
         self.expectedVersion = expectedVersion
         title = block.title
         notes = block.recordedNotes
@@ -1509,21 +1514,20 @@ private struct HostedTimeLogDraft: Identifiable {
         kind = block.kind
         projectID = block.projectID
     }
-    var arguments: [String: Any] {
-        [
-            "action": "save_time_log", "requestId": UUID().uuidString.lowercased(), "confirm": true, "id": id.uuidString.lowercased(),
-            "expectedVersion": expectedVersion as Any? ?? NSNull(), "title": title, "start": hostedISO(start),
-            "expectedReviewVersion": expectedReviewVersion as Any? ?? NSNull(),
-            "end": ongoing ? NSNull() : hostedISO(end) as Any, "kindRaw": kind.rawValue,
-            "projectID": projectID?.uuidString.lowercased() as Any? ?? NSNull(),
-        ]
+    @MainActor func save(in workspace: AnchorHostedNativeWorkspace) throws {
+        try workspace.saveTimeLog(id: id, existing: existing, expectedVersion: expectedVersion,
+            expectedReviewVersion: expectedReviewVersion, originalUpdate: originalUpdate, title: title,
+            start: start, end: ongoing ? nil : end, kind: kind, projectID: projectID,
+            notes: notes == originalNotes ? nil : notes)
     }
 }
+
 private struct HostedTimeEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Project.name) private var projects: [Project]
     let workspace: AnchorHostedNativeWorkspace
     @State var draft: HostedTimeLogDraft
+    @State private var saveError: String?
     let onDelete: () -> Void
     var body: some View {
         NavigationStack {
@@ -1543,14 +1547,14 @@ private struct HostedTimeEditor: View {
                 }
                 TextField("Private notes", text: $draft.notes, axis: .vertical).lineLimit(2...5)
                 #if os(macOS)
-                if draft.existing {
+                if draft.existing && draft.expectedVersion != nil {
                     Button("Delete time log…", role: .destructive) {
                         dismiss()
                         DispatchQueue.main.async { onDelete() }
                     }
                 }
                 #endif
-                if workspace.message != "Hosted journal is synced." { Text(workspace.message).font(.caption).foregroundStyle(.secondary) }
+                if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
             }.navigationTitle("Log time").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1562,15 +1566,16 @@ private struct HostedTimeEditor: View {
         }.frame(minWidth: 320, minHeight: 400)
     }
     private func save() {
-        guard !draft.existing || draft.expectedVersion != nil else { return }
-        let args = draft.arguments
-        Task {
-            if await workspace.semantic(
-                name: "anchor_hosted_execute", arguments: args, confirmed: true,
-                privateNote: draft.notes == draft.originalNotes ? nil : draft.notes)
-            {
-                dismiss()
-            }
+        guard draft.title.utf16.count <= 240, draft.notes.utf8.count <= 100_000,
+              draft.ongoing ? draft.start <= Date() : draft.end <= Date().addingTimeInterval(60) else {
+            saveError = "Check the times and the length of your activity and notes."
+            return
+        }
+        do {
+            try draft.save(in: workspace)
+            dismiss()
+        } catch {
+            saveError = "Couldn’t save this log. Your draft is still here."
         }
     }
 }

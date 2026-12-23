@@ -1022,6 +1022,86 @@ struct AnchorHostedForegroundRetry {
         }
     }
 
+    /// The durable SwiftData replica is already scanned for pending native changes on
+    /// foreground and restart. A log and its Review copy must land in one transaction.
+    public func saveTimeLog(id: UUID, existing: Bool, expectedVersion: String?, expectedReviewVersion: String?,
+                            originalUpdate: Date?, title: String, start: Date, end: Date?, kind: PlanBlockKind,
+                            projectID: UUID?, notes: String?) throws {
+        guard status == .ready, let container, !blocksJournalInteraction else { throw AnchorCommandError.stale }
+        let key = id.uuidString.lowercased()
+        if let ledger {
+            guard ledger.bootstrapComplete, ledger.pendingPage == nil, ledger.rejectedCommitCode == nil,
+                  ledger.version(kind: "planBlock", id: key) == expectedVersion,
+                  ledger.version(kind: "actualEntry", id: key) == expectedReviewVersion,
+                  ledger.appliedPrivateSemanticNote?.recordID != id,
+                  !existing || (ledger.pendingSemantic == nil && (expectedVersion == nil || !isIntegrationProtected(blockID: id))),
+                  existing || (expectedVersion == nil && expectedReviewVersion == nil)
+            else { throw AnchorCommandError.stale }
+        } else {
+            #if DEBUG
+            guard ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" else { throw AnchorCommandError.stale }
+            #else
+            throw AnchorCommandError.stale
+            #endif
+        }
+        try Self.persistTimeLog(in: container, id: id, existing: existing, originalUpdate: originalUpdate,
+                                title: title, start: start, end: end, kind: kind, projectID: projectID, notes: notes)
+        NotificationCenter.default.post(name: .actualEntriesChanged, object: nil)
+        guard ledger != nil else { return }
+        let token = generation
+        Task { [weak self] in
+            guard let self, token == generation else { return }
+            await checkHostedInForeground()
+        }
+    }
+
+    static func persistTimeLog(in container: ModelContainer, id: UUID, existing: Bool, originalUpdate: Date?,
+                               title: String, start: Date, end: Date?, kind: PlanBlockKind, projectID: UUID?,
+                               notes: String?, now: Date = .now) throws {
+        let context = container.mainContext
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.utf16.count <= 240, (notes?.utf8.count ?? 0) <= 100_000,
+              end.map({ $0 > start && $0 <= now.addingTimeInterval(60) }) ?? (start <= now)
+        else { throw AnchorCommandError.invalidArguments }
+        guard !context.hasChanges else { throw AnchorCommandError.stale }
+        if let projectID {
+            let matches = try context.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == projectID }))
+            guard matches.count == 1, matches.first?.isArchived == false else { throw AnchorCommandError.stale }
+        }
+        let matches = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        let target: PlanBlock
+        if existing {
+            guard matches.count == 1, let block = matches.first, block.updatedAt == originalUpdate,
+                  block.isUnplannedTimeLog, block.sessionID == nil, block.templateID == nil,
+                  block.templateOccurrenceDay == nil, block.externalEventKey == nil, block.reminderExternalIdentifier == nil
+            else { throw AnchorCommandError.stale }
+            target = block
+        } else {
+            guard matches.isEmpty else { throw AnchorCommandError.stale }
+            target = PlanBlock(id: id, title: title, plannedStart: start,
+                               plannedSeconds: max(60, Int((end ?? now).timeIntervalSince(start))))
+            target.isUnplannedTimeLog = true
+            context.insert(target)
+        }
+        do {
+            if existing, let end {
+                guard let url = container.configurations.first?.url else { throw AnchorCommandError.save }
+                try DayLedgerStore(storeURL: url, container: container).stageLinkedTimeLog(
+                    id: id, title: title, titleChanged: title != target.title, start: start, end: end,
+                    notes: notes, context: context)
+            }
+            target.title = title
+            target.kind = kind
+            target.projectID = projectID
+            if let notes { target.recordedNotes = notes }
+            target.recordManualTime(start: start, end: end, updatedAt: now)
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+    }
+
     // Native replica edits retain the integration fields. The generic save_plan_block
     // operation cannot update linked rows. Never write back to EventKit here.
     public func moveScheduledBlock(_ block: PlanBlock, start: Date, seconds: Int) async -> Bool {
