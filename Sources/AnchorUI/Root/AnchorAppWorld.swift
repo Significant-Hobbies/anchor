@@ -85,15 +85,11 @@ public final class AnchorAppWorld {
         )
         #endif
         controller = focusController
-        let reminders = RemindersSyncCoordinator()
-        remindersCoordinator = reminders
+        remindersCoordinator = RemindersSyncCoordinator()
         let privateICloudAvailable = result.kind == .persistent && !CloudKitSchemaSeed.isRequested && !DemoData.isRequested
         let commands = privateICloudAvailable
             ? AnchorDeviceCommands(context: result.container.mainContext, controller: focusController,
-                                   linkedReminderMutation: { [weak reminders] block, mutation in
-                guard let reminders else { throw RemindersSyncError.accessDenied }
-                try reminders.prepareLinkedMutation(block, mutation: mutation)
-            }) : nil
+                                   linkedReminderMutation: RemindersSyncPolicy.keepChangesLocal) : nil
         deviceCommands = commands
         iCloudRenewal = privateICloudAvailable ? ICloudDeviceRenewalController(product: .anchor) : nil
         deviceExecution = commands.map { AnchorDeviceExecutionAccess(commands: $0) }

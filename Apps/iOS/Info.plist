@@ -39,7 +39,7 @@
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Anchor reads event titles and times from calendars you choose for your schedule and alerts. Imported entries sync through private iCloud. Anchor never changes your calendars.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>Anchor shows your planned blocks in Apple Reminders and marks them complete when you finish them in either place. Nothing is sent to Reminders until you turn sync on in Settings.</string>
+	<string>Anchor reads your selected list to show reminders in Today and recognize completed tasks. Anchor never changes Apple Reminders.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
