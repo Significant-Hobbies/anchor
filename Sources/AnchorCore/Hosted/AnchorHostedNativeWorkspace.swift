@@ -2,6 +2,7 @@
 import CloudKit
 import Foundation
 import Observation
+import OSLog
 import PersonalSyncKit
 import SwiftData
 
@@ -30,14 +31,25 @@ struct AnchorHostedMcpConsent: Encodable {
 /// epoch or durable request. Authorization and real CAS rejection stay explicit.
 struct AnchorHostedForegroundRetry {
     private(set) var failures = 0
+    private(set) var waitingForStorage = false
+
+    // The device-only identity is accessible only while unlocked. A long sleep
+    // must not exhaust the network budget or silently authorize the old grant.
+    mutating func waitForStorage(ifUnavailable error: any Error) -> Bool {
+        guard case .identity(.secureStorageUnavailable) = error as? HostedJournalError else { return false }
+        waitingForStorage = true
+        return true
+    }
+
+    mutating func beginVerification() { waitingForStorage = false }
     var canRetry: Bool { (1...4).contains(failures) }
-    var delay: Duration { .seconds([5, 5, 10, 20, 30, 30][min(failures, 5)]) }
+    var delay: Duration { waitingForStorage ? .seconds(5) : .seconds([5, 5, 10, 20, 30, 30][min(failures, 5)]) }
 
     mutating func recordFailure() { failures = min(failures + 1, 5) }
-    mutating func reset() { failures = 0 }
+    mutating func reset() { self = Self() }
 
     func verifiesActiveReplica(_ grant: HostedJournalAuthority, epoch: String, cursor: Int64) -> Bool {
-        canRetry && grant.isValid && grant.state == .active && grant.nativeAllowed
+        !waitingForStorage && canRetry && grant.isValid && grant.state == .active && grant.nativeAllowed
             && grant.epoch == epoch && grant.sequence >= cursor
     }
 
@@ -65,7 +77,16 @@ struct AnchorHostedForegroundRetry {
     public enum Status: String, Sendable {
         case checking, needsEnrollment, staging, bootstrapping, ready, suspended, directRestored
     }
-    public private(set) var status: Status = .checking
+    private static let log = Logger(subsystem: "com.significanthobbies.anchor", category: "HostedAccess")
+    public private(set) var status: Status = .checking {
+        didSet {
+            if status == .ready && oldValue != .ready { Self.log.notice("Verified planner ready") }
+        }
+    }
+    private var awaitingDeviceStorage: Bool { status == .suspended && foregroundRetry.waitingForStorage }
+    public var isReconnecting: Bool {
+        status == .suspended && rejectedLocalDraft == nil && (isBusy || foregroundRetry.waitingForStorage || foregroundRetry.canRetry)
+    }
     public private(set) var message = "Checking hosted Anchor access…"
     public private(set) var isBusy = false
     public private(set) var showsSyncProgress = false
@@ -97,7 +118,7 @@ struct AnchorHostedForegroundRetry {
     @ObservationIgnored private var userRejectionNotice: String?
     private struct RestoreRetryBinding {
         let owner: String
-        let deviceID: String
+        let deviceID: String?
         var epoch: String?
     }
     @ObservationIgnored private var restoreRetryBinding: RestoreRetryBinding?
@@ -265,7 +286,11 @@ struct AnchorHostedForegroundRetry {
         let token = generation
         await operationTask?.value
         guard token == generation, !Task.isCancelled, !isBusy else { return }
-        await restoreConnection(retry: nil)
+        if awaitingDeviceStorage {
+            await runForegroundSync(background: true)
+        } else {
+            await restoreConnection(retry: nil)
+        }
     }
 
     private func restoreConnection(retry: RestoreRetryBinding?) async {
@@ -287,10 +312,12 @@ struct AnchorHostedForegroundRetry {
             let owner = try await Self.appleOwnerFingerprint()
             guard retry == nil || retry?.owner == owner else { throw HostedJournalError.accountMismatch }
             ownerFingerprint = owner
+            // Bind even a first-launch retry to the proven Apple account.
+            restoreRetryBinding = retry ?? .init(owner: owner, deviceID: nil, epoch: nil)
             let identity = try await client.localIdentityStatus()
-            if retry != nil, identity != .enrolled { throw HostedJournalError.nativeAccessDisabled }
+            if retry?.deviceID != nil, identity != .enrolled { throw HostedJournalError.nativeAccessDisabled }
             if identity == .enrolled {
-                guard let deviceID = try await client.localDeviceID(), retry == nil || retry?.deviceID == deviceID
+                guard let deviceID = try await client.localDeviceID(), retry?.deviceID == nil || retry?.deviceID == deviceID
                 else { throw HostedJournalError.nativeAccessDisabled }
                 restoreRetryBinding = .init(owner: owner, deviceID: deviceID, epoch: retry?.epoch)
             }
@@ -302,6 +329,10 @@ struct AnchorHostedForegroundRetry {
                 // Durable preparation preceded a lost marker acknowledgment.
                 // Retry the exact empty marker before accepting enrollment.
                 try await AnchorHostedAuthorityFence().create(ownerFingerprint: owner)
+            }
+            if identity != .enrolled {
+                foregroundRetry.beginVerification()
+                restoreRetryBinding = nil
             }
             switch identity {
             case .notEnrolled:
@@ -476,11 +507,12 @@ struct AnchorHostedForegroundRetry {
         if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { return }
         #endif
         guard !isBusy, !waitingForExplicitOperation else { return }
-        if status == .suspended, foregroundRetry.canRetry, ledger?.phase != .active, let retry = restoreRetryBinding {
+        let shouldVerify = status == .suspended && (foregroundRetry.canRetry || foregroundRetry.waitingForStorage)
+        if shouldVerify, ledger?.phase != .active, let retry = restoreRetryBinding {
             await restoreConnection(retry: retry)
             return
         }
-        let recovering = status == .suspended && foregroundRetry.canRetry && ledger?.phase == .active
+        let recovering = shouldVerify && ledger?.phase == .active
         guard status == .ready || status == .bootstrapping || recovering else { return }
         await perform(background: background && status == .ready, recoverOnTransient: true) { [self] in
             try await synchronizeActive(initial: status != .ready)
@@ -1961,6 +1993,21 @@ struct AnchorHostedForegroundRetry {
             status = .suspended
             return
         }
+        if recoverOnTransient, !Task.isCancelled, rejectedLocalDraft == nil,
+           status != .staging, status != .needsEnrollment,
+           (ledger?.phase == .active || restoreRetryBinding != nil),
+           foregroundRetry.waitForStorage(ifUnavailable: error) {
+            // Do not retry the failed closure (it may be a user command).
+            // The foreground pass verifies the device and recovers only the
+            // exact durable outbox. Never display data on a failed read.
+            privateAnnotationsReady = false
+            container = nil
+            status = .suspended
+            message = "Reconnecting automatically. If this device is locked, unlock it to resume."
+            Self.log.notice("Device storage unavailable, awaiting verification")
+            return
+        }
+        foregroundRetry.beginVerification()
         if ledger?.rejectedCommitCode != nil, let owner = ownerFingerprint,
             (try? await Self.appleOwnerFingerprint()) == owner, token == generation
         {
@@ -2000,7 +2047,7 @@ struct AnchorHostedForegroundRetry {
             return
         }
         if recoverOnTransient, token == generation, !Task.isCancelled,
-            (ledger?.phase == .active || restoreRetryBinding != nil),
+            (ledger?.phase == .active || restoreRetryBinding?.deviceID != nil),
             AnchorHostedForegroundRetry.isTransient(error)
         {
             foregroundRetry.recordFailure()

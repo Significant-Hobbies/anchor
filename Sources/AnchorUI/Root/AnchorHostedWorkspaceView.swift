@@ -108,13 +108,18 @@ public struct AnchorHostedWorkspaceView: View {
                     .anchorAppearance().environment(\.anchorHostedReplicaMode, true)
             } else {
                 #if os(macOS)
-                if workspace.status == .checking || (workspace.status == .bootstrapping && workspace.isBusy) {
+                if workspace.status == .checking || workspace.isReconnecting || (workspace.status == .bootstrapping && workspace.isBusy) {
                     MacAppShell(selection: $tab, controller: nil, isSettingsSelected: openingSettings,
                                 onSettings: { openingSettings.toggle() }) {
                         VStack(alignment: .leading, spacing: Space.md) {
                             HStack {
                                 Text(tab.label).font(AnchorTypography.pageTitle)
                                 ProgressView().controlSize(.small)
+                            }
+                            if workspace.isReconnecting {
+                                Text("Reconnecting…").foregroundStyle(.secondary)
+                                Button("Try again") { Task { await workspace.checkHostedInForeground() } }
+                                    .disabled(workspace.isBusy)
                             }
                             Spacer()
                         }.padding(Space.lg).frame(maxWidth: .infinity, alignment: .leading)
