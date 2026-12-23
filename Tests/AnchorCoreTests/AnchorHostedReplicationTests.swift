@@ -153,14 +153,8 @@ import Testing
         engine = AnchorHostedReplication(ledger: ledger, transport: transport)
         #expect(ledger.pendingSemantic?.privateRuleFingerprint == fingerprint)
         #expect(ledger.pendingSemantic.map { !String(decoding: $0.bytes, as: UTF8.self).contains(fingerprint) } == true)
-        try ledger.requirePrivateRuleInvalidation()
-        #expect(try await engine.retryPendingSemantic() == nil)
+        #expect(try await engine.retryPendingSemantic(verifiedPrivateRuleFingerprint: fingerprint) == nil)
         #expect(ledger.pendingSemantic == nil)
-        #expect(ledger.privateRuleInvalidationPending)
-        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
-        engine = AnchorHostedReplication(ledger: ledger, transport: transport)
-        #expect(ledger.privateRuleInvalidationPending)
-        try ledger.acceptPrivateQuarterRuleFingerprint(String(repeating: "d", count: 64))
         #expect(!ledger.privateRuleInvalidationPending)
         let retry = await transport.requests()
         #expect(retry.count == 2 && retry.first == retry.last)
@@ -175,6 +169,69 @@ import Testing
             Issue.record("A user CAS rejection was suppressed")
         } catch { #expect(error as? HostedJournalError == .server(code: "conflict", status: 409)) }
         #expect(ledger.pendingSemantic == nil)
+    }
+
+    @Test func staleSuccessfulAttributionReplayRequiresFreshRulesAndAppliedBasisReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epoch = UUID().uuidString.lowercased(), owner = String(repeating: "a", count: 64)
+        let device = String(repeating: "b", count: 64), oldRules = String(repeating: "c", count: 64), newRules = String(repeating: "d", count: 64)
+        let url = root.appending(path: "ledger.json")
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, deviceID: device, frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        try ledger.acceptPrivateBootstrapComplete(fingerprint: oldRules)
+        let label = AnchorHostedVersionedRecord(kind: "quarterActivityAttribution", id: "focusSession/fixture", payload: "{}",
+            version: UUID().uuidString.lowercased(), modifiedAt: 1)
+        let preference = AnchorHostedVersionedRecord(kind: "quarterGoalPreference", id: "automaticReview", payload: "{}",
+            version: UUID().uuidString.lowercased(), modifiedAt: 2)
+        let labelReceipt = AnchorHostedReplicaLedger.SemanticReceipt(state: "applied", records: [label], sequence: 1,
+            logicalTimer: nil, deviceEffectsConfirmed: nil)
+        let basisReceipt = AnchorHostedReplicaLedger.SemanticReceipt(state: "applied", records: [preference], sequence: 2,
+            logicalTimer: nil, deviceEffectsConfirmed: nil)
+        let page = AnchorHostedReplicaPage(changes: [.init(sequence: 1, record: label), .init(sequence: 2, record: preference)], nextCursor: 2, hasMore: false)
+        let transport = Transport(current: try authority(epoch: epoch), replies: [.lost,
+            .success(try JSONEncoder().encode(labelReceipt)), .success(try JSONEncoder().encode(basisReceipt)),
+            .success(try JSONEncoder().encode(page))])
+        var engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        // Legacy reservation: no provenance on the exact wire; the durable
+        // private bootstrap baseline remains the conservative comparison.
+        do {
+            _ = try await engine.semantic(name: "anchor_hosted_execute", arguments: [
+                "action": "set_quarter_activity_attributions", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+            ], confirmed: true)
+            Issue.record("Expected lost response")
+        } catch { #expect(ledger.pendingSemantic?.isAutomatic == true) }
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, deviceID: device, frozenSnapshot: nil)
+        engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        for wrongDevice in [nil, String(repeating: "e", count: 64)] {
+            do {
+                _ = try await engine.retryPendingSemantic(verifiedDeviceID: wrongDevice, verifiedPrivateRuleFingerprint: newRules)
+                Issue.record("Replayed under another grant")
+            } catch { #expect(ledger.pendingSemantic != nil) }
+        }
+        do {
+            _ = try await engine.retryPendingSemantic(verifiedDeviceID: device)
+            Issue.record("Replayed without fresh private-rule proof")
+        } catch { #expect(ledger.pendingSemantic != nil) }
+        #expect(await transport.requests().count == 1)
+        #expect(try await engine.retryPendingSemantic(verifiedDeviceID: device, verifiedPrivateRuleFingerprint: newRules) == labelReceipt)
+        let replay = await transport.requests()
+        #expect(replay[0] == replay[1] && ledger.privateRuleInvalidationPending)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.invalidState) { try ledger.acceptPrivateQuarterRuleFingerprint(newRules) }
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, deviceID: device, frozenSnapshot: nil)
+        engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        #expect(ledger.privateRuleInvalidationPending)
+        let receipt = try await engine.automaticSemantic(.privateBasisInvalidation, arguments: [
+            "action": "set_quarter_goal_review", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+        ])
+        #expect(receipt == basisReceipt)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.invalidState) { try ledger.acceptPrivateQuarterRuleFingerprint(newRules, through: 2) }
+        #expect(try await engine.pullNext(minimumSequence: 2, apply: { _ in }) == false)
+        try ledger.acceptPrivateQuarterRuleFingerprint(newRules, through: 2)
+        #expect(!ledger.privateRuleInvalidationPending && ledger.privateQuarterRuleFingerprint == newRules)
     }
 
     @Test func settledReplicaSkipsEmptyFeedButTimerAndReceiptHighWaterMarkStillPull() async throws {

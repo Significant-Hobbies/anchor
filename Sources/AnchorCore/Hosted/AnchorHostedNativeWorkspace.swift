@@ -1044,6 +1044,12 @@ struct AnchorHostedForegroundRetry {
         // Text entry may keep unsaved SwiftData changes in the UI context.
         // Never apply a network page over such a live draft.
         if ledger.bootstrapComplete, applier.container.mainContext.hasChanges {
+            // A transient interruption may have hidden this verified replica.
+            // Let the owner finish the retained UI draft before any feed apply.
+            container = applier.container
+            status = .ready
+            foregroundRetry.reset()
+            restoreRetryBinding = nil
             privateAnnotationsReady = false
             message = userRejectionNotice ?? "Local edits are awaiting hosted sync."
             return
@@ -1055,19 +1061,20 @@ struct AnchorHostedForegroundRetry {
         }
         if let pending = ledger.pendingSemantic {
             if !pending.isAutomatic { showsSyncProgress = true }
+            var verifiedPrivateRuleFingerprint: String?
             if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
-                let reservedFingerprint = pending.privateRuleFingerprint ?? ledger.privateQuarterRuleFingerprint
                 // A possibly committed label reservation cannot be discarded
                 // or regenerated. Reverify the private rules independently,
                 // then durably require a new hosted basis if they changed.
                 privateAnnotationsReady = false
                 try await privateSync.sync(captureLocalEdits: true)
                 let rules = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
-                if rules.privateRuleFingerprint != reservedFingerprint { try ledger.requirePrivateRuleInvalidation() }
+                verifiedPrivateRuleFingerprint = rules.privateRuleFingerprint
                 guard try await client.localDeviceID() == replicaDeviceID else { throw HostedJournalError.nativeAccessDisabled }
             }
             do {
-                if let receipt = try await replication.retryPendingSemantic() {
+                if let receipt = try await replication.retryPendingSemantic(verifiedDeviceID: replicaDeviceID,
+                    verifiedPrivateRuleFingerprint: verifiedPrivateRuleFingerprint) {
                     targetSequence = max(targetSequence, receipt.sequence)
                 } else {
                     let updated = try await replication.recover()
@@ -1243,7 +1250,7 @@ struct AnchorHostedForegroundRetry {
                             // The ordered receipt is durable. A crash before
                             // recording this local marker merely repeats an
                             // invalidation, never replays a user data change.
-                            try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint)
+                            try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint, through: receipt.sequence)
                         } else {
                             // A competing replica won the exact CAS. Retry
                             // after a fresh feed without reporting a user conflict.
@@ -1382,9 +1389,11 @@ struct AnchorHostedForegroundRetry {
         // A committed local edit during a quiet network read supersedes the
         // unreserved page. Preserve the draft and try its exact CAS next pass.
         if recoverOnTransient, error as? AnchorHostedReplicaLedger.LedgerError == .pendingRequest,
-            status == .ready, let ledger, ledger.pendingPage == nil, ledger.pendingSemantic == nil,
+            status == .ready, let ledger, ledger.pendingPage == nil,
+            ledger.pendingSemantic == nil || ledger.pendingSemantic?.isAutomatic == true,
             let owner = ownerFingerprint, authority?.epoch == ledger.epoch, authority?.nativeAllowed == true,
-            (try? await Self.appleOwnerFingerprint()) == owner, token == generation, !Task.isCancelled
+            (try? await Self.appleOwnerFingerprint()) == owner, let deviceID = ledger.deviceID,
+            (try? await client.localDeviceID()) == deviceID, token == generation, !Task.isCancelled
         {
             privateAnnotationsReady = false
             message = userRejectionNotice ?? "Local edits are awaiting hosted sync."

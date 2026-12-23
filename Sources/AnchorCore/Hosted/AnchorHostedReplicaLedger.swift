@@ -667,13 +667,21 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     func version(kind: String, id: String) -> String? { state.versions[kind + "\t" + id]?.version }
     var privateQuarterRuleFingerprint: String? { state.privateQuarterRuleFingerprint }
     var privateRuleInvalidationPending: Bool { state.privateRuleInvalidationPending == true }
-    func requirePrivateRuleInvalidation() throws {
-        guard !privateRuleInvalidationPending else { return }
+    func reconcilePendingAttributionRules(verifiedFingerprint: String) throws {
+        guard let pending = state.pendingSemantic, pending.isAutomatic,
+            pending.automatic != .privateBasisInvalidation,
+            verifiedFingerprint.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+        else { throw LedgerError.invalidState }
+        let reserved = pending.privateRuleFingerprint ?? state.privateQuarterRuleFingerprint
+        guard reserved != verifiedFingerprint, !privateRuleInvalidationPending else { return }
         var next = state
         next.privateRuleInvalidationPending = true
         try persist(next)
     }
-    func acceptPrivateQuarterRuleFingerprint(_ fingerprint: String) throws {
+    func acceptPrivateQuarterRuleFingerprint(_ fingerprint: String, through sequence: Int64? = nil) throws {
+        if privateRuleInvalidationPending {
+            guard let sequence, sequence <= cursor else { throw LedgerError.invalidState }
+        }
         var next = state
         next.privateQuarterRuleFingerprint = fingerprint
         next.privateRuleInvalidationPending = false

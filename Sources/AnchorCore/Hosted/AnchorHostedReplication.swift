@@ -102,10 +102,17 @@ extension HostedJournalClient: AnchorHostedTransport {}
         return try await sendSemantic(reservation)
     }
 
-    func retryPendingSemantic() async throws -> AnchorHostedReplicaLedger.SemanticReceipt? {
+    func retryPendingSemantic(verifiedDeviceID: String? = nil, verifiedPrivateRuleFingerprint: String? = nil)
+        async throws -> AnchorHostedReplicaLedger.SemanticReceipt?
+    {
         try begin()
         defer { busy = false }
         guard let pending = ledger.pendingSemantic else { return nil }
+        if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
+            guard ledger.deviceID == nil || verifiedDeviceID == ledger.deviceID,
+                let verifiedPrivateRuleFingerprint else { throw HostedJournalError.accountMismatch }
+            try ledger.reconcilePendingAttributionRules(verifiedFingerprint: verifiedPrivateRuleFingerprint)
+        }
         return try await sendSemantic(pending)
     }
 
