@@ -1522,6 +1522,13 @@ private struct HostedTimeLogDraft: Identifiable {
     }
 }
 
+func timeLogIssue(start: Date, end: Date?, now: Date) -> String? {
+    if let end, end <= start { return "Choose an end time after the start." }
+    if start > now { return "Choose a start time in the past." }
+    if let end, end > now.addingTimeInterval(60) { return "End time is in the future. Choose Still happening or an earlier time." }
+    return nil
+}
+
 private struct HostedTimeEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Project.name) private var projects: [Project]
@@ -1529,9 +1536,21 @@ private struct HostedTimeEditor: View {
     @State var draft: HostedTimeLogDraft
     @State private var saveError: String?
     let onDelete: () -> Void
+    @State private var now = Date()
+    private var timeIssue: String? {
+        timeLogIssue(start: draft.start, end: draft.ongoing ? nil : draft.end, now: now)
+    }
+
     private var cannotSave: Bool {
         workspace.blocksJournalInteraction || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || (!draft.ongoing && draft.end <= draft.start)
+            || timeIssue != nil
+    }
+
+    @ViewBuilder private var feedback: some View {
+        if let issue = timeIssue ?? saveError {
+            Text(issue).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { now = $0 }
+        }
     }
 
     @ViewBuilder private var details: some View {
@@ -1604,7 +1623,7 @@ private struct HostedTimeEditor: View {
                     if showDetails { details }
                 }.formStyle(.columns)
             }
-            if let saveError { Text(saveError).font(.caption).foregroundStyle(theme.negative) }
+            feedback
             Divider()
             HStack(spacing: Space.sm) {
                 if draft.existing && draft.expectedVersion != nil {
@@ -1631,7 +1650,7 @@ private struct HostedTimeEditor: View {
                 Toggle("Still happening", isOn: $draft.ongoing)
                 if !draft.ongoing { DatePicker("Ended", selection: $draft.end) }
                 details
-                if let saveError { Text(saveError).font(.caption).foregroundStyle(.red) }
+                feedback
             }.navigationTitle("Log time").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(cannotSave) }
@@ -1641,11 +1660,9 @@ private struct HostedTimeEditor: View {
     #endif
 
     private func save() {
-        guard draft.title.utf16.count <= 240, draft.notes.utf8.count <= 100_000,
-              draft.ongoing ? draft.start <= Date() : draft.end <= Date().addingTimeInterval(60) else {
-            saveError = "Check the times and the length of your activity and notes."
-            return
-        }
+        guard timeLogIssue(start: draft.start, end: draft.ongoing ? nil : draft.end, now: Date()) == nil else { return }
+        guard draft.title.utf16.count <= 240 else { saveError = "Shorten the activity to 240 characters."; return }
+        guard draft.notes.utf8.count <= 100_000 else { saveError = "Shorten the private notes."; return }
         do {
             try draft.save(in: workspace)
             dismiss()
