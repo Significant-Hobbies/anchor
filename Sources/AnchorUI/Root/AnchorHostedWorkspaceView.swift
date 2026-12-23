@@ -148,8 +148,13 @@ public struct AnchorHostedWorkspaceView: View {
 
 private struct HostedJournalContent: View {
     @Environment(\.anchorTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     let workspace: AnchorHostedNativeWorkspace
     let onRevoke: () -> Void
+    @Query(QuarterGoals.descriptor) private var quarterRecords: [AnchorContinuityRecord]
+    @State private var goalSuggestions = GoalSuggestions()
     @State private var tab: Tab = .today
     @State private var checklistDrafts: [ChecklistEntryDraftKey: String] = [:]
     @State private var showMetadata = false
@@ -161,6 +166,7 @@ private struct HostedJournalContent: View {
         case schedule = "Schedule"
         case checklist = "Checklist"
         case history = "Analysis"
+        case goals = "Goals"
     }
     var body: some View {
         VStack(spacing: Space.sm) {
@@ -185,9 +191,7 @@ private struct HostedJournalContent: View {
                     Image(systemName: "ellipsis.circle").accessibilityLabel("Hosted journal settings")
                 }
             }.padding(.horizontal, Space.md).padding(.top, Space.sm)
-            Picker("Journal", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(
-                .segmented
-            ).accessibilityIdentifier("anchor.hosted.tabs").padding(.horizontal, Space.md)
+            journalTabs.padding(.horizontal, Space.md)
             Group {
                 switch tab {
                 case .today: TodayScreen(onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
@@ -195,13 +199,54 @@ private struct HostedJournalContent: View {
                 case .schedule: HostedPlanner(workspace: workspace, onOpenFocus: { tab = .focus })
                 case .checklist: DailyChecklistScreen(textDrafts: $checklistDrafts)
                 case .history: AnalyticsScreen()
+                case .goals: GoalsScreen()
                 }
             }.disabled(workspace.isBusy)
-        }.background(theme.canvas).sheet(isPresented: $showMetadata) { MetadataLibraryEditor().anchorTheme() }.sheet(
+        }.environment(\.quarterGoals, QuarterGoals(records: quarterRecords))
+            .environment(\.goalSuggestions, goalSuggestions)
+            .environment(\.hostedGoalsWorkspace, workspace)
+            .background(theme.canvas).sheet(isPresented: $showMetadata) { MetadataLibraryEditor().anchorTheme() }.sheet(
             isPresented: $showBehavior
         ) { BehaviorProfileEditor().anchorTheme() }.sheet(isPresented: $showPrivateHistory) {
             HostedPrivateHistory(workspace: workspace).anchorTheme()
         }
+    }
+
+    @ViewBuilder private var journalTabs: some View {
+        #if os(iOS)
+        if horizontalSizeClass == .compact {
+            ViewThatFits(in: .horizontal) {
+                compactTabs
+                ScrollView(.horizontal, showsIndicators: false) { compactTabs }
+            }
+            .accessibilityIdentifier("anchor.hosted.tabs")
+        } else {
+            segmentedTabs
+        }
+        #else
+        segmentedTabs
+        #endif
+    }
+
+    private var segmentedTabs: some View {
+        Picker("Journal", selection: $tab) {
+            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
+        }.pickerStyle(.segmented).accessibilityIdentifier("anchor.hosted.tabs")
+    }
+
+    private var compactTabs: some View {
+        HStack(spacing: 2) {
+            ForEach(Tab.allCases, id: \.self) { item in
+                Button { tab = item } label: {
+                    Text(item.rawValue).font(.caption.weight(.semibold)).fixedSize()
+                        .padding(.horizontal, 4).frame(minWidth: 44, minHeight: 44)
+                        .background(tab == item ? theme.surfaceRaised : .clear, in: Capsule())
+                        .foregroundStyle(tab == item ? theme.textPrimary : theme.textSecondary)
+                }.buttonStyle(.plain)
+                    .accessibilityAddTraits(tab == item ? .isSelected : [])
+                    .accessibilityIdentifier("anchor.hosted.tab." + item.rawValue.lowercased())
+            }
+        }.padding(.horizontal, 2).background(theme.surface, in: Capsule()).fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -481,6 +526,8 @@ private struct HostedPlanner: View {
     @State private var confirmation: HostedDayConfirmationDraft?
     @State private var deleting: PlanBlock?
     @State private var deletingVersion: String?
+    @State private var deletingOccurrenceDay: String?
+    @State private var deletingExclusionVersion: String?
     @State private var archiveTemplate: ScheduleTemplate?
     @State private var archiveVersion: String?
     @State private var confirmDelete = false
@@ -604,16 +651,22 @@ private struct HostedPlanner: View {
                                         Button("Focus") { start(block) }
                                     }
                                 }
+                            } else {
+                                Text(block.stateRaw).font(.caption).foregroundStyle(theme.textSecondary)
+                            }
+                            if deletable(block) {
                                 Button(role: .destructive) {
                                     deleting = block
-                                    deletingVersion = workspace.version(
-                                        kind: "planBlock", id: block.id.uuidString.lowercased())
+                                    deletingVersion = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
+                                    let original = hostedDayKey(block.templateOccurrenceDay ?? block.plannedStart)
+                                    deletingOccurrenceDay = original
+                                    deletingExclusionVersion = block.templateID.flatMap {
+                                        workspace.version(kind: "routineOccurrenceExclusion", id: $0.uuidString.lowercased() + "/" + original)
+                                    }
                                     confirmDelete = true
                                 } label: {
                                     Image(systemName: "trash")
                                 }.accessibilityLabel("Delete block")
-                            } else {
-                                Text(block.stateRaw).font(.caption).foregroundStyle(theme.textSecondary)
                             }
                         }
                     }
@@ -652,7 +705,9 @@ private struct HostedPlanner: View {
             HostedCopyDayEditor(workspace: workspace, source: day)
         }.confirmationDialog("Delete this entry?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
-                if let deleting, let deletingVersion { delete(deleting, version: deletingVersion) }
+                if let deleting, let deletingVersion, let deletingOccurrenceDay {
+                    delete(deleting, version: deletingVersion, occurrenceDay: deletingOccurrenceDay, exclusionVersion: deletingExclusionVersion)
+                }
             }
         }.confirmationDialog("Archive this recurring item?", isPresented: $confirmArchive, titleVisibility: .visible) {
             Button("Archive", role: .destructive) {
@@ -667,6 +722,14 @@ private struct HostedPlanner: View {
     private func manual(_ block: PlanBlock) -> Bool {
         block.isUnplannedTimeLog && block.sessionID == nil && block.templateID == nil
             && !workspace.isIntegrationProtected(blockID: block.id)
+    }
+    private func deletable(_ block: PlanBlock) -> Bool {
+        if manual(block) { return true }
+        guard !block.isUnplannedTimeLog, block.state != .inProgress,
+              !workspace.isIntegrationProtected(blockID: block.id) else { return false }
+        guard let timer = try? workspace.logicalTimerState() else { return false }
+        if let sessionID = block.sessionID, timer.sessionID == sessionID { return false }
+        return true
     }
     private func completed(_ habit: ScheduleTemplate) -> Bool {
         completions.first { $0.habitID == habit.id && Calendar.current.isDate($0.day, inSameDayAs: day) }?.isCompleted
@@ -745,15 +808,21 @@ private struct HostedPlanner: View {
             }
         }
     }
-    private func delete(_ block: PlanBlock, version: String) {
+    private func delete(_ block: PlanBlock, version: String, occurrenceDay: String, exclusionVersion: String?) {
+        var arguments: [String: Any] = [
+            "action": block.isUnplannedTimeLog ? "delete_time_log" : "delete_schedule_occurrence",
+            "requestId": UUID().uuidString.lowercased(), "confirm": true,
+            "id": block.id.uuidString.lowercased(), "expectedVersion": version, "preservePrivate": true,
+        ]
+        if !block.isUnplannedTimeLog {
+            arguments["day"] = occurrenceDay
+            arguments["timeZone"] = dateZone
+            arguments["expectedExclusionVersion"] = exclusionVersion as Any? ?? NSNull()
+        }
         Task {
-            await workspace.semantic(
-                name: "anchor_hosted_execute",
-                arguments: [
-                    "action": block.isUnplannedTimeLog ? "delete_time_log" : "delete_plan_block",
-                    "requestId": UUID().uuidString.lowercased(), "confirm": true,
-                    "id": block.id.uuidString.lowercased(), "expectedVersion": version, "preservePrivate": true,
-                ], confirmed: true)
+            if !(await workspace.semantic(name: "anchor_hosted_execute", arguments: arguments, confirmed: true)) {
+                notice = "Couldn’t remove this entry. Refresh the schedule and try again."
+            }
         }
     }
     private func reconcile(_ template: ScheduleTemplate) {

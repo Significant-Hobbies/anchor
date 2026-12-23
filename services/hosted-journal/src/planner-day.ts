@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { canonicalJson, HostedJournalError, MAX_BATCH_RECORDS, newRecord, sha256,
   type HostedRecord, type HostedStore, type Owner, type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
-import { anchorPolicy, parsePayload, type AnchorKind, type Payload } from './policy';
+import { anchorPolicy, parsePayload, isRemovedPlanID, assertUnambiguousSessionLink, type AnchorKind, type Payload } from './policy';
 
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -23,6 +23,8 @@ const actions = [
   z.strictObject({...base,...day,action:z.literal('reconcile_schedule_template'),id:uuid,expectedVersion:uuid,preservePrivate:z.literal(true).optional()}),
   z.strictObject({...base,...day,action:z.literal('copy_day'),targetDay:z.iso.date(),
     ids:z.array(uuid).min(1).max(MAX_BATCH_RECORDS).refine(ids=>new Set(ids).size===ids.length).optional()}),
+  z.strictObject({...base,...day,action:z.literal('delete_schedule_occurrence'),id:uuid,expectedVersion:uuid,
+    expectedExclusionVersion:uuid.nullable(),preservePrivate:z.literal(true).optional()}),
 ] as const;
 export const plannerDayAction = z.discriminatedUnion('action',actions);
 type Action = z.infer<typeof plannerDayAction>;
@@ -180,8 +182,62 @@ export class AnchorHostedPlannerDay {
       projectID:template.data.projectID,templateID:template.record.id,templateOccurrenceDay:day.isoStart,isTemplateOverride:override,
       sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none',privateDeletionProtected:false};
   }
+  private async exclusion(owner:Owner,templateID:string,day:PlannerDay) {
+    return this.store.read(owner,'routineOccurrenceExclusion',`${templateID}/${day.key}`);
+  }
+  private async deleteOccurrence(owner:Owner,day:PlannerDay,input:Extract<Action,{action:'delete_schedule_occurrence'}>,now:number,allowPrivatePreservation:boolean) {
+    const prior=await this.store.read(owner,'planBlock',input.id);
+    if(prior?.version!==input.expectedVersion||prior.payload===null)conflict();
+    const block=parsePayload({...prior,kind:'planBlock'})!;
+    if(!day.contains(block.templateOccurrenceDay??block.plannedStart)||block.stateRaw==='inProgress'||block.isUnplannedTimeLog||
+      block.integrationProtection!=='none'||(block.privateDeletionProtected!==false&&!(allowPrivatePreservation&&input.preservePrivate===true))) protectedRecord();
+    const timer=await this.store.read(owner,'timerState','active');
+    if(!timer?.payload||parsePayload({...timer,kind:'timerState'})!.planBlockID===input.id)protectedRecord();
+    let session:Payload<'focusSession'>|null=null;
+    if(block.sessionID) {
+      const row=await this.store.read(owner,'focusSession',block.sessionID);
+      if(!row?.payload)protectedRecord();
+      session=parsePayload({...row,kind:'focusSession'})!;
+      if(session.stateRaw!=='finished')protectedRecord();
+      await assertUnambiguousSessionLink(owner,this.store,input.id,block.sessionID);
+    }
+    // A scheduled row is independent of completed timer, actual-entry and
+    // divergence history. Keep those records and remember its removal for
+    // future projection/materialization and blocker suppression.
+    const writes:RecordWrite<AnchorKind>[]=[newRecord({kind:'planBlock',id:input.id,payload:null},prior,now)];
+    if(block.templateID) {
+      const marker=await this.exclusion(owner,block.templateID,day);
+      if((marker?.version??null)!==input.expectedExclusionVersion)conflict();
+      const before=marker?parsePayload({...marker,kind:'routineOccurrenceExclusion'}):null;
+      const removedBlockIDs=[...new Set([...(before?.removedBlockIDs??[]),input.id])].sort();
+      writes.push(this.write('routineOccurrenceExclusion',`${block.templateID}/${day.key}`,{templateID:block.templateID,day:day.key,removedBlockIDs},marker,now));
+    } else {
+      const marker=await this.store.read(owner,'planRemoval',input.id);
+      if((marker?.version??null)!==input.expectedExclusionVersion)conflict();
+      writes.push(this.write('planRemoval',input.id,{blockID:input.id},marker,now));
+    }
+    const saved=await this.store.read(owner,'actualEntry',input.id);
+    const existing=saved?.payload?parsePayload({...saved,kind:'actualEntry'})!:null;
+    if(existing?.sourcePlanID&&existing.sourcePlanID!==input.id)protectedRecord();
+    if(existing?.sourceSessionID&&existing.sourceSessionID!==block.sessionID)protectedRecord();
+    const start=session?.startedAt??block.actualStartedAt,end=session?.endedAt??block.actualEndedAt;
+    // Preserve the same interval that Review used before removal, including
+    // a saved edit that superseded a linked focus session.
+    if(existing||(start&&end&&Date.parse(end)>Date.parse(start))) {
+      const goal=session?.goalID?await this.store.read(owner,'goal',session.goalID):null;
+      const title=session?(session.intent||(goal?.payload?parsePayload({...goal,kind:'goal'})!.title:'')||'Focus session'):block.title;
+      const history:Payload<'actualEntry'>={
+        title:existing?.title??title,start:existing?.start??start!,end:existing?.end??end!,
+        sourcePlanID:input.id,...(block.sessionID?{sourceSessionID:block.sessionID}:{}),
+        privateDeletionProtected:block.privateDeletionProtected!==false||(existing!==null&&existing.privateDeletionProtected!==false),
+      };
+      writes.push(this.write('actualEntry',input.id,history,saved,now));
+    }
+    return writes;
+  }
   async plan(owner:Owner,input:Exclude<Action,{action:'materialize_day'}>,now:number,allowPrivatePreservation:boolean):Promise<RecordWrite<AnchorKind>[]> {
     const day=new PlannerDay(input.day,input.timeZone),at=new Date(now).toISOString();
+    if(input.action==='delete_schedule_occurrence')return this.deleteOccurrence(owner,day,input,now,allowPrivatePreservation);
     if(input.action==='copy_day') return this.copy(owner,day,input,now);
     if(input.action==='save_schedule_template'||input.action==='archive_schedule_template'||input.action==='reconcile_schedule_template') {
       return this.changeTemplate(owner,day,input,now,allowPrivatePreservation);
@@ -198,7 +254,7 @@ export class AnchorHostedPlannerDay {
     if(input.action==='place_habit') {
       if(!day.contains(input.plannedStart)) protectedRecord();
       if(state.placed) return [];
-      if(await this.store.read(owner,'planBlock',input.id)) conflict();
+      if(await this.store.read(owner,'planBlock',input.id)||await isRemovedPlanID(owner,this.store,input.id)) conflict();
       return [this.write('planBlock',input.id,this.block(state.habit,day,input.plannedStart,input.plannedSeconds,true,now),null,now)];
     }
     if(day.key>day.keyAt(now)) protectedRecord();
@@ -243,6 +299,7 @@ export class AnchorHostedPlannerDay {
       if(Date.parse(occurrence)<day.start||block.stateRaw!=='planned'||block.isTemplateOverride) continue;
       if(block.sessionID||block.actualStartedAt||block.actualEndedAt||block.isUnplannedTimeLog||block.integrationProtection!=='none') protectedRecord();
       const occurrenceDay=new PlannerDay(day.keyAt(Date.parse(occurrence)),day.timeZone);
+      if((await this.exclusion(owner,input.id,occurrenceDay))?.payload!=null)protectedRecord();
       if(!occurrenceDay.applies(next)) {
         if(block.privateDeletionProtected!==false&&!(allowPrivatePreservation&&input.preservePrivate===true)) protectedRecord();
         writes.push(newRecord({kind:'planBlock',id:value.record.id,payload:null},value.record,now));
@@ -252,10 +309,12 @@ export class AnchorHostedPlannerDay {
         if(canonicalJson({...updated,updatedAt:block.updatedAt})!==canonicalJson(block)) writes.push(this.write('planBlock',value.record.id,updated,value.record,now));
       }
     }
-    if(!prior&&!occupied&&day.applies(next)) {
+    if(!prior&&!occupied&&day.applies(next)&&(await this.exclusion(owner,input.id,day))?.payload==null) {
       const id=await this.occurrenceID(template,day);
-      const start=new Date(day.start+next.startMinutesFromMidnight*60_000).toISOString();
-      writes.push(this.write('planBlock',id,this.block(template,day,start,next.plannedSeconds,false,now),null,now));
+      if(!await this.store.read(owner,'planBlock',id)&&!await isRemovedPlanID(owner,this.store,id)) {
+        const start=new Date(day.start+next.startMinutesFromMidnight*60_000).toISOString();
+        writes.push(this.write('planBlock',id,this.block(template,day,start,next.plannedSeconds,false,now),null,now));
+      }
     }
     if(writes.length>MAX_BATCH_RECORDS) throw new HostedJournalError('too_many_records','Too many future occurrences for one atomic template edit.');
     return writes;
@@ -268,7 +327,7 @@ export class AnchorHostedPlannerDay {
       const block=value.data;
       if(block.isUnplannedTimeLog||!source.contains(block.plannedStart)||(selected&&!selected.has(value.record.id))) continue;
       const id=await deterministicID('copy-day',[input.requestId,value.record.id]);
-      if(await this.store.read(owner,'planBlock',id)) conflict();
+      if(await this.store.read(owner,'planBlock',id)||await isRemovedPlanID(owner,this.store,id)) conflict();
       const plannedStart=target.atClock(source.secondsAt(Date.parse(block.plannedStart)));
       writes.push(this.write('planBlock',id,{title:block.title,projectID:block.projectID,kindRaw:block.kindRaw,flexibilityRaw:block.flexibilityRaw,
         plannedStart,plannedSeconds:block.plannedSeconds,stateRaw:'planned',createdAt:timestamp,updatedAt:timestamp,templateID:null,
@@ -289,10 +348,11 @@ export class AnchorHostedPlannerDay {
       if(value.data.templateID&&day.contains(value.data.templateOccurrenceDay??value.data.plannedStart)) occupied.add(value.data.templateID);
     for await (const template of this.scan(owner,'scheduleTemplate')) {
       if(template.data.isBehaviorHabit||!day.applies(template.data)||occupied.has(template.record.id)) continue;
+      if((await this.exclusion(owner,template.record.id,day))?.payload!=null)continue;
       const id=await this.occurrenceID(template,day);
       // An existing tombstone represents an owner deletion. Preserve it even
       // if every device later opens the same day and requests materialization.
-      if(await this.store.read(owner,'planBlock',id)) continue;
+      if(await this.store.read(owner,'planBlock',id)||await isRemovedPlanID(owner,this.store,id)) continue;
       if(writes.length===MAX_BATCH_RECORDS) return {writes,hasMore:true};
       const start=new Date(day.start+template.data.startMinutesFromMidnight*60_000).toISOString();
       writes.push(this.write('planBlock',id,this.block(template,day,start,template.data.plannedSeconds,false,now),null,now));

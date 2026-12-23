@@ -1,0 +1,723 @@
+#if !os(watchOS)
+import AnchorCore
+import CoreData
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Share suggestions between the timetable, review and checklist. Only one
+/// inference runs at a time, even when many rows become visible together.
+@MainActor @Observable final class GoalSuggestions {
+    private var results: [String: GoalLink] = [:]
+    @ObservationIgnored private var pending: [String] = []
+    @ObservationIgnored private var processing = false
+    private var outcomes: [String] = []
+    @ObservationIgnored private var latest = QuarterGoals()
+
+    func link(_ title: String, in goals: QuarterGoals) -> GoalLink {
+        goals.resolved(title, suggestion: outcomes == goals.modelContext ? results[title] : nil)
+    }
+
+    func request(_ title: String, in goals: QuarterGoals) async {
+        guard !goals.isEmpty, goals.link(title) == .review, !goals.isManual(title),
+              TaggingService.availability.isAvailable else { return }
+        latest = goals
+        let current = goals.modelContext
+        if outcomes != current {
+            outcomes = current
+            results.removeAll()
+            pending.removeAll()
+        }
+        guard results[title] == nil, !pending.contains(title), pending.count < 256 else { return }
+        pending.append(title)
+        guard !processing else { return }
+        processing = true
+        defer { processing = false }
+        while !pending.isEmpty {
+            let next = pending.removeFirst()
+            let snapshot = outcomes
+            let result = await TaggingService().suggestPillar(title: next, goals: latest)
+            guard snapshot == outcomes else { continue }
+            if results.count >= 512 { results.removeAll() }
+            results[next] = result
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var goalSuggestions: GoalSuggestions?
+    @Entry var quarterGoals = QuarterGoals()
+    @Entry var hostedGoalsWorkspace: AnchorHostedNativeWorkspace?
+}
+
+extension Pillar {
+    var chartColor: Color {
+        switch self {
+        case .pay: Color(red: 0.61, green: 0.73, blue: 1)
+        case .learning: Color(red: 0.74, green: 0.65, blue: 1)
+        case .fitness: Color(red: 0.45, green: 0.86, blue: 0.69)
+        case .relationships: Color(red: 1, green: 0.61, blue: 0.75)
+        case .personal: Color(red: 0.96, green: 0.75, blue: 0.47)
+        default: Color(red: 0.45, green: 0.83, blue: 0.94)
+        }
+    }
+}
+
+struct GoalBadge: View {
+    @Environment(\.quarterGoals) private var goals
+    @Environment(\.anchorTheme) private var theme
+    @Environment(\.goalSuggestions) private var suggestions
+    let title: String
+    var pillar: Pillar?
+    let itemID: UUID?
+
+    init(_ title: String, pillar: Pillar? = nil, itemID: UUID? = nil) {
+        self.itemID = itemID
+        self.title = title
+        self.pillar = pillar
+    }
+
+    private var assignment: GoalLink? { itemID.flatMap { goals.assignment(for: $0) } }
+    private var link: GoalLink {
+        if let pillar { return .goal(pillar) }
+        if let assignment { return assignment }
+        return suggestions?.link(title, in: goals) ?? goals.resolved(title)
+    }
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var tint: Color {
+        if scheme == .dark, case .goal(let goal) = link { return goal.chartColor }
+        return fallbackTint
+    }
+
+    private var fallbackTint: Color {
+        switch link {
+        case .goal(.pay): theme.accent
+        case .goal(.learning): .purple
+        case .goal(.fitness): theme.positive
+        case .goal(.relationships): .pink
+        case .goal(.personal): theme.caution
+        case .goal: theme.accent
+        case .unrelated, .review: theme.textSecondary
+        }
+    }
+
+    var body: some View {
+        Text(goals.label(link)).font(.caption.weight(.semibold)).lineLimit(1)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .foregroundStyle(tint).background(tint.opacity(0.12), in: .rect(cornerRadius: 6))
+            .help(goals.label(link))
+            .task(id: [title, assignment?.label ?? ""] + goals.modelContext) {
+                guard pillar == nil, assignment == nil, let suggestions, !goals.isEmpty,
+                      goals.link(title) == .review, !goals.isManual(title) else { return }
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                Task { await suggestions.request(title, in: goals) }
+            }
+    }
+}
+
+struct GoalItemMenu: View {
+    @Environment(\.hostedGoalsWorkspace) private var hosted
+    @Environment(\.modelContext) private var context
+    @Environment(\.quarterGoals) private var goals
+    @State private var failed = false
+    let title: String
+    let itemID: UUID
+
+    var body: some View {
+        Menu {
+            Section("This item only") {
+                ForEach(goals.pillars, id: \.self) { choice(.goal($0)) }
+                choice(.unrelated)
+                choice(.review)
+                choice(nil)
+            }
+            Menu("All matching titles") {
+                ForEach(goals.pillars, id: \.self) { pillar in
+                    Button(goals[pillar].title) { remember(.goal(pillar)) }
+                }
+                Button("No goal") { remember(.unrelated) }
+                Button("Forget title rule") { remember(nil) }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                GoalBadge(title, itemID: itemID).frame(maxWidth: 122)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .contentShape(Rectangle())
+        }
+        #if os(macOS)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        #else
+        .frame(minHeight: 44)
+        #endif
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Goal for " + title)
+        .accessibilityIdentifier("anchor.goal.item." + itemID.uuidString)
+        .alert("Couldn’t save the goal for this item", isPresented: $failed) {}
+    }
+
+    private func remember(_ link: GoalLink?) {
+        if let hosted {
+            // Remember the correction privately before attempting to clear
+            // a hosted override. A network rejection leaves that override
+            // in place and the user can retry without losing the rule.
+            do {
+                let generation: UUID?
+                if case .goal(let pillar) = link { generation = goals.generation(for: pillar) } else { generation = nil }
+                try QuarterGoals.correct(title, to: link, in: context.container, expectedGoalGeneration: generation)
+            } catch { failed = true; return }
+            Task {
+                if link != nil, goals.assignment(for: itemID) != nil,
+                   !(await hosted.setQuarterGoalAssignment(itemID: itemID, link: nil, goals: goals)) { failed = true }
+                await hosted.syncNow()
+            }
+        } else {
+            do { try QuarterGoals.correct(title, to: link, clearingOverride: link == nil ? nil : itemID, in: context.container) }
+            catch { failed = true }
+        }
+    }
+
+    private func choice(_ link: GoalLink?) -> some View {
+        Button {
+            if let hosted {
+                Task { if !(await hosted.setQuarterGoalAssignment(itemID: itemID, link: link, goals: goals)) { failed = true } }
+            } else {
+                do { try QuarterGoals.assign(link, to: itemID, in: context.container) }
+                catch { failed = true }
+            }
+        } label: {
+            let label = link.map(goals.label) ?? "Automatic"
+            if goals.assignment(for: itemID) == link {
+                Label(label, systemImage: "checkmark")
+            } else {
+                Text(label)
+            }
+        }
+    }
+}
+
+private struct GoalEdit: Identifiable {
+    let id = UUID()
+    let original: QuarterGoal?
+    var version: String? = nil
+}
+
+struct QuarterGoalEditor: View {
+    @Environment(\.hostedGoalsWorkspace) private var hosted
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.anchorTheme) private var theme
+    let original: QuarterGoal?
+    let expectedVersion: String?
+    @State private var pillar: Pillar
+    @State private var submitting = false
+    @State private var name: String
+    @State private var outcome: String
+    @State private var commitment: String
+    @State private var confirmingDelete = false
+    @State private var message: String?
+
+    init(original: QuarterGoal?, expectedVersion: String? = nil) {
+        self.original = original
+        self.expectedVersion = expectedVersion
+        _pillar = State(initialValue: original?.pillar ?? .custom())
+        _name = State(initialValue: original?.title ?? "")
+        _outcome = State(initialValue: original?.outcome ?? "")
+        _commitment = State(initialValue: original?.commitment ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Text(original == nil ? "Add goal" : "Edit goal").font(AnchorTypography.sectionTitle)
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Pillar")
+                TextField("Pillar name", text: $name)
+            }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Outcome by March 31, 2027")
+                TextField("What do you want to achieve?", text: $outcome, axis: .vertical).lineLimit(2...8)
+            }
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Weekly commitment")
+                TextField("What will you do each week?", text: $commitment, axis: .vertical).lineLimit(2...6)
+            }
+            if let message { Text(message).font(.callout).foregroundStyle(theme.caution) }
+            HStack {
+                if original != nil {
+                    Button("Delete goal", role: .destructive) { confirmingDelete = true }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(trimmed(name).isEmpty || trimmed(outcome).isEmpty)
+            }
+        }
+        .disabled(submitting)
+        .textFieldStyle(.roundedBorder).padding(Space.lg)
+        #if os(macOS)
+        .frame(width: 480)
+        #endif
+        .alert("Delete this goal?", isPresented: $confirmingDelete) {
+            Button("Delete goal", role: .destructive) {
+                guard let original else { return }
+                if let hosted {
+                    guard let expectedVersion else { message = "Refresh this goal and try again."; return }
+                    submit(hosted, fields: ["action": "delete_quarter_goal", "pillarID": original.pillar.hostedToken,
+                                            "expectedVersion": expectedVersion])
+                } else {
+                    change { try QuarterGoals.delete(original, in: context.container) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Activities stay in your planner. Links and title rules for this goal will be removed.")
+        }
+    }
+
+    private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func save() {
+        let title = trimmed(name)
+        let goal = QuarterGoal(pillar, name: title, outcome: trimmed(outcome), commitment: trimmed(commitment))
+        if let hosted {
+            guard original == nil || expectedVersion != nil else { message = "Refresh this goal and try again."; return }
+            submit(hosted, fields: [
+                "action": "save_quarter_goal", "pillarID": pillar.hostedToken, "name": title,
+                "outcome": goal.outcome, "commitment": goal.commitment,
+                "expectedVersion": expectedVersion as Any? ?? NSNull(),
+            ])
+        } else {
+            change { try QuarterGoals.commit(goal, replacing: original, in: context.container) }
+        }
+    }
+
+    private func submit(_ hosted: AnchorHostedNativeWorkspace, fields: [String: Any]) {
+        guard !submitting else { return }
+        submitting = true
+        let arguments = fields.merging(["quarter": "2027Q1", "requestId": UUID().uuidString.lowercased(), "confirm": true]) { a, _ in a }
+        Task {
+            let success = await hosted.semantic(name: "anchor_hosted_execute", arguments: arguments, confirmed: true)
+            submitting = false
+            if success { dismiss() } else { message = "Couldn’t save the hosted goal. Refresh and try again." }
+        }
+    }
+
+    private func change(_ write: () throws -> Void) {
+        do {
+            try write()
+            dismiss()
+        } catch QuarterGoals.EditError.duplicate {
+            message = "This pillar already has a goal."
+        } catch QuarterGoals.EditError.changed {
+            message = "This goal changed. Close and reopen it to see the latest version."
+        } catch QuarterGoals.EditError.invalid {
+            message = "Choose a different pillar name."
+        } catch {
+            message = "Couldn’t save changes. Try again."
+        }
+    }
+}
+
+private struct GoalActivity: Identifiable {
+    let id = UUID()
+    let title: String
+    let source: String
+    let date: Date
+    var itemID: UUID?
+    var complete = false
+}
+
+struct GoalsScreen: View {
+    @Environment(\.hostedGoalsWorkspace) private var hosted
+    @Environment(\.goalSuggestions) private var suggestions
+    @Environment(\.quarterGoals) private var goals
+    @Environment(\.modelContext) private var context
+    @Environment(\.anchorTheme) private var theme
+    @Environment(\.anchorWorkspaceMaxWidth) private var width
+    @Environment(\.dynamicTypeSize) private var type
+    @Query(sort: \PlanBlock.plannedStart) private var plans: [PlanBlock]
+    @Query(sort: \FocusSession.startedAt) private var sessions: [FocusSession]
+    @State private var editor: GoalEdit?
+    @State private var importing = false
+    @State private var failed = false
+    @State private var review = false
+    @State private var settingFailed = false
+    @State private var needsReview = false
+    @State private var date = Date()
+    @State private var saved: [GoalActivity] = []
+    @State private var notice = false
+
+    private var week: DateInterval {
+        var calendar = Calendar.current
+        calendar.firstWeekday = 2
+        return calendar.dateInterval(of: .weekOfYear, for: date)!
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let wide = proxy.size.width >= 760 && !type.isAccessibilitySize
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.md) {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("Q1 2027  /  March 31").font(.caption.weight(.semibold)).foregroundStyle(theme.textSecondary)
+                            Text(review ? "Weekly review" : "Goals").font(AnchorTypography.pageTitle)
+                        }
+                        Spacer()
+                        if !review {
+                            Button { editor = GoalEdit(original: nil) } label: {
+                                if wide {
+                                    Label("Add goal", systemImage: "plus")
+                                } else {
+                                    Label("Add goal", systemImage: "plus").labelStyle(.iconOnly)
+                                }
+                            }
+                            .buttonStyle(QuietButtonStyle(expands: false))
+                            .accessibilityIdentifier("anchor.goals.add")
+                        }
+                        Button(review ? "Back to goals" : "Weekly review") {
+                            if review { date = Date() }
+                            review.toggle()
+                            needsReview = false
+                        }.buttonStyle(QuietButtonStyle(expands: false))
+                    }
+                    if notice { Text("Some activity could not be loaded.").foregroundStyle(theme.caution) }
+                    CalendarActuals(blocks: visible, sessions: sessions, allBlocks: plans) { data in
+                        if review {
+                            reviewHeader
+                            activityList(data)
+                        } else {
+                            overview(data, wide: wide)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(Space.md).frame(maxWidth: max(width, 1040)).frame(maxWidth: .infinity)
+            }
+        }
+        .background(theme.canvas)
+        .task(id: week.start) { reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .threeThingsChanged)) { _ in reload() }
+        .task(id: saved.map(\.title) + goals.modelContext) {
+            guard let suggestions else { return }
+            for item in saved where item.itemID.flatMap({ goals.assignment(for: $0) }) == nil {
+                guard !Task.isCancelled else { return }
+                await suggestions.request(item.title, in: goals)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            if !review { date = Date() }
+            reload()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reload() }
+        .sheet(item: $editor) { edit in
+            QuarterGoalEditor(original: edit.original, expectedVersion: edit.version)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            guard case .success(let url) = result else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let imported = try JSONDecoder().decode([QuarterGoal].self, from: Data(contentsOf: url))
+                guard !imported.isEmpty, Set(imported.map(\.pillar)).count == imported.count else { failed = true; return }
+                if let hosted {
+                    let values: [[String: Any]] = imported.map {
+                        ["pillarID": $0.pillar.hostedToken, "name": $0.name as Any? ?? NSNull(),
+                         "outcome": $0.outcome, "commitment": $0.commitment]
+                    }
+                    Task {
+                        if !(await hosted.semantic(name: "anchor_hosted_execute", arguments: [
+                            "action": "import_quarter_goals", "quarter": "2027Q1",
+                            "requestId": UUID().uuidString.lowercased(), "confirm": true, "goals": values,
+                        ], confirmed: true)) { failed = true }
+                    }
+                } else {
+                    try QuarterGoals.save(imported, in: context.container, onlyIfEmpty: true)
+                }
+            } catch { failed = true }
+        }
+        .alert("Couldn’t update automatic review", isPresented: $settingFailed) {}
+        .alert("Couldn’t save goals", isPresented: $failed) {}
+    }
+
+    private func resolve(_ title: String) -> GoalLink {
+        suggestions?.link(title, in: goals) ?? goals.resolved(title)
+    }
+
+    @ViewBuilder private func overview(_ data: CalendarActualData, wide: Bool) -> some View {
+        let entries = data.entries + data.ongoing.filter { !data.recordedIDs.contains($0.id) }
+        let period = DateInterval(start: week.start, end: max(week.start, min(Date(), week.end)))
+        let times = AnalyticsEngine().goalTime(entries, in: period, link: resolve)
+        let titles = Set(entries.filter { $0.start < period.end && $0.end > period.start }.map(\.title))
+        VStack(alignment: .leading, spacing: Space.md) {
+            if goals.isEmpty {
+                Button("Import goals", systemImage: "square.and.arrow.down") { importing = true }
+            } else if data.available {
+                timeSummary(times, wide: wide)
+            } else {
+                Text("Recorded time unavailable").foregroundStyle(theme.caution)
+            }
+            if wide && !goals.isEmpty {
+                HStack {
+                    Text("Pillar").frame(width: 132, alignment: .leading)
+                    Text("Outcome by March 31").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Weekly commitment").frame(width: 242, alignment: .leading)
+                }.font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+            }
+            ForEach(goals.pillars, id: \.self) { pillar in
+                Divider()
+                Button {
+                    editor = GoalEdit(original: goals[pillar], version: hosted?.version(kind: "quarterGoal", id: "2027Q1/" + pillar.hostedToken))
+                } label: {
+                    goalRow(goals[pillar], wide: wide)
+                }.buttonStyle(.plain)
+                HStack {
+                    if data.available {
+                        Text(times[.goal(pillar)].map(Format.duration) ?? "0m").monospacedDigit().bold()
+                    }
+                    linkedItems(pillar)
+                }.font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+            }
+        }
+        .task(id: titles.sorted() + goals.modelContext) {
+            guard let suggestions else { return }
+            for title in titles {
+                guard !Task.isCancelled else { return }
+                await suggestions.request(title, in: goals)
+            }
+        }
+    }
+
+    private func timeSummary(_ times: [GoalLink: TimeInterval], wide: Bool) -> some View {
+        let total = times.values.reduce(0, +)
+        let linked = goals.pillars.reduce(0.0) { $0 + times[.goal($1), default: 0] }
+        let keys = goals.pillars.map(GoalLink.goal) + [.unrelated, .review]
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            HStack {
+                Text("This week").font(AnchorTypography.sectionTitle)
+                Spacer()
+                Text(total > 0 ? "\(Format.duration(total)) recorded" : "No recorded time")
+                    .font(.callout).foregroundStyle(theme.textSecondary)
+            }
+            if total > 0 {
+                GeometryReader { proxy in
+                    HStack(spacing: 0) {
+                        ForEach(keys, id: \.self) { key in
+                            segmentColor(key).frame(width: proxy.size.width * (times[key, default: 0] / total))
+                        }
+                    }
+                }.frame(height: 10).clipShape(Capsule()).accessibilityHidden(true)
+                let layout = wide ? AnyLayout(HStackLayout(spacing: Space.lg)) : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs))
+                layout {
+                    Text("\(Format.duration(linked)) toward goals · \((linked / total).formatted(.percent.precision(.fractionLength(0))))").bold()
+                    Text("\(times[.unrelated].map(Format.duration) ?? "0m") no goal").foregroundStyle(theme.textSecondary)
+                    if let pending = times[.review] {
+                        Text("\(Format.duration(pending)) needs review").foregroundStyle(theme.caution)
+                    }
+                }.font(.callout).monospacedDigit()
+            }
+        }
+        .padding(Space.md).background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func segmentColor(_ link: GoalLink) -> Color {
+        switch link {
+        case .goal(let pillar): pillar.chartColor
+        case .unrelated: theme.textTertiary.opacity(0.45)
+        case .review: theme.caution
+        }
+    }
+
+    private func goalRow(_ goal: QuarterGoal, wide: Bool) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment: .leading))
+        return layout {
+            GoalBadge("", pillar: goal.pillar).frame(width: wide ? 132 : nil, alignment: .leading)
+            Text(goal.outcome.isEmpty ? "Add outcome" : goal.outcome)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                if !wide { Image(systemName: "repeat") }
+                Text(goal.commitment.isEmpty ? "Add weekly commitment" : goal.commitment)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption)
+            }.foregroundStyle(theme.textSecondary).frame(width: wide ? 242 : nil, alignment: .leading)
+        }
+        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, Space.xs).contentShape(Rectangle())
+    }
+
+    private var visible: [PlanBlock] { CalendarBlockVisibility().filter(plans) }
+
+    private var reviewHeader: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Toggle("Automatically mark unmatched items “No goal”", isOn: Binding(
+                get: { goals.automaticReview },
+                set: { enabled in
+                    if let hosted {
+                        let version = hosted.version(kind: "quarterGoalPreference", id: "automaticReview")
+                        Task {
+                            if !(await hosted.semantic(name: "anchor_hosted_execute", arguments: [
+                                "action": "set_quarter_goal_review", "quarter": "2027Q1", "enabled": enabled,
+                                "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                                "expectedVersion": version as Any? ?? NSNull(),
+                            ], confirmed: true)) { settingFailed = true }
+                        }
+                    } else {
+                        do { try QuarterGoals.setAutomaticReview(enabled, in: context.container) }
+                        catch { settingFailed = true }
+                    }
+                }
+            )).toggleStyle(.switch).font(.callout)
+            HStack {
+                Button("Previous week", systemImage: "chevron.left") { date = week.start.addingTimeInterval(-1) }.labelStyle(.iconOnly)
+                Text(week.start, format: .dateTime.month().day().year())
+                Button("Next week", systemImage: "chevron.right") { date = week.end }.labelStyle(.iconOnly)
+                Spacer()
+                Toggle("Needs review", isOn: $needsReview).toggleStyle(.button)
+            }
+            Divider()
+        }
+    }
+
+    private func link(_ row: GoalActivity) -> GoalLink {
+        if let id = row.itemID, let assignment = goals.assignment(for: id) { return assignment }
+        return resolve(row.title)
+    }
+
+    @ViewBuilder private func linkedItems(_ pillar: Pillar) -> some View {
+        let items = saved.filter { link($0) == .goal(pillar) }.sorted { $0.date > $1.date }
+        if !items.isEmpty {
+            DisclosureGroup {
+                ForEach(items) { row in
+                    activityRow(row)
+                }
+            } label: {
+                Text("\(items.filter(\.complete).count) of \(items.count) done this week")
+                    .font(AnchorTypography.label).foregroundStyle(theme.textSecondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func activityList(_ data: CalendarActualData) -> some View {
+        let rows = activities(data)
+        LazyVStack(alignment: .leading, spacing: Space.sm) {
+            if !data.available { Text("Recorded time unavailable") }
+            if rows.isEmpty { Text(needsReview ? "Nothing to review" : "No activity this week").foregroundStyle(theme.textSecondary) }
+            ForEach(rows) { row in
+                activityRow(row)
+            }
+        }
+    }
+
+    private func activityRow(_ row: GoalActivity) -> some View {
+        HStack {
+            if row.itemID != nil {
+                Image(systemName: row.complete ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(row.complete ? theme.positive : theme.textSecondary)
+                    .accessibilityLabel(row.complete ? "Done" : "Open")
+            }
+            VStack(alignment: .leading) {
+                Text(row.title)
+                Text(row.source + " · " + row.date.formatted(.dateTime.weekday().month().day()))
+                    .font(.caption).foregroundStyle(theme.textSecondary)
+            }
+            Spacer()
+            if let id = row.itemID {
+                GoalItemMenu(title: row.title, itemID: id)
+            } else {
+                titleMenu(row)
+            }
+        }.padding(.vertical, Space.xxs)
+    }
+
+    private func titleMenu(_ row: GoalActivity) -> some View {
+        Menu {
+            Section("All items with this title") {
+                ForEach(goals.pillars, id: \.self) { pillar in
+                    Button(goals[pillar].title) { assign(row.title, .goal(pillar)) }
+                }
+                Button("No goal") { assign(row.title, .unrelated) }
+                Button("Needs review") { assign(row.title, .review) }
+                Button("Use automatic tag") { assign(row.title, nil) }
+            }
+        } label: {
+            HStack {
+                Image(systemName: goals.isManual(row.title) ? "person" : "wand.and.stars")
+                GoalBadge(row.title).frame(maxWidth: 122)
+            }
+        }.fixedSize()
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        #endif
+    }
+
+    private func assign(_ title: String, _ link: GoalLink?) {
+        do {
+            let generation: UUID?
+            if case .goal(let pillar) = link { generation = goals.generation(for: pillar) } else { generation = nil }
+            try QuarterGoals.correct(title, to: link, in: context.container, expectedGoalGeneration: generation)
+            if let hosted { Task { await hosted.syncNow() } }
+        } catch { failed = true }
+    }
+
+    private func activities(_ data: CalendarActualData) -> [GoalActivity] {
+        let period = week
+        var result = saved
+        for plan in visible where !plan.isUnplannedTimeLog && period.contains(plan.plannedStart) {
+            result.append(.init(title: plan.title, source: plan.externalEventKey == nil ? "Schedule" : "Calendar", date: plan.plannedStart))
+        }
+        let focusIDs = Set(sessions.map(\.id))
+        let linkedIDs = Set(plans.filter { $0.sessionID.map(focusIDs.contains) == true }.map(\.id))
+        let detached = Set(data.entries.filter { !linkedIDs.contains($0.id) }.compactMap(\.sourceSessionID))
+        for entry in data.entries + data.ongoing where period.contains(entry.start) &&
+            !focusIDs.contains(entry.id) && !linkedIDs.contains(entry.id) {
+            result.append(.init(title: entry.title, source: "Recorded", date: entry.start))
+        }
+        for session in sessions where period.contains(session.startedAt) && !detached.contains(session.id) {
+            let title = session.intent.isEmpty ? session.goal?.title ?? "Focus session" : session.intent
+            result.append(.init(title: title, source: "Focus", date: session.startedAt))
+        }
+        return result.filter { !needsReview || link($0) == .review }.sorted { $0.date > $1.date }
+    }
+
+    private func reload() {
+        notice = false
+        var rows: [GoalActivity] = []
+        do {
+            for day in try ThreeThingsStore(container: context.container).history(in: week) where week.contains(day.date) {
+                for thing in day.priorities.things.values {
+                    rows.append(.init(title: thing.title, source: "Three Things", date: day.date, itemID: thing.id, complete: thing.isDone))
+                }
+            }
+        } catch { notice = true }
+        if let url = context.plannerSidecarURL {
+            do {
+                let list = try DailyChecklistStore(storeURL: url, container: context.plannerModelContainer).loadAvailable().checklist
+                if week.contains(Date()) {
+                    let today = DailyChecklist.dateKey(for: Date())
+                    for item in list.items where !item.isLogged(on: today) {
+                        rows.append(.init(title: item.title, source: "Checklist", date: Calendar.current.startOfDay(for: Date()), itemID: item.id))
+                    }
+                }
+                for day in list.history(in: week).days where week.contains(day.date) {
+                    for item in day.items {
+                        let complete = item.isChecked || item.number != nil || (item.kind == .text && item.text != nil)
+                        if complete || !Calendar.current.isDateInToday(day.date) || !list.items.contains(where: { $0.id == item.id }) {
+                            rows.append(.init(title: item.title, source: "Checklist", date: day.date,
+                                              itemID: item.id, complete: complete))
+                        }
+                    }
+                }
+            } catch { notice = true }
+        }
+        saved = rows
+    }
+}
+#endif

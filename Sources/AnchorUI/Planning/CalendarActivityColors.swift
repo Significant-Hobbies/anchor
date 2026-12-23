@@ -7,7 +7,7 @@ extension EnvironmentValues {
 }
 
 extension ActivityCategory {
-    var calendarSymbol: String {
+    func calendarSymbol(for title: String) -> String {
         switch self {
         case .meeting: "person.2"
         case .fitness: "figure.run"
@@ -15,22 +15,40 @@ extension ActivityCategory {
         case .leisure: "gamecontroller"
         case .rest: "moon"
         case .work: "briefcase"
-        case .personal: "person"
+        case .personal: Self.isPersonalCare(title) ? "shower" : "person"
         case .other: "calendar"
         }
     }
 
-    var calendarColor: Color {
+    func calendarTint(in theme: AnchorTheme) -> Color {
         switch self {
-        case .meeting: Color(red: 0.718, green: 0.627, blue: 1.0)
-        case .fitness: Color(red: 0.451, green: 0.875, blue: 0.69)
-        case .meal: Color(red: 1.0, green: 0.78, blue: 0.475)
-        case .leisure: Color(red: 1.0, green: 0.612, blue: 0.765)
-        case .rest: Color(red: 0.608, green: 0.686, blue: 1.0)
-        case .work: Color(red: 0.506, green: 0.773, blue: 1.0)
-        case .personal: Color(red: 0.424, green: 0.871, blue: 0.855)
-        case .other: Color(red: 0.773, green: 0.788, blue: 0.827)
+        case .meeting: Color(hex: theme.isDark ? 0xC5A6FF : 0x633E9D)
+        case .fitness: Color(hex: theme.isDark ? 0x7DDB9F : 0x20683E)
+        case .meal: Color(hex: theme.isDark ? 0xF6BD76 : 0x904905)
+        case .leisure: Color(hex: theme.isDark ? 0xF29BA9 : 0x99334B)
+        case .rest: Color(hex: theme.isDark ? 0xA9B5FA : 0x454F9F)
+        case .work: Color(hex: theme.isDark ? 0x89BBF3 : 0x205C98)
+        case .personal: Color(hex: theme.isDark ? 0x69D7CA : 0x006961)
+        case .other: Color(hex: theme.isDark ? 0xB9C2CB : 0x505964)
         }
+    }
+}
+
+struct CalendarCardBackground: View {
+    @Environment(\.anchorTheme) private var theme
+    let category: ActivityCategory
+
+    var body: some View {
+        let tint = category.calendarTint(in: theme)
+        RoundedRectangle(cornerRadius: Radius.sm)
+            .fill(tint.opacity(theme.isDark ? 0.21 : 0.13))
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(tint)
+                    .frame(width: 3)
+                    .padding(.vertical, Space.xxs)
+                    .padding(.leading, 2)
+            }
     }
 }
 #endif

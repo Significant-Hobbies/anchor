@@ -68,7 +68,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
 
     /// The caller verifies source private-note recovery before snapshotting.
     /// An absent parent does not mean its private annotation was deleted.
-    func capture() throws -> [String: Data] {
+    func capture(includeQuarterHistory: Bool = false) throws -> [String: Data] {
         let context = ModelContext(container)
         var values: [String: Data] = [:]
         func add<T: Encodable>(_ key: String, _ value: T) throws {
@@ -130,7 +130,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
             for (key, payload) in transaction.payloads {
                 let entry = try JSONDecoder().decode(DayLedgerEntry.self, from: payload)
                 guard UUID(uuidString: key) == entry.id else { throw AnchorHostedProjection.Error.invalidSource }
-                try add("actualEntry/" + entry.id.uuidString, entry.notes)
+                values["actualEntry/" + entry.id.uuidString] = try entry.privateAnnotationPayload()
             }
         }
         try records.inspect(in: .checkIns) { transaction in
@@ -169,6 +169,25 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                 }
             }
         }
+        let priorPrivate = Self.latest(try revisions())
+        for row in try AnchorHostedQuarterGoals.privateRows(context: context, includeHistory: includeQuarterHistory) {
+            let key = "quarterGoals/" + row.id.uuidString
+            // A legacy source row may have been materialized from its
+            // generation-bound effective bytes. Reuse the original envelope
+            // when it still describes this exact immutable continuity row.
+            if let bytes = priorPrivate[key]?.payload,
+                let prior = try? JSONDecoder().decode(AnchorHostedQuarterGoals.PrivateRow.self, from: bytes),
+                prior.id == row.id, prior.key == row.key, prior.generation == row.generation,
+                prior.revision == row.revision, prior.effectivePayload == row.effectivePayload, prior.role == row.role
+            {
+                values[key] = bytes
+            } else {
+                try add(key, row)
+            }
+        }
+        for marker in try AnchorHostedOccurrenceExclusions.privateProviderMarkers(context: context) {
+            try add(AnchorHostedOccurrenceExclusions.markerKey(marker), marker)
+        }
         return values
     }
 
@@ -205,8 +224,9 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
         let decoder = JSONDecoder()
         let kind = key.split(separator: "/").first ?? ""
         switch kind {
-        case "project", "focusSession", "divergenceEvent", "actualEntry", "plannerCheckIn":
+        case "project", "focusSession", "divergenceEvent", "plannerCheckIn":
             return try decoder.decode(String.self, from: payload).isEmpty
+        case "actualEntry": return try !DayLedgerEntry.PrivateNote.decode(payload).hasContent
         case "goal":
             let value = try decoder.decode(GoalNotes.self, from: payload)
             return value.notes.isEmpty && value.keywords.isEmpty
@@ -224,6 +244,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
             let value = try decoder.decode(Profile.self, from: payload)
             return value.patterns.isEmpty && value.directions.isEmpty
         case "checklist": return try decoder.decode(PrivateChecklistPayload.self, from: payload).value == nil
+        case "quarterGoals", "calendarRemoval": return false
         default: throw AnchorHostedProjection.Error.invalidSource
         }
     }
@@ -386,7 +407,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                 pieces = try blockPieces(bytes)
             case "actualEntry":
                 title = "Review note"
-                pieces = [try decoder.decode(String.self, from: bytes)]
+                pieces = try DayLedgerEntry.PrivateNote.decode(bytes).pieces
             case "retainedTimeLogNote":
                 title = "Retained time-log draft"
                 pieces = [try decoder.decode(String.self, from: bytes)]
@@ -421,6 +442,10 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                 title = "Personal patterns"
                 let value = try decoder.decode(Profile.self, from: bytes)
                 pieces = value.patterns + value.directions
+            case "quarterGoals":
+                title = "Private goal continuity"
+                let row = try decoder.decode(AnchorHostedQuarterGoals.PrivateRow.self, from: bytes)
+                pieces = row.originalPayload.map { [String(decoding: $0, as: UTF8.self)] } ?? []
             case "checklist":
                 title = "Private checklist entry"
                 let value = try decoder.decode(PrivateChecklistPayload.self, from: bytes).value
@@ -444,6 +469,9 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
             case "actualEntry":
                 title = "Recovered review note"
                 pieces = [String(decoding: bytes, as: UTF8.self)]
+            case "actualEntryArchive":
+                title = "Recovered review note and source plan"
+                pieces = try DayLedgerEntry.PrivateNote.decode(bytes).pieces
             case "plannerCheckIn":
                 title = "Recovered check-in note"
                 pieces = [String(decoding: bytes, as: UTF8.self)]
@@ -549,7 +577,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                 for (key, payload) in transaction.payloads {
                     var entry = try decoder.decode(DayLedgerEntry.self, from: payload)
                     if let bytes = latest["actualEntry/" + entry.id.uuidString]?.payload {
-                        entry.notes = try decoder.decode(String.self, from: bytes)
+                        try entry.applyPrivateAnnotation(bytes)
                         transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
                     }
                 }
@@ -604,6 +632,22 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                     transaction.put(value, for: native)
                 }
             }
+            let quarterRows = try latest.compactMap { key, revision -> AnchorHostedQuarterGoals.PrivateRow? in
+                guard key.hasPrefix("quarterGoals/"), let bytes = revision.payload else { return nil }
+                let row = try decoder.decode(AnchorHostedQuarterGoals.PrivateRow.self, from: bytes)
+                guard key == "quarterGoals/" + row.id.uuidString else { throw AnchorHostedProjection.Error.invalidSource }
+                return row
+            }
+            try AnchorHostedQuarterGoals.applyPrivateRows(quarterRows, context: context)
+            let providerMarkers = try latest.compactMap { key, revision -> AnchorHostedOccurrenceExclusions.SourceMarker? in
+                guard key.hasPrefix("calendarRemoval/"), let bytes = revision.payload else { return nil }
+                let marker = try decoder.decode(AnchorHostedOccurrenceExclusions.SourceMarker.self, from: bytes)
+                guard key == (try AnchorHostedOccurrenceExclusions.markerKey(marker)) else {
+                    throw AnchorHostedProjection.Error.invalidSource
+                }
+                return marker
+            }
+            try AnchorHostedOccurrenceExclusions.applyPrivateProviderMarkers(providerMarkers, context: context)
             if context.hasChanges {
                 try context.save()
                 if latest.keys.contains(where: { $0.hasPrefix("checklist/") }) {

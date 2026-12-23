@@ -171,6 +171,7 @@ struct ChecklistInsightsView: View {
                                     Text(item.title)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .frame(maxWidth: .infinity, alignment: .leading)
+                                    GoalBadge(item.title, itemID: item.id)
                                     if let number = item.number {
                                         Text(number, format: Self.numberFormat).monospacedDigit()
                                     } else if item.isChecked {

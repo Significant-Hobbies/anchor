@@ -588,6 +588,36 @@ struct DayPlanTests {
         #expect(resolver.nextBlock(from: [gym, meeting], recorded: [meeting.id], now: meeting.plannedStart, calendar: Fixture.calendar)?.id == gym.id)
     }
 
+    @Test("Up next keeps an early-completed calendar meeting until it starts")
+    func earlyCalendarCompletion() {
+        let now = Fixture.calendar.startOfDay(for: Fixture.day0).addingTimeInterval(12 * 3600)
+        let resolver = ScheduledFocusResolver()
+        var meeting = PlanBlockRecord(id: UUID(), title: "Meeting", plannedStart: now.addingTimeInterval(7200),
+                                      plannedSeconds: 3600, state: .completed, externalEventKey: "calendar")
+        var manual = PlanBlockRecord(id: UUID(), title: "Notes", plannedStart: now.addingTimeInterval(10800), plannedSeconds: 900)
+        func next() -> UUID? {
+            resolver.nextAppointment(from: [manual, meeting], recorded: [meeting.id], now: now)?.id
+        }
+        #expect(next() == meeting.id)
+        #expect(resolver.nextBlock(from: [manual, meeting], now: now, calendar: Fixture.calendar)?.id == meeting.id)
+        #expect(resolver.nextAppointment(from: [manual, meeting], recorded: [], now: meeting.plannedStart)?.id == manual.id)
+        manual.plannedStart = meeting.plannedStart
+        #expect(next() == meeting.id)
+        manual.plannedStart = now.addingTimeInterval(60)
+        #expect(next() == manual.id)
+        manual.plannedStart = now.addingTimeInterval(10800)
+        meeting.plannedSeconds = 86400
+        #expect(next() == manual.id)
+        meeting.plannedSeconds = 3600
+        meeting.state = .skipped
+        #expect(next() == manual.id)
+        meeting.state = .moved
+        #expect(next() == manual.id)
+        meeting.state = .completed
+        meeting.externalEventKey = nil
+        #expect(resolver.nextAppointment(from: [manual, meeting], recorded: [], now: now)?.id == manual.id)
+    }
+
     @Test("Focus resolves the active, current and upcoming blocks and lets expired plans pass")
     func scheduledFocusResolution() {
         let resolver = ScheduledFocusResolver()

@@ -14,18 +14,28 @@ final class AnchorIOSUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Hosted journal is synced."].waitForExistence(timeout: 10))
         let tabs = app.segmentedControls["anchor.hosted.tabs"]
-        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
-        for tab in ["Today", "Focus", "Schedule", "Checklist", "Analysis"] {
-            let button = tabs.buttons[tab]
+        for tab in ["Today", "Focus", "Schedule", "Checklist", "Analysis", "Goals"] {
+            let compact = app.buttons["anchor.hosted.tab." + tab.lowercased()]
+            let button = compact.exists ? compact : tabs.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 4))
+            if !button.isHittable {
+                app.scrollViews["anchor.hosted.tabs"].swipeLeft()
+            }
             button.tap()
             if tab == "Focus" { XCTAssertTrue(app.buttons["Start focusing"].waitForExistence(timeout: 4)) }
             if tab == "Schedule" { XCTAssertTrue(app.buttons["Add block"].waitForExistence(timeout: 4)) }
+            if tab == "Goals" {
+                XCTAssertTrue(app.staticTexts["Synthetic learning outcome"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.buttons["Weekly review"].waitForExistence(timeout: 4))
+            }
             let attachment = XCTAttachment(screenshot: app.screenshot())
             attachment.name = "Hosted Anchor \(tab)"
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+        app.buttons["Weekly review"].tap()
+        XCTAssertTrue(app.staticTexts["Weekly review"].waitForExistence(timeout: 4))
+        keepScreenshot(app, named: "Hosted Anchor weekly goal review")
         app.buttons["Hosted journal settings"].tap()
         app.buttons["Private note history"].tap()
         XCTAssertTrue(app.staticTexts["Synthetic private note retained after a planner edit."].waitForExistence(timeout: 5))

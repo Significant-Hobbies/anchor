@@ -17,6 +17,18 @@ struct HeuristicTaggerTests {
         #expect(ActivityCategory.suggestion(for: "Lunch") == .meal)
     }
 
+    @Test("Timetable titles get distinct categories without Apple Intelligence", arguments: [
+        ("Bath & cleanup", ActivityCategory.personal), ("Shower", .personal),
+        ("FOCUS work", .work), ("Finish off work", .work), ("Vibecoding", .work),
+        ("Update résumé & apply for jobs", .work), ("Snacks break", .meal),
+        ("Work meeting", .meeting), ("Lunch break at work", .meal),
+        ("Gym after work", .fitness), ("Code cleanup", .work), ("Paperwork", .other)
+    ])
+    func scheduleCategories(_ title: String, expected: ActivityCategory) async {
+        let service = TaggingService(allowsOnDeviceModel: false)
+        #expect(await service.classifyActivity(title) == expected)
+    }
+
     let tagger = HeuristicTagger()
 
     @Test("Specific cues beat general ones", arguments: [

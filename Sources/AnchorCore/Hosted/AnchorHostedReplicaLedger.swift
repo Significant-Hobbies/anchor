@@ -89,6 +89,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         var staged = 0
         var versions: [String: AnchorHostedVersionedRecord] = [:]
         var cursor: Int64 = 0
+        var privateQuarterRuleFingerprint: String? = nil
         var bootstrapReady = false
         var bootstrapComplete = false
         var sourceIntegrationRestored = false
@@ -262,6 +263,9 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         for key in Set(current.keys).union(state.versions.keys).sorted() {
             let local = current[key]
             let prior = state.versions[key]
+            // These records are materialized from typed semantic receipts
+            // only. Private continuity annotations are not raw mutations.
+            if let kind = local?.kind ?? prior?.kind, AnchorHostedQuarterGoals.semanticKinds.contains(kind) { continue }
             let localPayload = local?.payload
             let previousPayload = prior?.payload
             if try Self.equalPayloads(localPayload, previousPayload) { continue }
@@ -607,6 +611,15 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     }
 
     func version(kind: String, id: String) -> String? { state.versions[kind + "\t" + id]?.version }
+    var privateQuarterRuleFingerprint: String? { state.privateQuarterRuleFingerprint }
+    func acceptPrivateQuarterRuleFingerprint(_ fingerprint: String) throws {
+        var next = state
+        next.privateQuarterRuleFingerprint = fingerprint
+        try persist(next)
+    }
+    func currentRecords(kinds: Set<String>) -> [AnchorHostedVersionedRecord] {
+        state.versions.values.filter { kinds.contains($0.kind) && $0.payload != nil }
+    }
     func isCurrentReviewReceipt(for note: PrivateSemanticNote) -> Bool {
         guard let expected = note.committedReviewVersion,
             let record = state.versions["actualEntry\t" + note.recordID.uuidString.lowercased()]

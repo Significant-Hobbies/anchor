@@ -228,6 +228,7 @@ struct ActivityHistoryView: View {
                             .accessibilityHidden(true)
                         Text(thing.title).font(AnchorTypography.detail)
                         Spacer()
+                        GoalBadge(thing.title, itemID: thing.id)
                         Text(thing.isDone ? "Done" : "Open").font(AnchorTypography.label)
                             .foregroundStyle(thing.isDone ? theme.positive : theme.textSecondary)
                     }
@@ -242,7 +243,11 @@ struct ActivityHistoryView: View {
             ForEach(Array(day.items.enumerated()), id: \.offset) { _, item in
                 let detail = item.number?.formatted(.number.precision(.significantDigits(1...8)))
                     ?? (item.isChecked ? "Checked" : "Text")
-                row(item.title, detail: detail, text: item.text)
+                HStack {
+                    row(item.title, detail: detail, text: item.text)
+                    Spacer(minLength: 0)
+                    GoalBadge(item.title, itemID: item.id)
+                }
             }
         }
     }

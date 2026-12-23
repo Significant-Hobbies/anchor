@@ -680,6 +680,44 @@ public struct DayPlanService {
         self.calendar = calendar
     }
 
+    /// Remember the original day even if this occurrence was moved.
+    public static func occurrenceKey(_ template: UUID, day: Date, calendar: Calendar) -> String {
+        "routine:\(template.uuidString):\(DailyChecklist.dateKey(for: day, timeZone: calendar.timeZone))"
+    }
+
+    /// Delete one confirmed planner row. Never issue a provider mutation.
+    public func deleteScheduledEntry(_ expected: PlanBlockRecord) throws {
+        let removal = ModelContext(context.container)
+        removal.autosaveEnabled = false
+        let id = expected.id
+        let matches = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        guard matches.count == 1, let block = matches.first,
+              block.externalEventKey == nil, !block.isUnplannedTimeLog,
+              block.state != .inProgress, block.snapshot() == expected else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        let endedSession: FocusSession?
+        if let sessionID = block.sessionID {
+            let sessions = try removal.fetch(FetchDescriptor<FocusSession>(predicate: #Predicate { $0.id == sessionID }))
+            let linkedBlocks = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.sessionID == sessionID }))
+            guard sessions.count == 1, let session = sessions.first, !session.isActive,
+                  session.state == .finished, session.endedAt != nil, linkedBlocks.count == 1 else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            endedSession = session
+        } else { endedSession = nil }
+        guard let configuration = removal.container.configurations.first else { throw CocoaError(.validationMissingMandatoryProperty) }
+        try DayLedgerStore(storeURL: configuration.url, container: removal.container)
+            .stageScheduledRemoval(block, session: endedSession, context: removal, readLegacy: !configuration.isStoredInMemoryOnly)
+        let key = block.templateID.map {
+            Self.occurrenceKey($0, day: block.templateOccurrenceDay ?? block.plannedStart, calendar: calendar)
+        } ?? "plan:\(id.uuidString)"
+        removal.insert(RemovedCalendarOccurrence(eventKey: key, blockIDs: [id]))
+        removal.delete(block)
+        try removal.save()
+        NotificationCenter.default.post(name: .actualEntriesChanged, object: nil)
+    }
+
     /// Atomically remove all local copies of one occurrence and remember the decision.
     /// Session and divergence history have independent records and are kept.
     public func removeImportedEvent(key: String, mirrorKey: String? = nil) throws {
@@ -726,10 +764,12 @@ public struct DayPlanService {
             return occurrenceDay >= start && occurrenceDay < end
         }.compactMap(\.templateID))
         let templates = try context.fetch(FetchDescriptor<ScheduleTemplate>())
+        let removed = Set(try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).map(\.eventKey))
         var blocks = existing
 
         for template in templates where !template.isBehaviorHabit && template.applies(to: day, calendar: calendar) {
-            guard !existingTemplateIDs.contains(template.id) else { continue }
+            guard !existingTemplateIDs.contains(template.id),
+                  !removed.contains(Self.occurrenceKey(template.id, day: day, calendar: calendar)) else { continue }
             let block = PlanBlock(template: template, day: day, calendar: calendar)
             context.insert(block)
             blocks.append(block)

@@ -193,6 +193,9 @@ private struct AnchorNavigationCommands: Commands {
             Button("Schedule") { route(to: .schedule) }
                 .keyboardShortcut("3", modifiers: .command)
                 .disabled(navigation == nil)
+            Button("Goals") { route(to: .goals) }
+                .keyboardShortcut("5", modifiers: .command)
+                .disabled(navigation == nil)
             Button("Analysis") { route(to: .history) }
                 .keyboardShortcut("4", modifiers: .command)
                 .disabled(navigation == nil)

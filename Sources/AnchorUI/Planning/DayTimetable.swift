@@ -74,6 +74,38 @@ enum TimetableLayout {
         return (top, top + height)
     }
 
+    struct Row: Equatable {
+        let top: CGFloat
+        let height: CGFloat
+        let lane: Placement
+        let startInset: CGFloat
+    }
+
+    /// Let a short card borrow space from the next row only when that row can
+    /// still fit at its original end. Never change the underlying time slots.
+    static func rows(_ slots: [(start: CGFloat, end: CGFloat)], in totalHeight: CGFloat) -> [Row] {
+        var bounds = slots.map { cardBounds(from: $0.start, to: $0.end, in: totalHeight) }
+        var latestEnd = -CGFloat.infinity
+        var visibleEnd = -CGFloat.infinity
+        let order = slots.indices.sorted { slots[$0].start < slots[$1].start }
+        for (position, i) in order.enumerated() {
+            let top = visibleEnd + rowGap
+            // Keep the true lane split when shifting would reverse the visible order.
+            let nextTop = position + 1 < order.count ? bounds[order[position + 1]].start : totalHeight
+            if slots[i].start >= latestEnd, top > bounds[i].start, top <= nextTop,
+               bounds[i].end - top >= minimumRowHeight {
+                bounds[i].start = top
+            }
+            latestEnd = max(latestEnd, slots[i].end)
+            visibleEnd = max(visibleEnd, bounds[i].end)
+        }
+        let lanes = place(bounds)
+        return bounds.indices.map { i in
+            Row(top: bounds[i].start, height: bounds[i].end - bounds[i].start,
+                lane: lanes[i], startInset: bounds[i].start - max(0, slots[i].start))
+        }
+    }
+
     static func displayRange(for day: Date, calendar: Calendar = .current) -> DateInterval {
         calendar.dateInterval(of: .day, for: day)!
     }
@@ -209,16 +241,7 @@ struct DayTimetable: View {
         CGFloat(range.duration / 3600) * hourHeight
     }
 
-    private var placements: [UUID: TimetableLayout.Placement] {
-        let placed = TimetableLayout.place(timedEntries.map {
-            cardBounds(start: $0.block.plannedStart, end: $0.block.plannedEnd)
-        })
-        var result: [UUID: TimetableLayout.Placement] = [:]
-        for (index, entry) in timedEntries.enumerated() {
-            result[entry.id] = placed[index]
-        }
-        return result
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
@@ -263,10 +286,14 @@ struct DayTimetable: View {
         return Button { if interaction.acceptsTap { actuals.edit(item) } } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 3) {
-                    Image(systemName: category.calendarSymbol).font(.caption2).accessibilityHidden(true)
+                    Image(systemName: category.calendarSymbol(for: item.title))
+                        .font(.caption2)
+                        .foregroundStyle(category.calendarTint(in: theme))
+                        .accessibilityHidden(true)
                     Text(item.title)
                         .font(calendarEntryTitleFont(height: height, compact: compact))
                         .lineLimit(height < 56 ? 1 : 2)
+                    GoalBadge(item.title)
                 }
                 .inlineSlotTime(SlotTimeRange(category: category, start: item.start, end: item.end),
                                 when: height < 38 && actuals.recordedIDs.contains(item.id))
@@ -278,12 +305,13 @@ struct DayTimetable: View {
                     }
                 }
             }
-            .padding(.horizontal, Space.xxs)
+            .padding(.leading, Space.xxs)
+            .padding(.trailing, height < 32 ? 18 : Space.xxs)
             .padding(.vertical, height < 38 ? 0 : Space.xxs)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.leading, Space.xxs)
-            .foregroundStyle(Color.black.opacity(0.91))
-            .background(category.calendarColor, in: .rect(cornerRadius: Radius.sm))
+            .foregroundStyle(theme.textPrimary.opacity(0.91))
+            .background { CalendarCardBackground(category: category) }
 
         }
         .help(category.rawValue.capitalized)
@@ -298,10 +326,14 @@ struct DayTimetable: View {
             let gridX = railWidth + traceWidth
             let gridWidth = max(1, (proxy.size.width - gridX - Space.xxs) / 2)
             let doneX = gridX + gridWidth + Space.xxs
+            let planned = timedEntries
             let recorded = doneEntries
-            let lanes = TimetableLayout.place(recorded.map {
-                cardBounds(start: $0.start, end: $0.end)
-            })
+            let planRows = TimetableLayout.rows(planned.map {
+                (offset(for: $0.block.plannedStart), offset(for: $0.block.plannedEnd))
+            }, in: totalHeight)
+            let doneRows = TimetableLayout.rows(recorded.map {
+                (offset(for: $0.start), offset(for: $0.end))
+            }, in: totalHeight)
             ZStack(alignment: .topLeading) {
                 hourMarks(width: proxy.size.width)
 
@@ -321,21 +353,28 @@ struct DayTimetable: View {
                     livedTraces
                 }
 
-                ForEach(timedEntries) { entry in
-                    let placement = placements[entry.id] ?? TimetableLayout.Placement(lane: 0, laneCount: 1)
-                    let bounds = cardBounds(start: entry.block.plannedStart, end: entry.block.plannedEnd)
-                    let height = bounds.end - bounds.start
+                if Calendar.current.isDateInToday(day) {
+                    nowLine(width: proxy.size.width)
+                }
+
+                ForEach(Array(planned.enumerated()), id: \.element.id) { index, entry in
+                    let row = planRows[index]
+                    let placement = row.lane
+                    let height = row.height
                     let laneGap = Space.xxs
-                    let laneWidth = (gridWidth - CGFloat(placement.laneCount - 1) * laneGap) / CGFloat(placement.laneCount)
+                    let laneWidth = max(1, (gridWidth - CGFloat(placement.laneCount - 1) * laneGap) / CGFloat(placement.laneCount))
                     blockCard(entry, height: height, compact: laneWidth < 180)
                     .frame(width: laneWidth, height: height, alignment: .topLeading)
-                    .modifier(CalendarEntryGesture(interaction: interaction) { point, resize, keepsTime in
+                    .clipped()
+                    .background(theme.canvas, in: .rect(cornerRadius: Radius.sm))
+                    .modifier(CalendarEntryGesture(interaction: interaction, startInset: row.startInset) { point, resize, keepsTime in
                         drop(CalendarDrag(id: entry.id, source: .plan, resizing: resize, keepsTime: keepsTime), at: point)
                     })
                     .offset(
                         x: gridX + CGFloat(placement.lane) * (laneWidth + laneGap),
-                        y: bounds.start
+                        y: row.top
                     )
+                    .animation(reduceMotion ? nil : Motion.snappy, value: row)
                 }
 
                 Rectangle().fill(theme.hairline)
@@ -344,16 +383,19 @@ struct DayTimetable: View {
                     .allowsHitTesting(false)
 
                 ForEach(Array(recorded.enumerated()), id: \.element.id) { index, item in
-                    let lane = lanes[index]
+                    let row = doneRows[index]
+                    let lane = row.lane
                     let width = max(1, (gridWidth - CGFloat(lane.laneCount - 1) * Space.xxs) / CGFloat(lane.laneCount))
-                    let bounds = cardBounds(start: item.start, end: item.end)
-                    let height = bounds.end - bounds.start
+                    let height = row.height
                     doneCard(item, height: height, compact: width < 180)
                     .frame(width: width, height: height)
-                    .modifier(CalendarEntryGesture(interaction: interaction) { point, resize, keepsTime in
+                    .clipped()
+                    .background(theme.canvas, in: .rect(cornerRadius: Radius.sm))
+                    .modifier(CalendarEntryGesture(interaction: interaction, startInset: row.startInset) { point, resize, keepsTime in
                         drop(CalendarDrag(id: item.id, source: .actual, resizing: resize, keepsTime: keepsTime), at: point)
                     })
-                    .offset(x: doneX + CGFloat(lane.lane) * (width + Space.xxs), y: bounds.start)
+                    .offset(x: doneX + CGFloat(lane.lane) * (width + Space.xxs), y: row.top)
+                    .animation(reduceMotion ? nil : Motion.snappy, value: row)
                 }
 
                 if let selection {
@@ -372,9 +414,6 @@ struct DayTimetable: View {
                         .accessibilityHidden(true)
                 }
 
-                if Calendar.current.isDateInToday(day) {
-                    nowLine(width: proxy.size.width)
-                }
                 if let draft {
                     InlineEntryEditor(seed: draft, compact: gridWidth < 235, title: draftTitle, error: draftError,
                                       save: onSaveDraft, cancel: onCancelDraft, options: onDraftOptions)
@@ -427,10 +466,6 @@ struct DayTimetable: View {
             selection = nil
         }
         #endif
-    }
-
-    private func cardBounds(start: Date, end: Date) -> (start: Double, end: Double) {
-        TimetableLayout.cardBounds(from: offset(for: start), to: offset(for: end), in: totalHeight)
     }
 
     private func hourMarks(width: CGFloat) -> some View {
@@ -610,9 +645,14 @@ private struct TimetableBlockCard: View {
                     CalendarCheckButton(block: block, data: actuals, rowHeight: height < 38 ? height : compact && height < 56 ? 18 : nil,
                                         showsLabel: !compact && height >= 38 && block.plannedEnd <= Date(), acceptsTap: { interaction.acceptsTap })
                     Button { if interaction.acceptsTap { showsActions = true } } label: {
-                        Label(block.title, systemImage: category.calendarSymbol)
+                        Label {
+                            Text(block.title)
+                        } icon: {
+                            Image(systemName: category.calendarSymbol(for: block.title))
+                                .foregroundStyle(category.calendarTint(in: theme))
+                        }
                             .font(calendarEntryTitleFont(height: height, compact: compact))
-                            .foregroundStyle(Color.black.opacity(0.91))
+                            .foregroundStyle(theme.textPrimary.opacity(0.91))
                             .lineLimit(height < 56 ? 1 : 2)
                             .multilineTextAlignment(.leading)
                             .inlineSlotTime(SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd),
@@ -623,25 +663,26 @@ private struct TimetableBlockCard: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(actionLabel)
                     .accessibilityValue(category.rawValue.capitalized)
+                    GoalBadge(block.title).allowsHitTesting(false)
                     if !compact && height >= 38 { actionsButton }
 
                 }
                 if height >= (compact ? 38 : 56) {
                     SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
-                        .foregroundStyle(Color.black.opacity(0.76))
+                        .foregroundStyle(theme.textPrimary.opacity(0.76))
                 }
                 if height >= 92 {
                     metaLine
                 }
             }
             .padding(.leading, Space.xs)
-            .padding(.trailing, 2)
+            .padding(.trailing, height < 38 ? 18 : 2)
             .padding(.vertical, height < 56 ? 0 : Space.xxs)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             Button { if interaction.acceptsTap { showsActions = true } } label: {
-                RoundedRectangle(cornerRadius: Radius.sm).fill(category.calendarColor)
+                CalendarCardBackground(category: category)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHidden(true)
         }
@@ -656,7 +697,7 @@ private struct TimetableBlockCard: View {
                 ).allowsHitTesting(false)
         }
         .help(category.rawValue.capitalized)
-        .foregroundStyle(Color.black.opacity(0.91))
+        .foregroundStyle(theme.textPrimary.opacity(0.91))
         .opacity(cardOpacity)
         .popover(isPresented: $showsActions, arrowEdge: actionsArrow) {
             VStack(alignment: .leading, spacing: Space.xxs) {
@@ -677,9 +718,21 @@ private struct TimetableBlockCard: View {
                     actionRow(block.externalEventKey == nil ? "Edit entry" : "Edit event", icon: "pencil") { choose(onEdit) }
                     actionRow("More", icon: "ellipsis") { showsMore = true }
                 }
+                Divider()
+                let locked = entry.linkedSession?.isActive == true || block.state == .inProgress
+                actionRow(block.externalEventKey != nil ? "Remove from Anchor…" :
+                          block.templateID == nil ? "Delete entry…" : "Delete this occurrence…", icon: "trash") {
+                    choose(onRemove)
+                }
+                .foregroundStyle(theme.negative)
+                .disabled(locked)
+                .accessibilityIdentifier("anchor.plan.delete")
+                if locked {
+                    Text("Finish the timer before deleting.").font(.caption)
+                }
             }
             .padding(Space.xs)
-            .frame(width: 200)
+            .frame(width: 254)
             .anchorTheme()
             .presentationCompactAdaptation(.popover)
         }
@@ -692,7 +745,7 @@ private struct TimetableBlockCard: View {
     private var actionsButton: some View {
         Button { if interaction.acceptsTap { showsActions = true } } label: {
             Image(systemName: "ellipsis")
-                .foregroundStyle(Color.black.opacity(0.72))
+                .foregroundStyle(theme.textPrimary.opacity(0.72))
                 .frame(width: 32, height: 32)
                 .contentShape(.rect)
         }
@@ -704,6 +757,7 @@ private struct TimetableBlockCard: View {
     private func actionRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, Space.xxs)
                 .contentShape(Rectangle())
@@ -728,7 +782,7 @@ private struct TimetableBlockCard: View {
             }
         }
         .font(.caption2)
-        .foregroundStyle(Color.black.opacity(0.76))
+        .foregroundStyle(theme.textPrimary.opacity(0.76))
         .lineLimit(1)
     }
 
@@ -751,10 +805,6 @@ private struct TimetableBlockCard: View {
             }
         }
         actionRow("Explain a change", icon: "text.bubble") { choose(onExplain) }
-        if block.externalEventKey != nil {
-            Divider()
-            actionRow("Remove from Anchor…", icon: "trash") { choose(onRemove) }
-        }
     }
 
     private func choose(_ action: () -> Void) {
@@ -780,8 +830,7 @@ private struct TimetableBlockCard: View {
     private var cardOpacity: Double {
         guard dimsFinished else { return 1 }
         return switch block.state {
-        case .completed: 0.62
-        case .skipped, .moved: 0.45
+        case .completed, .skipped, .moved: 0.83
         default: 1
         }
     }
