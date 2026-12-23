@@ -334,6 +334,34 @@ import Testing
         #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
     }
 
+    @Test func deviceStorageWaitSurvivesLongSleepWithoutAuthorizingAccess() throws {
+        var retry = AnchorHostedForegroundRetry()
+        let epoch = UUID().uuidString.lowercased()
+        let grant = try authority(epoch: epoch)
+        for _ in 0..<100 {
+            let waiting = retry.waitForStorage(ifUnavailable: HostedJournalError.identity(.secureStorageUnavailable))
+            #expect(waiting)
+            #expect(retry.waitingForStorage)
+            #expect(retry.delay == .seconds(5))
+            #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
+        }
+        #expect(retry.failures == 0)
+        retry.beginVerification()
+        #expect(!retry.waitingForStorage)
+        for error in [HostedJournalError.accountMismatch, .nativeAccessDisabled, .identity(.deviceNotAuthorized),
+                      .identity(.accountMismatch), .networkUnavailable, .server(code: "conflict", status: 409)] {
+            let waiting = retry.waitForStorage(ifUnavailable: error)
+            #expect(!waiting)
+        }
+        #expect(!retry.waitingForStorage)
+        let waiting = retry.waitForStorage(ifUnavailable: HostedJournalError.identity(.secureStorageUnavailable))
+        #expect(waiting)
+        retry.recordFailure()
+        #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
+        retry.reset()
+        #expect(!retry.waitingForStorage)
+    }
+
     @Test func transientRetryBudgetNeverRetriesAuthorizationOrRealConflict() {
         var retry = AnchorHostedForegroundRetry()
         #expect(!retry.canRetry)
