@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import { Miniflare } from 'miniflare';
 import { readFileSync } from 'node:fs';
 import { JournalCipher, HostedJournalError, ownerKey, snapshotDigest, newRecord, canonicalJson, sha256, type HostedPrincipal, type StageInput,
@@ -60,6 +60,70 @@ async function qualify(extra:StageInput<AnchorKind>['records']=[]) {
 }
 
 function timerVersion(status:Awaited<ReturnType<AnchorHostedJournal['timer']['status']>>) {return status.timer.version;}
+
+describe('Hosted pure reads under concurrent native writes',()=>{
+  const tag=(name:string)=>({name,tintIndex:1,createdAt:sourceDate,archivedAt:null});
+  it('retries a real D1 CAS invalidation and returns the exact newly committed native version',async()=>{
+    const id=requestId(),{journal,principal,epoch,staged}=await qualify([fixtureRecord('savedTag',id,tag('Before'))]);
+    const original=staged.records.find(row=>row.id===id)!;
+    const read=journal.store.read.bind(journal.store);
+    let writes=0,reads=0,committedVersion='';
+    const spy=vi.spyOn(journal.store,'read').mockImplementation(async(owner,kind,key)=>{
+      const row=await read(owner,kind,key);
+      if(kind==='savedTag'&&key===id) {
+        reads++;
+        if(writes===0){writes++;
+          const commit=await journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'savedTag',id,
+            expectedVersion:original.version,payload:JSON.stringify(tag('After native save'))}]},authorized);
+          committedVersion=commit.records[0]!.version;
+        }
+      }
+      return row;
+    });
+    try {
+      const current=await journal.get(principal,{epoch,kind:'savedTag',id},mcp);
+      expect(current.record?.version).toBe(committedVersion);
+      expect(parsePayload({...current.record!,kind:'savedTag'})?.name).toBe('After native save');
+      expect(current.sequence).toBe((await journal.store.authority(principal)).sequence);
+      expect(writes).toBe(1);expect(reads).toBeGreaterThanOrEqual(3);
+    } finally {spy.mockRestore();}
+  });
+  it('rechecks original consent and refuses to return or reread a record after revocation',async()=>{
+    const id=requestId(),{journal,principal,epoch}=await qualify([fixtureRecord('savedTag',id,tag('Private synthetic'))]);
+    const read=journal.store.read.bind(journal.store);let reads=0;
+    const spy=vi.spyOn(journal.store,'read').mockImplementation(async(owner,kind,key)=>{
+      const row=await read(owner,kind,key);
+      if(kind==='savedTag'&&key===id){reads++;await journal.store.revoke(owner,'mcp');}
+      return row;
+    });
+    try {await expect(journal.get(principal,{epoch,kind:'savedTag',id},mcp)).rejects.toMatchObject({code:'consent_changed'});expect(reads).toBe(1);}
+    finally {spy.mockRestore();}
+  });
+  it('settles idle timer inspection under an unrelated native write and bounds continued read churn',async()=>{
+    const id=requestId(),{journal,principal,epoch,staged}=await qualify([fixtureRecord('savedTag',id,tag('Initial'))]);
+    const read=journal.store.read.bind(journal.store);let current=staged.records.find(row=>row.id===id)!,commits=0;
+    let insideWrite=false,trigger:'timerState'|'savedTag'='timerState';
+    const spy=vi.spyOn(journal.store,'read').mockImplementation(async(owner,kind,key)=>{
+      const row=await read(owner,kind,key);
+      if(!insideWrite&&kind===trigger&&(trigger==='timerState'?commits===0:key===id)) {
+        insideWrite=true;
+        try {
+          const result=await journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'savedTag',id,
+            expectedVersion:current.version,payload:JSON.stringify(tag('Concurrent '+(++commits)))}]},authorized);
+          current=result.records[0]!;
+        } finally {insideWrite=false;}
+      }
+      return row;
+    });
+    try {
+      expect((await journal.timer.status(principal,epoch,mcp)).session).toBeNull();
+      expect(commits).toBe(1);
+      trigger='savedTag';
+      await expect(journal.get(principal,{epoch,kind:'savedTag',id},mcp)).rejects.toMatchObject({code:'conflict'});
+      expect(commits).toBe(4); // three bounded pure-record attempts
+    } finally {spy.mockRestore();}
+  });
+});
 
 describe('Anchor hosted journal typed policy and native replica',()=>{
   it('rejects private payload keys, external identifiers and malformed composite identities before any staging',()=>{
