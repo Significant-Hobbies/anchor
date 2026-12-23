@@ -101,6 +101,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
 
     private var defaults: UserDefaults = .standard
     private var hostedWorkspace: AnchorHostedNativeWorkspace?
+    private var syntheticCalendarFixture = false
     @Published public private(set) var publisher: AnchorHostedNativeWorkspace.CalendarPublisherStatus?
     @Published public private(set) var publisherMessage: String?
     @Published public private(set) var previews: [GoogleCalendarEvent] = []
@@ -143,6 +144,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         let environment = ProcessInfo.processInfo.environment
         if environment["ANCHOR_HOSTED_FIXTURE"] == "1", environment["ANCHOR_HOSTED_CALENDAR_FIXTURE"] == "1",
            let fixtureDefaults = UserDefaults(suiteName: "anchor.hosted.calendar.synthetic.fixture") {
+            syntheticCalendarFixture = true
             defaults = fixtureDefaults
             accounts = []
             appleStore = HostedCalendarPreviewFixture()
@@ -187,6 +189,19 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         previews = previewBySource.values.flatMap { $0 }.sorted { $0.start < $1.start }
     }
 
+    /// A complete fetched window replaces just that window and its exact
+    /// selected sources. Foreground rolling refresh cannot erase another
+    /// visible historical/future day; cancelled keys remove their preview.
+    private func mergePreview(source: String, events: [GoogleCalendarEvent], window: DateInterval,
+                              fetched: [String: Set<String>]) {
+        let seen = Set(events.map(\.linkKey))
+        let retained = (previewBySource[source] ?? []).filter { event in
+            !seen.contains(event.linkKey) && !(fetched[event.accountID]?.contains(event.calendarID) == true
+                && event.start < window.end && event.end > window.start)
+        }
+        replacePreview(source: source, events: retained + events)
+    }
+
     public func preview(day: Date) -> [GoogleCalendarEvent] {
         guard let interval = Calendar.current.dateInterval(of: .day, for: day) else { return [] }
         let selectedApple = defaults.data(forKey: Self.appleSelectionKey).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
@@ -199,7 +214,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         return hostedWorkspace?.unrepresentedCalendarEvents(dayEvents, publisher: publisher) ?? dayEvents
     }
 
-    public var isConfigured: Bool { !clientID.isEmpty }
+    public var isConfigured: Bool { !syntheticCalendarFixture && !clientID.isEmpty }
     public var lastSyncedAt: Date? { defaults.object(forKey: Self.lastSyncKey) as? Date }
 
     static let appleSelectionKey = "anchor.apple-calendar.selection"
@@ -295,7 +310,8 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         }
         if let workspace = hostedWorkspace {
             guard !context.hasChanges else { return "Save your planner changes before syncing." }
-            replacePreview(source: "apple", events: batch.events)
+            mergePreview(source: "apple", events: batch.events, window: window,
+                fetched: [AppleCalendarStore.account: batch.fetched.intersection(selection)])
             guard publish else { return nil }
             guard batch.identityComplete else {
                 appleStatus = "Calendar identity is ambiguous. Previous shared entries were kept."
@@ -355,7 +371,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     /// credentials and calendar list without duplicating the account.
     @discardableResult
     public func connect(reconnecting expected: ConnectedGoogleAccount? = nil) async -> Bool {
-        guard !clientID.isEmpty else {
+        guard isConfigured else {
             connectionIssue = "Google sign-in is not configured in this build yet."
             return false
         }
@@ -571,7 +587,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         if let workspace = hostedWorkspace {
             guard !context.hasChanges else { return "Save your planner changes before syncing." }
             let snapshot = batch.hostedSnapshot(eligibleAccountIDs: eligible)
-            replacePreview(source: "google", events: snapshot.events)
+            mergePreview(source: "google", events: snapshot.events, window: window, fetched: snapshot.calendars)
             guard publish else { return nil }
             do {
                 let observed = try await workspace.calendarPublisherStatus()

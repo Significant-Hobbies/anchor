@@ -166,6 +166,27 @@ struct CalendarCoordinatorTests {
         #expect(Set(first.accounts.first?.selectedCalendarIDs ?? []) == ["team", "other"])
     }
 
+    @Test("Rolling local preview refresh retains a different displayed calendar day")
+    func hostedPreviewWindows() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let coordinator = makeCoordinator(defaults: freshDefaults(), clientID: "", hostedWorkspace: AnchorHostedNativeWorkspace())
+        coordinator.selectAppleCalendars(["home"])
+        let calendar = Calendar.current, today = calendar.startOfDay(for: .now)
+        let future = try #require(calendar.date(byAdding: .day, value: 30, to: today))
+        let day = try #require(calendar.dateInterval(of: .day, for: future))
+        let later = GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "later",
+            title: "Distant fixture", start: future.addingTimeInterval(3600), end: future.addingTimeInterval(4200))
+        coordinator.appleStore = AppleFixture(events: [later])
+        _ = await coordinator.syncApple(context: context, window: day, publish: false)
+        coordinator.appleStore = AppleFixture(events: [])
+        _ = await coordinator.syncApple(context: context, window: CalendarSyncPolicy.syncWindow(now: today), publish: false)
+        #expect(coordinator.preview(day: future) == [later])
+        _ = await coordinator.syncApple(context: context, window: day, publish: false)
+        #expect(coordinator.preview(day: future).isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
     @Test("Schedule refresh reports Apple failures and clears them on a successful retry")
     func scheduleRefreshFeedback() async throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
