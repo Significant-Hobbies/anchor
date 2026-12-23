@@ -171,8 +171,8 @@ public struct AnchorHostedWorkspaceView: View {
                         ).foregroundStyle(.secondary)
                         ShareLink(item: draft) {
                             Label("Keep a copy of unsynced edits", systemImage: "square.and.arrow.up")
-                        }
-                        Button("Reload hosted journal") { showConflictRecovery = true }.buttonStyle(.borderedProminent)
+                        }.buttonStyle(.borderedProminent)
+                        Button("Reload hosted journal") { showConflictRecovery = true }
                     } else {
                         Button("Reconnect") { Task { await workspace.restore() } }.buttonStyle(.borderedProminent)
                         Button("Forget revoked device") { Task { await workspace.clearRetiredDevice(confirmed: true) } }
@@ -215,6 +215,7 @@ private struct HostedJournalContent: View {
     @State private var showBehavior = false
     @State private var showPrivateHistory = false
     @StateObject private var calendar: CalendarSyncCoordinator
+    @State private var showRoutines = false
     @State private var showCalendars = false
     init(workspace: AnchorHostedNativeWorkspace, tab: Binding<AnchorTab>, settings: Binding<Bool>, onRevoke: @escaping () -> Void, onAuthorizeMcp: @escaping () -> Void) {
         self.workspace = workspace
@@ -263,11 +264,20 @@ private struct HostedJournalContent: View {
                     #if os(iOS)
                     HostedCalendarPreview(events: calendar.preview(day: Date())).padding(.horizontal, Space.md)
                     #endif
-                    TodayScreen(reminders: remindersCoordinator.openItems, onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
+                    TodayScreen(reminders: remindersCoordinator.openItems, previews: calendar.preview(day: Date()),
+                                imported: workspace.calendarBlockIDs, onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
                 }
             case .focus: HostedLogicalFocus(workspace: workspace)
-            case .schedule: HostedPlanner(workspace: workspace, calendar: calendar, onCalendars: { showCalendars = true }, onOpenFocus: { tab = .focus })
-            case .checklist: DailyChecklistScreen(textDrafts: $checklistDrafts)
+            case .schedule: HostedPlanner(workspace: workspace, calendar: calendar, showRoutines: $showRoutines, onCalendars: { showCalendars = true }, onOpenFocus: { tab = .focus })
+            case .checklist:
+                #if os(macOS)
+                DailyChecklistScreen(textDrafts: $checklistDrafts, openHabits: {
+                    showRoutines = true
+                    tab = .schedule
+                })
+                #else
+                DailyChecklistScreen(textDrafts: $checklistDrafts)
+                #endif
             case .history: AnalyticsScreen()
             case .goals: GoalsScreen()
             }
@@ -295,7 +305,7 @@ private struct HostedJournalContent: View {
                     HStack {
                         Text(workspace.message).foregroundStyle(theme.textSecondary)
                         Spacer()
-                        Button("Sync now") { Task { await workspace.syncNow() } }
+                        Button("Sync journal") { Task { await workspace.syncNow() } }
                     }
                     Divider()
                     settingsActions
@@ -539,7 +549,7 @@ private struct HostedLogicalFocus: View {
                                 Text(duration(seconds)).font(.system(size: 56, weight: .semibold, design: .monospaced))
                                     .monospacedDigit()
                             }
-                            Text(session.state == .paused ? "Paused" : "Logical timer running").foregroundStyle(
+                            Text(session.state == .paused ? "Paused" : "Focusing").foregroundStyle(
                                 theme.textSecondary)
                             Button("Capture a distraction") { captureTarget = target(for: session.id) }
                             if timer.capturePending {
@@ -561,19 +571,21 @@ private struct HostedLogicalFocus: View {
                         } else {
                             TextField("What would you like to focus on?", text: $intent)
                             Stepper(minutes == 0 ? "Open-ended" : "\(minutes) minutes", value: $minutes, in: 0...1440)
-                            LabeledContent("Goal") {
-                                Picker("Goal", selection: $goalID) {
-                                    Text("None").tag(UUID?.none)
-                                    ForEach(goals.filter { !$0.isArchived }) { Text($0.title).tag(Optional($0.id)) }
-                                }.labelsHidden().accessibilityLabel("Goal")
+                            DisclosureGroup("Details") {
+                                LabeledContent("Focus goal") {
+                                    Picker("Focus goal", selection: $goalID) {
+                                        Text("None").tag(UUID?.none)
+                                        ForEach(goals.filter { !$0.isArchived }) { Text($0.title).tag(Optional($0.id)) }
+                                    }.labelsHidden().accessibilityLabel("Focus goal")
+                                }
+                                LabeledContent("Project") {
+                                    Picker("Project", selection: $projectID) {
+                                        Text("None").tag(UUID?.none)
+                                        ForEach(projects.filter { !$0.isArchived }) { Text($0.name).tag(Optional($0.id)) }
+                                    }.labelsHidden().accessibilityLabel("Project")
+                                }
+                                HostedTagChoices(tags: tags, selected: $tagIDs)
                             }
-                            LabeledContent("Project") {
-                                Picker("Project", selection: $projectID) {
-                                    Text("None").tag(UUID?.none)
-                                    ForEach(projects.filter { !$0.isArchived }) { Text($0.name).tag(Optional($0.id)) }
-                                }.labelsHidden().accessibilityLabel("Project")
-                            }
-                            HostedTagChoices(tags: tags, selected: $tagIDs)
                             Button("Start focusing") { start() }.buttonStyle(.borderedProminent).disabled(
                                 intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
@@ -752,6 +764,7 @@ private struct HostedPlanner: View {
     @Query private var completions: [HabitCompletion]
     let workspace: AnchorHostedNativeWorkspace
     @ObservedObject var calendar: CalendarSyncCoordinator
+    @Binding var showRoutines: Bool
     let onCalendars: () -> Void
     let onOpenFocus: () -> Void
     @State private var day = Date()
@@ -1051,12 +1064,11 @@ private struct HostedPlanner: View {
     #if os(macOS)
     @Query private var sessions: [FocusSession]
     @State private var showDate = false
-    @State private var showRoutines = false
     @State private var recenter = 0
     @State private var previewBlocks: [PlanBlock] = []
     @State private var selectedActual: DayLedgerEntry?
     @State private var actualVersion: String?
-    @State private var savingActual = false
+    @State private var refreshing = false
 
     private var macSchedule: some View {
         let removed = Set(removals.map(\.eventKey))
@@ -1091,12 +1103,7 @@ private struct HostedPlanner: View {
         }
         .padding(.top, Space.sm)
         .onChange(of: events, initial: true) { _, items in
-            // Display-only models. Never insert device calendar data into the replica.
-            previewBlocks = items.filter { !$0.isAllDay && !$0.isCancelled && $0.end > $0.start }.map {
-                let block = PlanBlock(title: $0.title, plannedStart: $0.start, plannedSeconds: Int($0.end.timeIntervalSince($0.start)), kind: .commitment)
-                block.externalEventKey = $0.linkKey
-                return block
-            }
+            previewBlocks = CalendarBlockVisibility.previews(items, excluding: removed)
         }
         .popover(isPresented: $showRoutines) {
             VStack {
@@ -1113,21 +1120,22 @@ private struct HostedPlanner: View {
         }
     }
 
-    private func record(_ entry: DayLedgerEntry, immediately: Bool = false) {
+    @discardableResult
+    private func record(_ entry: DayLedgerEntry, immediately: Bool = false, original: DayLedgerEntry? = nil) -> Bool {
         let version = workspace.version(kind: "actualEntry", id: entry.id.uuidString.lowercased())
         if immediately {
-            guard !savingActual else { notice = "Wait for the previous change to save."; return }
-            guard entry.end <= Date() else { notice = "Recorded time must be in the past."; return }
-            savingActual = true
-            Task {
-                defer { savingActual = false }
-                _ = await workspace.semantic(name: "anchor_hosted_execute",
-                    arguments: HostedRecordedEditor.arguments(entry, version: version), confirmed: true)
+            if let issue = HostedRecordedEditor.issue(entry, now: Date()) { notice = issue; return false }
+            do {
+                try workspace.saveRecordedTime(entry, original: original, version: version)
+            } catch {
+                notice = "Couldn’t save recorded time. Check the entry and retry."
+                return false
             }
         } else {
             actualVersion = version
             selectedActual = entry
         }
+        return true
     }
 
     private var macToolbar: some View {
@@ -1148,13 +1156,22 @@ private struct HostedPlanner: View {
             Spacer()
             Button { onCalendars() } label: { Image(systemName: "calendar") }.help("Calendars")
             Button {
+                refreshing = true
                 Task {
+                    defer { refreshing = false }
+                    let requestedDay = day
                     await workspace.syncNow()
-                    if calendar.hasCalendarSelection, let interval = Calendar.current.dateInterval(of: .day, for: day) {
-                        _ = await calendar.sync(context: calendarContext, window: interval)
+                    if calendar.hasCalendarSelection, let interval = Calendar.current.dateInterval(of: .day, for: requestedDay) {
+                        if let issue = await calendar.sync(context: calendarContext, window: interval) {
+                            notice = issue
+                        }
                     }
                 }
-            } label: { Image(systemName: "arrow.clockwise") }.help("Sync now")
+            } label: {
+                if refreshing { ProgressView().controlSize(.small) }
+                else { Image(systemName: "arrow.clockwise") }
+            }.disabled(refreshing).accessibilityLabel("Sync journal and calendars")
+                .help("Sync journal and calendars")
             Menu {
                 Button("Day check-in") { openDayConfirmation() }
                 Button("Copy day") { showCopy = true }
@@ -1190,11 +1207,8 @@ private struct HostedPlanner: View {
         let mirrors = Set(CalendarBlockVisibility.mirrors(candidates).values.map(\.id))
         let plans = candidates.filter { !mirrors.contains($0.id) }
         let calendarIDs = workspace.calendarBlockIDs
-        let previews = previewBlocks.filter { event in
-            event.plannedStart < period.end && event.plannedEnd > period.start && !plans.contains {
-                CalendarBlockVisibility.represents($0, preview: event, imported: $0.externalEventKey != nil || calendarIDs.contains($0.id))
-            }
-        }
+        let previews = CalendarBlockVisibility.additional(previewBlocks, alongside: plans, imported: calendarIDs)
+            .filter { $0.plannedStart < period.end && $0.plannedEnd > period.start }
         let timer = try? workspace.logicalTimerState()
         let entries = (plans + previews).map { block in
             let preview = previews.contains { $0.id == block.id }
@@ -1227,15 +1241,13 @@ private struct HostedPlanner: View {
             }
         }, record: { entry in
             record(entry, immediately: true)
-            return true
-        }, available: data.available && !savingActual, ongoing: data.ongoing, storedLogIDs: data.storedLogIDs).matching(plans)
+        }, available: data.available, ongoing: data.ongoing, storedLogIDs: data.storedLogIDs).matching(plans)
         return DayTimetable(day: day, entries: entries, actuals: actuals, onDropEntry: { drag, column, time in
             if drag.source == .actual, column == .done, var entry = data.entries.first(where: { $0.id == drag.id }),
                !data.storedLogIDs.contains(entry.id) {
                 if drag.resizing { entry.end = max(entry.start.addingTimeInterval(300), time) }
                 else { entry.end = time.addingTimeInterval(entry.end.timeIntervalSince(entry.start)); entry.start = time }
-                record(entry, immediately: true)
-                return true
+                return record(entry, immediately: true, original: data.entries.first { $0.id == entry.id })
             }
             guard let block = blocks.first(where: { $0.id == drag.id }) else {
                 notice = "Move this event in Calendar."
@@ -1267,7 +1279,7 @@ private struct HostedPlanner: View {
                     id: block.id, title: block.title, start: block.plannedStart, end: block.plannedEnd, sourcePlanID: block.id)
                 entry.end = start.addingTimeInterval(entry.end.timeIntervalSince(entry.start))
                 entry.start = start
-                record(entry, immediately: true)
+                return record(entry, immediately: true, original: data.entries.first { $0.id == entry.id })
             } else { return false }
             return true
         }, onAddAt: { interval, dragged, column in
@@ -1458,39 +1470,53 @@ private struct HostedPlanner: View {
 struct HostedRecordedEditor: View {
     @Environment(\.dismiss) private var dismiss
     let workspace: AnchorHostedNativeWorkspace
-    @State var entry: DayLedgerEntry
+    let original: DayLedgerEntry
+    @State private var entry: DayLedgerEntry
     let version: String?
-    @State private var saving = false
+    @State private var failure: String?
 
-    static func arguments(_ entry: DayLedgerEntry, version: String?) -> [String: Any] {
-        // The original ID links the review to the plan. Notes stay on the device.
-        ["action": "save_actual_entry", "requestId": UUID().uuidString.lowercased(), "confirm": true,
-         "id": entry.id.uuidString.lowercased(), "expectedVersion": version as Any? ?? NSNull(),
-         "title": entry.title, "start": hostedISO(entry.start), "end": hostedISO(entry.end)]
+    init(workspace: AnchorHostedNativeWorkspace, entry: DayLedgerEntry, version: String?) {
+        self.workspace = workspace
+        original = entry
+        _entry = State(initialValue: entry)
+        self.version = version
+    }
+
+    static func issue(_ entry: DayLedgerEntry, now: Date) -> String? {
+        let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { return "Enter an activity." }
+        if title.utf16.count > 240 { return "Shorten the activity to 240 characters." }
+        if entry.end <= entry.start { return "Choose an end time after the start." }
+        if entry.end > now { return "Recorded time must be in the past." }
+        return nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text("Recorded time").font(.headline)
-            ScheduleEntryDetails(title: entry.title)
-            TextField("Activity", text: $entry.title)
-            DatePicker("Start", selection: $entry.start.plannerTime)
-            DatePicker("End", selection: $entry.end.plannerTime)
-            if entry.end > Date() { Text("Recorded time must be in the past.").font(.caption) }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    saving = true
-                    Task {
-                        defer { saving = false }
-                        if await workspace.semantic(name: "anchor_hosted_execute",
-                            arguments: Self.arguments(entry, version: version), confirmed: true) { dismiss() }
-                    }
-                }.keyboardShortcut(.defaultAction)
-                .disabled(entry.end <= entry.start || entry.end > Date() || entry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }.disabled(saving).padding(Space.lg).frame(width: 390)
+        TimelineView(.everyMinute) { clock in
+            let issue = Self.issue(entry, now: clock.date)
+            VStack(alignment: .leading, spacing: Space.md) {
+                Text("Recorded time").font(.headline)
+                TextField("Activity", text: $entry.title)
+                DatePicker("Start", selection: $entry.start.plannerTime)
+                DatePicker("End", selection: $entry.end.plannerTime)
+                if let message = issue ?? failure {
+                    Label(message, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Save") {
+                        do {
+                            try workspace.saveRecordedTime(entry, original: original, version: version)
+                            dismiss()
+                        } catch {
+                            failure = "Couldn’t save. Check for changes and retry."
+                        }
+                    }.keyboardShortcut(.defaultAction).disabled(issue != nil)
+                }
+            }.onChange(of: entry) { failure = nil }
+                .padding(Space.lg).frame(width: 390)
+        }
     }
 }
 #endif
@@ -2030,9 +2056,9 @@ private struct HostedDayConfirmationEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("Today’s plan", selection: $draft.decision) {
+                Picker("Plan for \(draft.day)", selection: $draft.decision) {
                     Text("Usual week").tag(DayPlanConfirmationDecision.usual)
-                    Text("Adjusted today").tag(DayPlanConfirmationDecision.adjusted)
+                    Text("Adjusted").tag(DayPlanConfirmationDecision.adjusted)
                     Text("Decide later").tag(DayPlanConfirmationDecision.later)
                 }
                 Text(workspace.message).font(.caption).foregroundStyle(.secondary)

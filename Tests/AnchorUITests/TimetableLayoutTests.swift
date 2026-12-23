@@ -43,6 +43,13 @@ struct TimetableLayoutTests {
         }, available: true, storedLogIDs: [log.id])
         data.matching([gym]).check(gym)
         #expect(edited == log.id)
+        let period = DateInterval(start: t, duration: 86400)
+        let comparison = DayLedgerComparison(period: period, plans: [DayLedgerEntry(plan: gym)],
+                                             actuals: data.matching([gym]).comparisonEntries)
+        #expect(comparison.unplanned == 0 && comparison.unrecorded == 0)
+        #expect(ScheduleDrift(comparison, period: period).rows.first?.starts == [4200])
+        #expect(data.matching([gym, other]).comparisonEntries == [log])
+        #expect(data.entries == [log])
         #expect(data.matching([gym, other]).recordedEntry(for: gym.id) == nil)
         gym.plannedStart = t.addingTimeInterval(15000)
         #expect(data.matching([gym]).recordedEntry(for: gym.id) == nil)
@@ -96,19 +103,15 @@ struct TimetableLayoutTests {
         #expect(gesture.finishDrag())
     }
 
-    @Test("Recording a hosted block retains its link and leaves notes private")
-    @MainActor func hostedRecording() throws {
-        let id = UUID()
-        let entry = DayLedgerEntry(id: id, title: "Walk", start: Date(timeIntervalSince1970: 100),
-                                   end: Date(timeIntervalSince1970: 500), notes: "private note", sourcePlanID: id)
-        let first = HostedRecordedEditor.arguments(entry, version: nil)
-        #expect(first["id"] as? String == id.uuidString.lowercased())
-        #expect(first["expectedVersion"] is NSNull)
-        #expect(first["action"] as? String == "save_actual_entry")
-        let wire = try JSONSerialization.data(withJSONObject: first)
-        #expect(!String(decoding: wire, as: UTF8.self).contains("private note"))
-        let revision = UUID().uuidString.lowercased()
-        #expect(HostedRecordedEditor.arguments(entry, version: revision)["expectedVersion"] as? String == revision)
+    @MainActor @Test func recordedValidation() {
+        let now = Date()
+        var entry = DayLedgerEntry(title: " ", start: now, end: now)
+        #expect(HostedRecordedEditor.issue(entry, now: now) == "Enter an activity.")
+        entry.title = "Walk"
+        #expect(HostedRecordedEditor.issue(entry, now: now) == "Choose an end time after the start.")
+        entry.end = now.addingTimeInterval(300)
+        #expect(HostedRecordedEditor.issue(entry, now: now) == "Recorded time must be in the past.")
+        #expect(HostedRecordedEditor.issue(entry, now: entry.end) == nil)
     }
 
     @Test("One check copies the scheduled slot and a later check opens the edited actual")

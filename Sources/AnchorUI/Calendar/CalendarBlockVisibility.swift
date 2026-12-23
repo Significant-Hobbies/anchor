@@ -27,6 +27,26 @@ struct CalendarBlockVisibility: DynamicProperty {
         return block.plannedEnd == preview.plannedEnd || imported
     }
 
+    // Device previews never enter the shared store.
+    static func previews(_ events: [GoogleCalendarEvent], excluding removed: Set<String>) -> [PlanBlock] {
+        events.compactMap { event in
+            guard !removed.contains(event.linkKey), !event.isAllDay, !event.isCancelled,
+                  event.end > event.start else { return nil }
+            let block = PlanBlock(title: event.title, plannedStart: event.start,
+                                  plannedSeconds: Int(event.end.timeIntervalSince(event.start)), kind: .commitment)
+            block.externalEventKey = event.linkKey
+            return block
+        }
+    }
+
+    static func additional(_ previews: [PlanBlock], alongside plans: [PlanBlock], imported: Set<UUID>) -> [PlanBlock] {
+        previews.filter { event in
+            !plans.contains {
+                represents($0, preview: event, imported: $0.externalEventKey != nil || imported.contains($0.id))
+            }
+        }
+    }
+
     static func remember(_ keys: Set<String>, in container: ModelContainer) throws {
         let context = ModelContext(container)
         context.autosaveEnabled = false

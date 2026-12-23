@@ -28,11 +28,16 @@ public struct TodayScreen: View {
 
     private var calendarVisibility = CalendarBlockVisibility()
     @State private var showAllReminders = false
+    private let previews: [GoogleCalendarEvent]
+    private let imported: Set<UUID>
     private let reminders: [SyncedReminder]
     private let onOpenSchedule: () -> Void
     private let onOpenChecklist: () -> Void
 
-    public init(reminders: [SyncedReminder] = [], onOpenSchedule: @escaping () -> Void, onOpenChecklist: @escaping () -> Void) {
+    public init(reminders: [SyncedReminder] = [], previews: [GoogleCalendarEvent] = [],
+                imported: Set<UUID> = [], onOpenSchedule: @escaping () -> Void, onOpenChecklist: @escaping () -> Void) {
+        self.previews = previews
+        self.imported = imported
         self.reminders = reminders
         self.onOpenSchedule = onOpenSchedule
         self.onOpenChecklist = onOpenChecklist
@@ -155,7 +160,10 @@ public struct TodayScreen: View {
     }
 
     private func nextBlock(at now: Date) -> some View {
-        let todaysBlocks = calendarVisibility.filter(blocks).filter {
+        let plans = calendarVisibility.filter(blocks).filter { !$0.isUnplannedTimeLog }
+        let local = CalendarBlockVisibility.previews(previews, excluding: calendarVisibility.removedKeys)
+        let extra = CalendarBlockVisibility.additional(local, alongside: plans, imported: imported)
+        let todaysBlocks = (plans + extra).filter {
             $0.plannedStart > now && Calendar.current.isDate($0.plannedStart, inSameDayAs: now)
         }
         let next = ScheduledFocusResolver().nextAppointment(

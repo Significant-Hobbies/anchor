@@ -1054,6 +1054,58 @@ struct AnchorHostedForegroundRetry {
         }
     }
 
+    /// Persist in the replica first. Its projection carries timing and linkage only.
+    public func saveRecordedTime(_ entry: DayLedgerEntry, original: DayLedgerEntry?, version: String?) throws {
+        guard status == .ready, let container, !blocksJournalInteraction,
+              let ledger, ledger.bootstrapComplete, ledger.pendingPage == nil,
+              ledger.pendingSemantic == nil, ledger.rejectedCommitCode == nil,
+              ledger.appliedPrivateSemanticNote?.recordID != entry.id,
+              ledger.version(kind: "actualEntry", id: entry.id.uuidString.lowercased()) == version
+        else { throw AnchorCommandError.stale }
+        try Self.persistRecordedTime(in: container, entry: entry, original: original)
+        NotificationCenter.default.post(name: .actualEntriesChanged, object: nil)
+        let token = generation
+        Task { [weak self] in
+            guard let self, token == generation else { return }
+            await checkHostedInForeground()
+        }
+    }
+
+    static func persistRecordedTime(in container: ModelContainer, entry: DayLedgerEntry, original: DayLedgerEntry?) throws {
+        let id = entry.id
+        let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.utf16.count <= 240, entry.start < entry.end, entry.end <= Date()
+        else { throw AnchorCommandError.invalidArguments }
+        guard let url = container.configurations.first?.url else { throw AnchorCommandError.save }
+        let store = DayLedgerStore(storeURL: url, container: container)
+        let saved = try store.load()
+        guard !saved.hasUnreadableFiles, saved.legacyAlternates.isEmpty else { throw AnchorCommandError.stale }
+        let prior = saved.entries.first { $0.id == id }
+        let context = container.mainContext
+        let plans = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        guard plans.count <= 1, plans.first?.isUnplannedTimeLog != true,
+              prior == nil || original == prior,
+              prior != nil || entry.sourcePlanID == plans.first?.id,
+              prior != nil || plans.first?.state != .inProgress
+        else { throw AnchorCommandError.stale }
+        let sessionID = prior?.sourceSessionID ?? plans.first?.sessionID
+        if let sessionID {
+            let sessions = try context.fetch(FetchDescriptor<FocusSession>(predicate: #Predicate { $0.id == sessionID }))
+            let linked = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.sessionID == sessionID }))
+            guard sessions.count == 1, sessions.first?.state == .finished,
+                  linked.allSatisfy({ $0.id == id }),
+                  !saved.entries.contains(where: { $0.id != id && $0.sourceSessionID == sessionID })
+            else { throw AnchorCommandError.stale }
+        }
+        // Keep independent reflections, including retained private annotations, byte-for-byte.
+        var updated = prior ?? DayLedgerEntry(id: id, title: title, start: entry.start, end: entry.end,
+                                             sourcePlanID: plans.first?.id, sourceSessionID: sessionID)
+        updated.title = title
+        updated.start = entry.start
+        updated.end = entry.end
+        try store.save(updated, replacing: prior)
+    }
+
     /// The durable SwiftData replica is already scanned for pending native changes on
     /// foreground and restart. A log and its Review copy must land in one transaction.
     public func saveTimeLog(id: UUID, existing: Bool, expectedVersion: String?, expectedReviewVersion: String?,

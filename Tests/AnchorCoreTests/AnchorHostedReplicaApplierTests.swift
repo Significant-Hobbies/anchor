@@ -20,6 +20,35 @@ import Testing
                     withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self))
     }
 
+    @Test func recordedTimePersistsBeforeSyncAndRetainsPrivateReflection() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "replica.store")
+        let container = try AnchorHostedReplicaApplier(replicaURL: url).container
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let block = PlanBlock(title: "Walk", plannedStart: start, plannedSeconds: 1800)
+        container.mainContext.insert(block)
+        try container.mainContext.save()
+        let store = DayLedgerStore(storeURL: url, container: container)
+        var entry = DayLedgerEntry(id: block.id, title: "Walk", start: start, end: block.plannedEnd, sourcePlanID: block.id)
+        try AnchorHostedNativeWorkspace.persistRecordedTime(in: container, entry: entry, original: nil)
+        var original = entry
+        original.notes = "private reflection"
+        try store.save(original, replacing: entry)
+        entry.title = "Morning walk"
+        try AnchorHostedNativeWorkspace.persistRecordedTime(in: container, entry: entry, original: original)
+        #expect(throws: AnchorCommandError.self) {
+            try AnchorHostedNativeWorkspace.persistRecordedTime(in: container, entry: entry, original: original)
+        }
+        let other = try AnchorHostedReplicaApplier(replicaURL: url).container
+        let reopened = DayLedgerStore(storeURL: url, container: other)
+        let rows = try reopened.load().entries
+        #expect(rows.count == 1 && rows.first?.notes == original.notes && rows.first?.title == entry.title)
+        let payload = try #require(reopened.hostedProjection().first?.payload)
+        #expect(payload.contains(block.id.uuidString.lowercased()) && !payload.contains(original.notes))
+    }
+
     @Test func localTimeLogIsDurableBeforeNetworkAndKeepsNotesPrivate() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

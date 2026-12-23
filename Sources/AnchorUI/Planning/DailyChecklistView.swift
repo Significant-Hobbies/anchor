@@ -14,12 +14,13 @@ struct DailyChecklistScreen: View {
     @Environment(\.modelContext) private var context
     @Environment(\.anchorTheme) private var theme
     @Binding var textDrafts: [ChecklistEntryDraftKey: String]
+    var openHabits: (() -> Void)? = nil
 
     var body: some View {
         ScrollView {
             Group {
                 if let url = context.plannerSidecarURL {
-                    DailyChecklistView(store: DailyChecklistStore(storeURL: url, container: context.plannerModelContainer), textDrafts: $textDrafts)
+                    DailyChecklistView(store: DailyChecklistStore(storeURL: url, container: context.plannerModelContainer), textDrafts: $textDrafts, openHabits: openHabits)
                 } else {
                     Text("The checklist is unavailable while Anchor is using a temporary planner.")
                         .foregroundStyle(theme.textSecondary)
@@ -41,6 +42,8 @@ private struct DailyChecklistView: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
     let store: DailyChecklistStore
+    @Query private var templates: [ScheduleTemplate]
+    @Query private var completions: [HabitCompletion]
     @State private var checklist: DailyChecklist?
     @State private var yesterday = false
     @State private var isEditing = false
@@ -53,6 +56,7 @@ private struct DailyChecklistView: View {
     @State private var title = ""
     @State private var kind: DailyChecklist.Item.Kind = .checkbox
     @Binding var textDrafts: [ChecklistEntryDraftKey: String]
+    var openHabits: (() -> Void)? = nil
     @State private var numberDrafts: [ChecklistEntryDraftKey: String] = [:]
     @State private var itemToRename: DailyChecklist.Item?
     @State private var openNote: ChecklistEntryDraftKey?
@@ -65,6 +69,18 @@ private struct DailyChecklistView: View {
             let day = yesterday ? calendar.date(byAdding: .day, value: -1, to: clock.date) ?? clock.date : clock.date
             VStack(alignment: .leading, spacing: Space.md) {
                 header(day)
+                if !yesterday, let openHabits {
+                    let done = Set(completions.filter { $0.isCompleted && calendar.isDate($0.day, inSameDayAs: day) }.map(\.habitID))
+                    let due = templates.filter { $0.isActiveBehaviorHabit && $0.applies(to: day) && !done.contains($0.id) }
+                    if !due.isEmpty {
+                        Button(action: openHabits) {
+                            HStack {
+                                Label(due.count == 1 ? "1 habit due" : "\(due.count) habits due", systemImage: "repeat")
+                                Image(systemName: "chevron.right").font(.caption)
+                            }
+                        }.buttonStyle(.plain).help("Open today’s habits in Schedule")
+                    }
+                }
                 if let checklist {
                     Card(padding: Space.md) {
                         checklistRows(checklist.items, day: day)
@@ -761,6 +777,7 @@ private struct ChecklistTextField: View {
     let key: ChecklistEntryDraftKey
     @Binding var draft: String?
     let onSave: (String) -> Bool
+    @State private var confirmDiscard = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
@@ -771,8 +788,14 @@ private struct ChecklistTextField: View {
                 .focused(focus, equals: key)
                 .accessibilityLabel("Note for \(title)")
             if draft != nil {
-                Button("Discard note draft", systemImage: "xmark") { draft = nil }
-                    .labelStyle(.iconOnly)
+                Button("Discard") {
+                    if draft == (value ?? "") { draft = nil }
+                    else { confirmDiscard = true }
+                }
+                    .confirmationDialog("Discard changes to this note?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                        Button("Discard changes", role: .destructive) { draft = nil }
+                        Button("Keep editing", role: .cancel) {}
+                    }
                     .buttonStyle(.plain)
                     .font(.caption)
                     .foregroundStyle(theme.textSecondary)
