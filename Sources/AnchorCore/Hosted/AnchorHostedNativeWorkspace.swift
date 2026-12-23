@@ -36,10 +36,17 @@ struct AnchorHostedForegroundRetry {
     mutating func recordFailure() { failures = min(failures + 1, 5) }
     mutating func reset() { failures = 0 }
 
+    func verifiesActiveReplica(_ grant: HostedJournalAuthority, epoch: String, cursor: Int64) -> Bool {
+        canRetry && grant.isValid && grant.state == .active && grant.nativeAllowed
+            && grant.epoch == epoch && grant.sequence >= cursor
+    }
+
     static func isTransient(_ error: any Error) -> Bool {
         if let hosted = error as? HostedJournalError {
             switch hosted {
-            case .networkUnavailable, .serviceUnavailable: return true
+            case .networkUnavailable, .serviceUnavailable, .invalidResponse,
+                 .identity(.operationInProgress), .identity(.busy),
+                 .identity(.networkUnavailable), .identity(.serviceUnavailable): return true
             case .server(let code, _): return ["busy", "unavailable", "execution_unconfirmed"].contains(code)
             default: return false
             }
@@ -459,8 +466,7 @@ struct AnchorHostedForegroundRetry {
         await runForegroundSync(background: false)
     }
 
-    /// One quiet scheduler owns automatic checks. A transient failure leaves
-    /// the replica hidden until its same owner and signed grant are reverified.
+    /// One quiet scheduler owns automatic checks and bounded recovery.
     public func checkHostedInForeground() async {
         await runForegroundSync(background: true)
     }
@@ -980,6 +986,14 @@ struct AnchorHostedForegroundRetry {
     }
 
     public func calendarPublisherStatus() async throws -> CalendarPublisherStatus {
+        // Calendar previews share the exclusive signed client with journal polling.
+        guard status == .ready, await reserveExplicitOperation() else { throw HostedJournalError.serviceUnavailable }
+        defer { waitingForExplicitOperation = false }
+        return try await readReservedPublisherStatus()
+    }
+
+    // Claim, release and reconciliation already own the workspace operation.
+    private func readReservedPublisherStatus() async throws -> CalendarPublisherStatus {
         try await calendarRequest("anchor_hosted_calendar_status", [:], as: CalendarPublisherStatus.self)
     }
 
@@ -1054,7 +1068,7 @@ struct AnchorHostedForegroundRetry {
         defer { waitingForExplicitOperation = false }
         let token = generation
         let installation = try AnchorHostedCalendarMapping.installationIdentity()
-        let current = try await calendarPublisherStatus()
+        let current = try await readReservedPublisherStatus()
         let map = try await calendarMapping(current, installation: installation, createIfAbsent: true)
         try checkCalendarMapping(map, current, rows: calendarRows())
         guard token == generation, let privateSync else { throw HostedJournalError.accountMismatch }
@@ -1077,7 +1091,7 @@ struct AnchorHostedForegroundRetry {
         guard confirmed, status == .ready else { throw HostedJournalError.confirmationRequired }
         guard await reserveExplicitOperation() else { throw HostedJournalError.serviceUnavailable }
         defer { waitingForExplicitOperation = false }
-        let current = try await calendarPublisherStatus()
+        let current = try await readReservedPublisherStatus()
         guard current.isPublisher, let revision = current.publisherRevision, let fingerprint = current.mappingFingerprint else { return current }
         return try await calendarRequest("anchor_hosted_calendar_release", ["requestId": UUID().uuidString.lowercased(),
             "confirm": true, "publisherRevision": revision, "mappingFingerprint": fingerprint], as: CalendarPublisherStatus.self)
@@ -1126,7 +1140,7 @@ struct AnchorHostedForegroundRetry {
         guard status == .ready, isCurrent(), let ledger, let container, let privateSync else { return .preview }
         let token = generation
         let installation = try AnchorHostedCalendarMapping.installationIdentity()
-        let publisher = try await calendarPublisherStatus()
+        let publisher = try await readReservedPublisherStatus()
         guard publisher.isPublisher, let revision = publisher.publisherRevision else { return .preview }
         guard let epoch = authority?.epoch, let ownerFingerprint else { throw HostedJournalError.accountMismatch }
         let map = try await calendarMapping(publisher, installation: installation, createIfAbsent: false)
@@ -1824,6 +1838,24 @@ struct AnchorHostedForegroundRetry {
             AnchorHostedForegroundRetry.isTransient(error)
         {
             foregroundRetry.recordFailure()
+            // A failed poll cannot authorize access. Keep the open planner only
+            // after a separate signed read verifies this exact active replica.
+            if foregroundRetry.canRetry, backgroundOperation, status == .ready,
+                let ledger, ledger.phase == .active, ledger.bootstrapComplete,
+                ledger.pendingPage == nil, ledger.pendingCommit == nil, ledger.pendingSemantic == nil,
+                let owner = ownerFingerprint, let device = ledger.deviceID,
+                let verified = try? await client.authority(),
+                foregroundRetry.verifiesActiveReplica(verified, epoch: ledger.epoch, cursor: ledger.cursor),
+                (try? await client.localDeviceID()) == device,
+                (try? await Self.appleOwnerFingerprint()) == owner,
+                token == generation, !Task.isCancelled
+            {
+                authority = verified
+                privateAnnotationsReady = false
+                message = userRejectionNotice ?? "Sync delayed. Retrying…"
+                return
+            }
+            guard token == generation else { return }
         } else {
             foregroundRetry.reset()
             restoreRetryBinding = nil

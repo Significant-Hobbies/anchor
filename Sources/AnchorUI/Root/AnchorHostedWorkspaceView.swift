@@ -152,7 +152,9 @@ public struct AnchorHostedWorkspaceView: View {
                     } else {
                         Button("Reconnect") { Task { await workspace.restore() } }.buttonStyle(.borderedProminent)
                         Button("Forget revoked device") { Task { await workspace.clearRetiredDevice(confirmed: true) } }
-                        Button("Cancel unactivated migration", role: .destructive) { showAbort = true }
+                        if workspace.authority?.state == .staging {
+                            Button("Cancel unactivated migration", role: .destructive) { showAbort = true }
+                        }
                     }
                 case .bootstrapping, .checking:
                     Button("Try again") { Task { await workspace.restore() } }.buttonStyle(.bordered)
