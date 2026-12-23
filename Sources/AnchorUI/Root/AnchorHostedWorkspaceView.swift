@@ -1472,6 +1472,7 @@ struct HostedRecordedEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             Text("Recorded time").font(.headline)
+            ScheduleEntryDetails(title: entry.title)
             TextField("Activity", text: $entry.title)
             DatePicker("Start", selection: $entry.start.plannerTime)
             DatePicker("End", selection: $entry.end.plannerTime)
@@ -1708,6 +1709,7 @@ private struct HostedTimeEditor: View {
     }
 
     @ViewBuilder private var details: some View {
+        if draft.existing { ScheduleEntryDetails(title: draft.title) }
         Picker("Kind", selection: $draft.kind) {
             ForEach(PlanBlockKind.allCases, id: \.self) { Text($0.label) }
         }

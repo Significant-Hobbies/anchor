@@ -63,6 +63,32 @@ extension Pillar {
     }
 }
 
+// Inference belongs to the activity, even when the compact card omits its badge.
+private struct ActivityGoalSuggestion: ViewModifier {
+    @Environment(\.quarterGoals) private var goals
+    @Environment(\.goalSuggestions) private var suggestions
+    let title: String
+    let assignment: GoalLink?
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: [title, assignment?.label ?? "", String(enabled)] + goals.modelContext) {
+                guard enabled, assignment == nil, let suggestions, !goals.isEmpty,
+                      goals.link(title) == .review, !goals.isManual(title) else { return }
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                Task { await suggestions.request(title, in: goals) }
+            }
+    }
+}
+
+extension View {
+    func suggestGoal(for title: String, assignment: GoalLink? = nil, enabled: Bool = true) -> some View {
+        modifier(ActivityGoalSuggestion(title: title, assignment: assignment, enabled: enabled))
+    }
+}
+
 struct GoalBadge: View {
     @Environment(\.quarterGoals) private var goals
     @Environment(\.anchorTheme) private var theme
@@ -109,13 +135,7 @@ struct GoalBadge: View {
             .padding(.horizontal, 7).padding(.vertical, 3)
             .foregroundStyle(tint).background(tint.opacity(0.12), in: .rect(cornerRadius: 6))
             .help(goals.label(link))
-            .task(id: [title, assignment?.label ?? ""] + goals.modelContext) {
-                guard pillar == nil, assignment == nil, let suggestions, !goals.isEmpty,
-                      goals.link(title) == .review, !goals.isManual(title) else { return }
-                try? await Task.sleep(for: .milliseconds(500))
-                guard !Task.isCancelled else { return }
-                Task { await suggestions.request(title, in: goals) }
-            }
+            .suggestGoal(for: title, assignment: assignment, enabled: pillar == nil)
     }
 }
 
