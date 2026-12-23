@@ -31,7 +31,7 @@ export const schemas = {
     flexibilityRaw: flexibility, stateRaw: blockState, createdAt: date, updatedAt: date,
     projectID: uuid.nullable(), templateID: uuid.nullable(), templateOccurrenceDay: nullableDate, isTemplateOverride: z.boolean(),
     sessionID: uuid.nullable(), actualStartedAt: nullableDate, actualEndedAt: nullableDate, isUnplannedTimeLog: z.boolean(),
-    integrationProtection: z.enum(['none','calendar','reminder','both']) }),
+    integrationProtection: z.enum(['none','calendar','reminder','both']), privateDeletionProtected: z.boolean().optional() }),
   scheduleTemplate: z.strictObject({ title, projectID: uuid.nullable(), createdAt: date, updatedAt: date, archivedAt: nullableDate,
     startMinutesFromMidnight: z.number().int().min(0).max(1439), plannedSeconds: nonnegativeInt.min(60),
     weekdayMask: z.number().int().min(0).max(127), kindRaw: kind, flexibilityRaw: flexibility, isBehaviorHabit: z.boolean(),
@@ -58,7 +58,7 @@ export const schemas = {
   checklistItem: z.strictObject({ title, kind: z.enum(['checkbox','number']), rank: nonnegativeInt, archived: z.boolean() }),
   checklistCheck: z.strictObject({ itemID: uuid, day, checked: z.boolean() }),
   checklistNumber: z.strictObject({ itemID: uuid, day, value: z.number().finite() }),
-  actualEntry: z.strictObject({ title, ...timed, sourcePlanID: uuid.nullable() }),
+  actualEntry: z.strictObject({ title, ...timed, sourcePlanID: uuid.nullable(), privateDeletionProtected: z.boolean().optional() }),
   plannerCheckIn: z.strictObject({ title, plannedStart: date, outcome: z.enum(['Successful','Unsuccessful','Blocked']) }),
   timerState: z.strictObject({ activeSessionID: uuid.nullable(), planBlockID: uuid.nullable(), capturePending: z.boolean() }),
 } as const;
@@ -140,6 +140,52 @@ async function live<K extends AnchorKind>(owner: Owner, store: HostedStore<Ancho
   return {record: row, data: parsePayload({...row, kind})!};
 }
 
+/** The generic replica outbox must not introduce two separately identified
+ * records for the same normalized day or materialized template occurrence. */
+function logicalIdentity(record:NativeRecord<AnchorKind>):string|null {
+  if(record.payload===null) return null;
+  if(record.kind==='habitCompletion') {
+    const value=parsePayload({...record,kind:'habitCompletion'})!;
+    return `habitCompletion/${value.habitID}/${Date.parse(value.day)}`;
+  }
+  if(record.kind==='dayPlanConfirmation') {
+    const value=parsePayload({...record,kind:'dayPlanConfirmation'})!;
+    return `dayPlanConfirmation/${Date.parse(value.day)}`;
+  }
+  if(record.kind==='planBlock') {
+    const value=parsePayload({...record,kind:'planBlock'})!;
+    if(value.templateID) return `planBlock/${value.templateID}/${Date.parse(value.templateOccurrenceDay??value.plannedStart)}`;
+  }
+  return null;
+}
+
+function privateProtectionDowngraded(previous:boolean|undefined,next:boolean|undefined) {
+  return previous===true?next!==true:previous===undefined&&next===false;
+}
+
+async function validateLogicalIdentities(owner:Owner,store:HostedStore<AnchorKind>,records:readonly NativeRecord<AnchorKind>[]) {
+  const identities=new Set<string>(),changed=new Set(records.map(record=>`${record.kind}/${record.id}`));
+  const relevant=new Set<AnchorKind>();
+  for(const record of records) {
+    const key=logicalIdentity(record);
+    if(!key) continue;
+    if(identities.has(key)) throw new HostedJournalError('conflict','A planner day record already exists. Refresh before retrying.');
+    identities.add(key);relevant.add(record.kind);
+  }
+  if(!relevant.size) return;
+  let after={kind:'',id:''};
+  for(;;) {
+    const page=await store.scanPage(owner,after,[...relevant]);
+    if(!page.length) return;
+    for(const row of page) {
+      if(changed.has(`${row.kind}/${row.id}`)) continue;
+      const key=logicalIdentity(row);
+      if(key&&identities.has(key)) throw new HostedJournalError('conflict','A planner day record already exists. Refresh before retrying.');
+    }
+    after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
+  }
+}
+
 /** A source snapshot must have no active native timer at cutover. A generic
  * native-replica mutation cannot create a competing active logical timer or
  * change immutable timer facts. Semantic hosted timer commands own those. */
@@ -189,11 +235,27 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
         readings.some(reading => checklistKinds.get(reading.itemID) !== reading.kind)) invalid();
   },
   async mutation(owner, store, records) {
+    await validateLogicalIdentities(owner,store,records);
     const byKey = new Map(records.map(record => [`${record.kind}/${record.id}`, record]));
     const timer = await live(owner, store, 'timerState', TIMER_ID);
     if (!timer) invalid();
     for (const record of records) {
       if (record.kind === 'timerState') throw new HostedJournalError('protected_record', 'Use the logical timer operation.');
+      if(record.kind==='habitCompletion'||record.kind==='dayPlanConfirmation') {
+        const prior=await live(owner,store,record.kind,record.id),next=parsePayload({...record,kind:record.kind});
+        if(next&&(!prior||logicalIdentity(prior.record)!==logicalIdentity(record))) {
+          throw new HostedJournalError('protected_record','Use the confirmed planner-day operation to create or move day records.');
+        }
+      }
+      if(record.kind==='actualEntry') {
+        const prior=await live(owner,store,'actualEntry',record.id),next=parsePayload({...record,kind:'actualEntry'});
+        if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
+          throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');
+        }
+        if(prior&&next&&privateProtectionDowngraded(prior.data.privateDeletionProtected,next.privateDeletionProtected)) {
+          throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
+        }
+      }
       if (record.kind === 'focusSession') {
         const prior = await live(owner, store, 'focusSession', record.id);
         const next = parsePayload({...record, kind: 'focusSession'});
@@ -207,6 +269,15 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
       if (record.kind === 'planBlock') {
         const prior = await live(owner, store, 'planBlock', record.id);
         const next = parsePayload({...record, kind:'planBlock'});
+        if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
+          throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');
+        }
+        if(next&&(prior?.data.templateID||next.templateID)&&(!prior||logicalIdentity(prior.record)!==logicalIdentity(record))) {
+          throw new HostedJournalError('protected_record','Use the confirmed planner-day operation to materialize or place an occurrence.');
+        }
+        if(prior&&next&&privateProtectionDowngraded(prior.data.privateDeletionProtected,next.privateDeletionProtected)) {
+          throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
+        }
         if (record.id === timer.data.planBlockID) throw new HostedJournalError('protected_record', 'The active logical timer owns this block.');
         if (prior?.data.sessionID !== (next?.sessionID ?? undefined) && (prior?.data.sessionID || next?.sessionID)) {
           throw new HostedJournalError('protected_record', 'A timer-linked block cannot be reassigned.');
