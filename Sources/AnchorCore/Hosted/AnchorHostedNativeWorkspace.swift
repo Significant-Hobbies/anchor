@@ -616,7 +616,7 @@ struct AnchorHostedForegroundRetry {
     ) async -> Bool {
         guard confirmed, status == .ready else { return false }
         guard await reserveExplicitOperation() else {
-            reportUnsubmittedAction(after: "Anchor is verifying another operation. Try again after sync.")
+            reportUnsubmittedAction(after: status == .ready ? "Anchor is verifying another operation. Try again after sync." : message)
             return false
         }
         defer { waitingForExplicitOperation = false }
@@ -752,7 +752,7 @@ struct AnchorHostedForegroundRetry {
     public func materializeDay(_ day: String, timeZone: String, confirmed: Bool) async {
         guard confirmed, status == .ready else { return }
         guard await reserveExplicitOperation() else {
-            reportUnsubmittedAction(after: "Anchor is verifying another operation. Try again after sync.")
+            reportUnsubmittedAction(after: status == .ready ? "Anchor is verifying another operation. Try again after sync." : message)
             return
         }
         defer { waitingForExplicitOperation = false }
