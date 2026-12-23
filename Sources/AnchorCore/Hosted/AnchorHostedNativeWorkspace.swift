@@ -1084,16 +1084,34 @@ struct AnchorHostedForegroundRetry {
             context.insert(target)
         }
         do {
+            let continuity = AnchorContinuityRecords(container: container)
+            let key = id.uuidString.lowercased()
+            if !existing {
+                try continuity.transaction(in: .hostedIntegrationProtection, keys: [key], context: context, save: false) {
+                    $0.put(try AnchorContinuityRecords.encode("none"), for: key)
+                }
+            }
+            var linked = false
             if existing, let end {
                 guard let url = container.configurations.first?.url else { throw AnchorCommandError.save }
-                try DayLedgerStore(storeURL: url, container: container).stageLinkedTimeLog(
+                linked = try DayLedgerStore(storeURL: url, container: container).stageLinkedTimeLog(
                     id: id, title: title, titleChanged: title != target.title, start: start, end: end,
                     notes: notes, context: context)
             }
             target.title = title
             target.kind = kind
             target.projectID = projectID
-            if let notes { target.recordedNotes = notes }
+            if let notes {
+                target.recordedNotes = notes
+                if !notes.isEmpty {
+                    let keys = ["planBlock/" + key] + (linked ? ["actualEntry/" + key] : [])
+                    try continuity.transaction(in: .hostedPrivateDeletionProtection, keys: keys, context: context, save: false) { tx in
+                        for name in keys {
+                            tx.put(try AnchorContinuityRecords.encode(AnchorHostedPrivateDeletionProtection.protected), for: name)
+                        }
+                    }
+                }
+            }
             target.recordManualTime(start: start, end: end, updatedAt: now)
             try context.save()
         } catch {

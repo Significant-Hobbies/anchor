@@ -378,15 +378,15 @@ public struct DayLedgerStore {
 
     /// Stage an existing independent Review copy in the same local save as
     /// an edited timetable log. Never create an unsolicited reflection copy.
-    @MainActor func stageLinkedTimeLog(id: UUID, title: String, titleChanged: Bool, start: Date, end: Date, notes: String? = nil,
-                                       context: ModelContext) throws {
+    @MainActor @discardableResult func stageLinkedTimeLog(id: UUID, title: String, titleChanged: Bool, start: Date, end: Date, notes: String? = nil,
+                                       context: ModelContext) throws -> Bool {
         guard let continuity else { throw AnchorCommandError.protected }
         let legacy = availableLegacy()
         guard !legacy.hasUnreadableFiles else { throw AnchorCommandError.save }
         let key = id.uuidString
-        try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { transaction in
+        return try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { transaction in
             transaction.importLegacy(try legacyPayloads(legacy.entries.filter { $0.id == id }), retainConflicts: true)
-            guard let payload = transaction.payloads[key] else { return }
+            guard let payload = transaction.payloads[key] else { return false }
             if try transaction.legacyAlternates.contains(where: { try JSONDecoder().decode(DayLedgerEntry.self, from: $0).id == id }) {
                 throw AnchorCommandError.protected
             }
@@ -396,6 +396,7 @@ public struct DayLedgerStore {
             entry.start = start
             entry.end = end
             transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
+            return true
         }
     }
     #endif
