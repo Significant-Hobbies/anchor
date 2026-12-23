@@ -8,6 +8,17 @@ import SwiftData
 
 @Suite("Timetable layout")
 struct TimetableLayoutTests {
+    @Test func futureLogCanSwitchToStillHappening() {
+        let now = Date()
+        let start = now.addingTimeInterval(-3300)
+        let end = now.addingTimeInterval(300)
+        #expect(timeLogIssue(start: start, end: end, now: now)?.contains("Still happening") == true)
+        #expect(timeLogIssue(start: start, end: nil, now: now) == nil)
+        #expect(timeLogIssue(start: start, end: end, now: end) == nil)
+        #expect(timeLogIssue(start: start, end: start, now: now) != nil)
+        #expect(timeLogIssue(start: end, end: nil, now: now) != nil)
+    }
+
     @MainActor @Test func escapeSuppressesDropAndClickOnlyForCancelledDrag() {
         let gesture = CalendarEntryInteraction()
         gesture.beginDrag()
