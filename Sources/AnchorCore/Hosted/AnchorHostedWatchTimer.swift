@@ -19,6 +19,21 @@ extension HostedJournalClient: AnchorWatchHostedTransport {
     }
 }
 
+#if DEBUG
+private actor SyntheticWatchHostedTransport: AnchorWatchHostedTransport {
+    func localIdentityStatus() async throws -> HostedJournalIdentityStatus { .notEnrolled }
+    func localDeviceID() async throws -> String? { nil }
+    func authority() async throws -> HostedJournalAuthority { throw HostedJournalError.serviceUnavailable }
+    func joinActiveReplica(ticket: String, beforeFinish: @escaping @Sendable (String) async throws -> Void) async throws -> HostedJournalAuthority {
+        throw HostedJournalError.serviceUnavailable
+    }
+    func request(_ operation: HostedJournalOperation, payload: Data, confirmed: Bool) async throws -> Data {
+        throw HostedJournalError.serviceUnavailable
+    }
+    func forgetRetiredEnrollment(confirmed: Bool) async throws { throw HostedJournalError.serviceUnavailable }
+}
+#endif
+
 public struct AnchorWatchHostedGoal: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let title: String
@@ -176,7 +191,7 @@ enum AnchorWatchTimerWire {
     var pending: Pending? { state.pending }
     var privateRevisions: [AnchorPrivateAnnotationRevision] { state.privateRevisions }
     var deviceID: String { state.deviceID }
-    var fileURL: URL { url }
+    var epoch: String { state.epoch }
 
     static func retained(in root: URL, owner: String) throws -> [AnchorWatchTimerOutbox] {
         let ownerRoot = root.appending(path: owner, directoryHint: .isDirectory)
@@ -350,7 +365,9 @@ enum AnchorWatchTimerWire {
     #if DEBUG
     @ObservationIgnored private var isSyntheticFixture = false
     public static func syntheticFixture(_ mode: String) -> AnchorHostedWatchTimer {
-        let timer = AnchorHostedWatchTimer()
+        let timer = AnchorHostedWatchTimer(transport: SyntheticWatchHostedTransport(),
+            ownerProof: { throw HostedJournalError.serviceUnavailable }, location: FileManager.default.temporaryDirectory,
+            privateDelivery: { _, _ in throw HostedJournalError.serviceUnavailable })
         timer.isSyntheticFixture = true
         timer.message = "Hosted timer synced."
         if mode == "enrollment" { timer.state = .needsEnrollment; timer.message = "Add this Watch in ChatGPT."; return timer }
@@ -398,16 +415,28 @@ enum AnchorWatchTimerWire {
             switch try await self.transport.localIdentityStatus() {
             case .notEnrolled: self.state = .needsEnrollment; self.message = "Add this Watch in ChatGPT."; return
             case .disabled:
-                // Revocation may have happened from another device. A
-                // pending result is no longer provable, but its private
-                // draft remains recoverable under the same Apple owner.
-                let retiredID = try await self.transport.localDeviceID()
-                self.owner = fingerprint
-                self.priorOutboxes = try AnchorWatchTimerOutbox.retained(in: self.location, owner: fingerprint)
-                for old in self.priorOutboxes where old.deviceID == retiredID { try old.rejectPending() }
-                try await self.deliverPrivateNotes(nil)
-                self.state = .retired
-                self.message = self.privateNotesPending > 0 ? "Watch access disabled. Private notes are retained." : "Watch access is disabled."
+                // The SDK disables the signer locally before submitting a
+                // revoke. Only a definitive server receipt may retire the
+                // exact pending timer request; a network failure cannot.
+                guard let id = try await self.transport.localDeviceID(), try await self.ownerProof() == fingerprint else {
+                    throw HostedJournalError.accountMismatch
+                }
+                try Task.checkCancellation()
+                self.owner = fingerprint; self.deviceID = id
+                do {
+                    let current = try await self.transport.authority()
+                    guard current.isValid else { throw HostedJournalError.invalidResponse }
+                    try await self.requireOwner()
+                    self.epoch = current.epoch
+                    if current.nativeAllowed && current.state != .cancelled {
+                        self.state = .unavailable
+                        self.message = "Watch access is disabled locally. Finish disconnecting when online."
+                        return
+                    }
+                } catch let error as HostedJournalError {
+                    guard case .server(code: "invalid_device", _) = error else { throw error }
+                }
+                try await self.finishRetirement()
                 return
             case .enrolled, .pendingEnrollment: break
             }
@@ -437,7 +466,10 @@ enum AnchorWatchTimerWire {
         try persistFence(fingerprint, current.epoch)
         let url = location.appending(path: fingerprint).appending(path: current.epoch).appending(path: id).appending(path: "outbox.json")
         outbox = try AnchorWatchTimerOutbox(url: url, owner: fingerprint, deviceID: id, epoch: current.epoch)
-        priorOutboxes = try AnchorWatchTimerOutbox.retained(in: location, owner: fingerprint).filter { $0.fileURL != url }
+        priorOutboxes = try AnchorWatchTimerOutbox.retained(in: location, owner: fingerprint).filter { $0.deviceID != id || $0.epoch != current.epoch }
+        // A different current signer can never replay a prior signer's
+        // request. Preserve any orphaned private draft before proceeding.
+        for old in priorOutboxes { try old.rejectPending() }
         owner = fingerprint; epoch = current.epoch; deviceID = id
         try await synchronize(forceGoals: true)
     }
@@ -557,7 +589,13 @@ enum AnchorWatchTimerWire {
     }
     public func pause() async { guard snapshot?.session?.state == .running, !isCapturing else { return }; _ = await command(.pause) }
     public func resume() async { guard snapshot?.session?.state == .paused, !isCapturing else { return }; _ = await command(.resume) }
-    public func end() async { guard snapshot?.session != nil, !isCapturing else { return }; _ = await command(.end) }
+    public func end(expected: AnchorWatchHostedTimerSnapshot) async {
+        guard snapshot == expected, expected.session != nil, !isCapturing else {
+            message = "Timer changed. Review the current session before ending it."
+            return
+        }
+        _ = await command(.end)
+    }
     public func beginCapture() { if state == .ready && !isBusy && snapshot?.session != nil { manualCapture = true } }
     public func dismissCapture() async {
         if snapshot?.capturePending == true { _ = await command(.dismiss) }
@@ -612,19 +650,34 @@ enum AnchorWatchTimerWire {
         guard confirmed, canDisconnect, !isBusy, let epoch else { return }
         await perform {
             try await self.requireOwner()
-            // An unresolved request may have committed. Keep its private
-            // draft as recovery and never replay it after revocation.
-            try self.outbox?.rejectPending()
-            try await self.deliverPrivateNotes(self.outbox)
-            _ = try await self.transport.request(.revoke, payload: Data("{\"epoch\":\"\(epoch)\"}".utf8), confirmed: true)
-            self.snapshot = nil; self.goals = []; self.state = .retired
-            self.message = self.privateNotesPending > 0 ? "Watch disconnected. Private notes are retained." : "This Watch is disconnected."
+            let bytes = try await self.transport.request(.revoke, payload: Data("{\"epoch\":\"\(epoch)\"}".utf8), confirmed: true)
+            let revoked = try JSONDecoder().decode(HostedJournalAuthority.self, from: bytes)
+            guard revoked.isValid, revoked.epoch == epoch, !revoked.nativeAllowed else {
+                throw HostedJournalError.invalidResponse
+            }
+            try await self.finishRetirement()
         }
+    }
+
+    private func finishRetirement() async throws {
+        try await requireOwner()
+        guard let owner, let deviceID else { throw HostedJournalError.accountMismatch }
+        let boxes = try AnchorWatchTimerOutbox.retained(in: location, owner: owner)
+        // A confirmed revocation makes any unresolved exact request
+        // unrecoverable through this signer. Retain private text locally
+        // before making the retired identity forgettable.
+        for box in boxes where box.deviceID == deviceID { try box.rejectPending() }
+        outbox = nil; priorOutboxes = boxes
+        try await deliverPrivateNotes(nil)
+        try await requireOwner()
+        snapshot = nil; goals = []; manualCapture = false; state = .retired
+        message = privateNotesPending > 0 ? "Watch disconnected. Private notes are retained." : "This Watch is disconnected."
     }
 
     public func forgetRetired(confirmed: Bool) async {
         guard confirmed, state == .retired else { return }
         await perform {
+            try await self.finishRetirement()
             try await self.transport.forgetRetiredEnrollment(confirmed: true)
             self.outbox = nil; self.priorOutboxes = []; self.owner = nil; self.epoch = nil; self.deviceID = nil
             self.state = .needsEnrollment; self.message = "Add this Watch in ChatGPT."
@@ -657,7 +710,7 @@ enum AnchorWatchTimerWire {
                 self.snapshot = nil; self.goals = []; self.manualCapture = false
                 let identity = try? await self.transport.localIdentityStatus()
                 guard token == self.generation else { return }
-                self.state = identity == .disabled ? .retired : identity == .notEnrolled ? .needsEnrollment : .unavailable
+                self.state = identity == .notEnrolled ? .needsEnrollment : .unavailable
                 self.message = (error as? HostedJournalError)?.localizedDescription ?? "Hosted timer unavailable. Saved requests remain on this Watch."
             }
         }

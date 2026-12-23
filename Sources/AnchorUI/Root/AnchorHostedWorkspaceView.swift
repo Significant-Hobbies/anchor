@@ -37,6 +37,9 @@ public struct AnchorHostedWorkspaceView: View {
     @State private var ticket = ""
     @State private var showAbort = false
     @State private var showRevoke = false
+    @State private var showAuthorizeMcp = false
+    @State private var authorizationEpoch = ""
+    @State private var authorizationRevision: Int64 = -1
     @State private var showActivation = false
     @State private var showConflictRecovery = false
     public init(workspace: AnchorHostedNativeWorkspace, onDirectRestore: @escaping () -> Void) {
@@ -70,6 +73,15 @@ public struct AnchorHostedWorkspaceView: View {
             Button("Revoke this device", role: .destructive) { Task { await workspace.revokeDevice(confirmed: true) } }
         } message: {
             Text("Other enrolled devices keep their access.")
+        }.confirmationDialog("Allow ChatGPT to access your hosted journal?", isPresented: $showAuthorizeMcp, titleVisibility: .visible) {
+            Button("Authorize ChatGPT") {
+                let epoch = authorizationEpoch
+                let revision = authorizationRevision
+                Task { await workspace.authorizeMcp(expectedEpoch: epoch, expectedConsentRevision: revision, confirmed: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("ChatGPT can read and edit your hosted planner and history. Private notes remain in your private iCloud.")
         }.alert("Reload the current hosted journal?", isPresented: $showConflictRecovery) {
             Button("Cancel", role: .cancel) {}
             Button("Reload") { Task { await workspace.recoverRejectedLocalDraft(confirmed: true) } }
@@ -83,7 +95,12 @@ public struct AnchorHostedWorkspaceView: View {
     @ViewBuilder private var workspaceContent: some View {
         Group {
             if let container = workspace.container, workspace.status == .ready {
-                HostedJournalContent(workspace: workspace, onRevoke: { showRevoke = true }).modelContainer(container)
+                HostedJournalContent(workspace: workspace, onRevoke: { showRevoke = true }, onAuthorizeMcp: {
+                    guard let authority = workspace.authority, !authority.mcpAllowed else { return }
+                    authorizationEpoch = authority.epoch
+                    authorizationRevision = authority.consentRevision
+                    showAuthorizeMcp = true
+                }).modelContainer(container)
                     .anchorAppearance().environment(\.anchorHostedReplicaMode, true)
             } else {
                 statusContent
@@ -153,6 +170,7 @@ private struct HostedJournalContent: View {
     #endif
     let workspace: AnchorHostedNativeWorkspace
     let onRevoke: () -> Void
+    let onAuthorizeMcp: () -> Void
     @Query(QuarterGoals.descriptor) private var quarterRecords: [AnchorContinuityRecord]
     @State private var goalSuggestions = GoalSuggestions()
     @State private var tab: Tab = .today
@@ -186,6 +204,9 @@ private struct HostedJournalContent: View {
                     Button("Projects & tags") { showMetadata = true }
                     Button("Patterns & replacements") { showBehavior = true }
                     Button("Private note history") { showPrivateHistory = true }
+                    if workspace.authority?.mcpAllowed == false {
+                        Button("Authorize ChatGPT access", action: onAuthorizeMcp).disabled(workspace.isBusy)
+                    }
                     Button("Revoke this device", role: .destructive, action: onRevoke)
                 } label: {
                     Image(systemName: "ellipsis.circle").accessibilityLabel("Hosted journal settings")

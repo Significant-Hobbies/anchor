@@ -19,20 +19,35 @@ private actor WatchTimerTransportFixture: AnchorWatchHostedTransport {
     private(set) var appliedCaptures = 0
     private var loseCapture = false
     private var rejectCapture = false
+    private var failRevoke = false
+    private var disabled = false
+    private var revoked = false
+    private var forgotten = false
 
-    func localIdentityStatus() async throws -> HostedJournalIdentityStatus { .enrolled }
+    func localIdentityStatus() async throws -> HostedJournalIdentityStatus {
+        forgotten ? .notEnrolled : disabled ? .disabled : .enrolled
+    }
     func localDeviceID() async throws -> String? { device }
     func authority() async throws -> HostedJournalAuthority {
         try JSONDecoder().decode(HostedJournalAuthority.self, from: JSONSerialization.data(withJSONObject: [
             "epoch": epoch, "consentRevision": 1, "state": "active", "sequence": 1,
-            "mcpAllowed": true, "nativeAllowed": true, "nativeRevision": 1,
+            "mcpAllowed": true, "nativeAllowed": !revoked, "nativeRevision": 1,
         ]))
     }
     func joinActiveReplica(ticket: String, beforeFinish: @escaping @Sendable (String) async throws -> Void) async throws -> HostedJournalAuthority {
         try await beforeFinish(device)
         return try await authority()
     }
-    func forgetRetiredEnrollment(confirmed: Bool) async throws {}
+    func forgetRetiredEnrollment(confirmed: Bool) async throws {
+        guard confirmed, revoked else { throw HostedJournalError.enrollmentPending }
+        forgotten = true
+    }
+    func failNextRevoke() { failRevoke = true }
+    func remoteRevoke() { disabled = true; revoked = true }
+    func replaceSession() {
+        sessionID = UUID().uuidString.lowercased(); sessionVersion = UUID().uuidString.lowercased()
+        timerVersion = UUID().uuidString.lowercased(); sessionState = "running"; capturePending = false
+    }
     func loseNextCapture() { loseCapture = true }
     func rejectNextCapture() { rejectCapture = true }
 
@@ -55,7 +70,13 @@ private actor WatchTimerTransportFixture: AnchorWatchHostedTransport {
     }
 
     func request(_ operation: HostedJournalOperation, payload: Data, confirmed: Bool) async throws -> Data {
-        guard operation == .semantic, confirmed,
+        if operation == .revoke, confirmed {
+            disabled = true
+            if failRevoke { failRevoke = false; throw HostedJournalError.networkUnavailable }
+            revoked = true
+            return try JSONEncoder().encode(await authority())
+        }
+        guard !disabled, operation == .semantic, confirmed,
               let envelope = try JSONSerialization.jsonObject(with: payload) as? [String: Any],
               envelope["epoch"] as? String == epoch, let name = envelope["name"] as? String,
               let args = envelope["arguments"] as? [String: Any] else { throw HostedJournalError.invalidPayload }
@@ -179,7 +200,7 @@ private actor WatchPrivateNotesFixture {
         #expect(note.current.note == "PRIVATE_WATCH_DICTATION")
         #expect(revision.key.hasPrefix("distraction/"))
         #expect(restored.privateNotesPending == 0)
-        await restored.end()
+        await restored.end(expected: try #require(restored.snapshot))
         #expect(restored.snapshot?.session == nil)
     }
 
@@ -204,7 +225,84 @@ private actor WatchPrivateNotesFixture {
         #expect(try JSONDecoder().decode(String.self, from: #require(preserved.payload)) == "PRIVATE_REJECTED_WATCH_NOTE")
         await timer.dismissCapture()
         #expect(timer.snapshot?.capturePending == false)
-        await timer.end()
+        await timer.end(expected: try #require(timer.snapshot))
+        #expect(timer.snapshot?.session == nil)
+    }
+
+    @Test func failedRevokeKeepsExactPendingCaptureUntilServerRetirement() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = WatchTimerTransportFixture()
+        let privateNotes = WatchPrivateNotesFixture()
+        let timer = AnchorHostedWatchTimer(transport: transport, ownerProof: { String(repeating: "a", count: 64) },
+            location: root, privateDelivery: { await privateNotes.push($0, owner: $1) })
+        await timer.restore()
+        await timer.start(intent: "Synthetic focus", minutes: 25)
+        timer.beginCapture()
+        await transport.loseNextCapture()
+        #expect(await !timer.capture(note: "PRIVATE_PENDING_REVOCATION"))
+        let pending = try #require(AnchorWatchTimerOutbox.retained(in: root, owner: owner).first?.pending)
+        await transport.failNextRevoke()
+        await timer.revoke(confirmed: true)
+        #expect(timer.state == .unavailable)
+        #expect(try AnchorWatchTimerOutbox.retained(in: root, owner: owner).first?.pending == pending)
+        #expect(await privateNotes.delivered.isEmpty)
+        // Restart-grade restore must distinguish local disable from confirmed
+        // remote retirement, and not make the key forgettable prematurely.
+        let restored = AnchorHostedWatchTimer(transport: transport, ownerProof: { String(repeating: "a", count: 64) },
+            location: root, privateDelivery: { await privateNotes.push($0, owner: $1) })
+        await restored.restore()
+        #expect(restored.state == .unavailable)
+        #expect(restored.canDisconnect)
+        #expect(try AnchorWatchTimerOutbox.retained(in: root, owner: owner).first?.pending == pending)
+        await restored.revoke(confirmed: true)
+        #expect(restored.state == .retired)
+        #expect(try AnchorWatchTimerOutbox.retained(in: root, owner: owner).first?.pending == nil)
+        #expect(await privateNotes.delivered.count == 1)
+        #expect(await privateNotes.delivered.first?.key.hasPrefix("retainedDistractionNote/") == true)
+        await restored.forgetRetired(confirmed: true)
+        #expect(restored.state == .needsEnrollment)
+        #expect(await transport.appliedCaptures == 1)
+    }
+
+    @Test func remoteRetirementPreservesDraftBeforeForgettingIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = WatchTimerTransportFixture()
+        let privateNotes = WatchPrivateNotesFixture()
+        let timer = AnchorHostedWatchTimer(transport: transport, ownerProof: { String(repeating: "a", count: 64) },
+            location: root, privateDelivery: { await privateNotes.push($0, owner: $1) })
+        await timer.restore()
+        await timer.start(intent: "Synthetic focus", minutes: 25)
+        timer.beginCapture()
+        await transport.loseNextCapture()
+        #expect(await !timer.capture(note: "PRIVATE_REMOTE_REVOCATION"))
+        await transport.remoteRevoke()
+        await timer.restore()
+        #expect(timer.state == .retired)
+        #expect(try AnchorWatchTimerOutbox.retained(in: root, owner: owner).first?.pending == nil)
+        #expect(await privateNotes.delivered.count == 1)
+        await timer.forgetRetired(confirmed: true)
+        #expect(timer.state == .needsEnrollment)
+    }
+
+    @Test func oldEndConfirmationCannotEndReplacementSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = WatchTimerTransportFixture()
+        let timer = AnchorHostedWatchTimer(transport: transport, ownerProof: { String(repeating: "a", count: 64) },
+            location: root, privateDelivery: { _, _ in })
+        await timer.restore()
+        await timer.start(intent: "Synthetic focus", minutes: 25)
+        let confirmed = try #require(timer.snapshot)
+        await transport.replaceSession()
+        await timer.syncNow()
+        let replacement = try #require(timer.snapshot)
+        #expect(replacement.session?.id != confirmed.session?.id)
+        await timer.end(expected: confirmed)
+        #expect(timer.snapshot == replacement)
+        #expect(await transport.commandCalls.count == 1)
+        await timer.end(expected: replacement)
         #expect(timer.snapshot?.session == nil)
     }
 

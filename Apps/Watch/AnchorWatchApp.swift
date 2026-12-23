@@ -28,7 +28,7 @@ struct AnchorWatchApp: App {
                             WKApplication.shared().registerForRemoteNotifications()
                         }
                 } else if let hostedTimer {
-                    HostedWatchRootView(timer: hostedTimer).anchorAppearance()
+                    HostedWatchRootView(timer: hostedTimer).anchorTheme()
                 } else {
                     AnchorStartupAuthorityStatus(decision: authorityDecision, retry: startAuthorityCheck)
                 }
@@ -75,7 +75,7 @@ struct AnchorWatchApp: App {
             authorityTask = nil; authorityDecision = decision
             if decision == .direct { world = AnchorWatchWorld() }
             else if decision == .hosted {
-                #if DEBUG
+                #if ANCHOR_LOCAL_ONLY
                 if let fixture = ProcessInfo.processInfo.environment["ANCHOR_WATCH_TIMER_FIXTURE"] {
                     hostedTimer = AnchorHostedWatchTimer.syntheticFixture(fixture)
                 } else { hostedTimer = AnchorHostedWatchTimer() }

@@ -55,8 +55,8 @@ public struct HostedWatchRootView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.sm) {
                 Text("Connect Watch").font(.headline)
-                Text("In ChatGPT, add a hosted Anchor device. Enter its code using your paired iPhone keyboard.")
-                    .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                Text("Add a hosted Anchor device in ChatGPT.")
+                    .font(.caption).foregroundStyle(theme.textSecondary)
                 SecureField("Setup code", text: $enrollmentCode)
                     .accessibilityIdentifier("anchor.hosted.watch.enrollment")
                 Button("Connect") {
@@ -65,6 +65,8 @@ public struct HostedWatchRootView: View {
                     Task { await timer.enroll(ticket: code, confirmed: true) }
                 }.buttonStyle(PrimaryButtonStyle())
                     .disabled(enrollmentCode.trimmingCharacters(in: .whitespacesAndNewlines).count != 64 || timer.isBusy)
+                Text("Use your paired iPhone keyboard to enter the setup code.")
+                    .font(.caption2).foregroundStyle(theme.textSecondary)
                 Text(timer.message).font(.caption2).foregroundStyle(theme.textSecondary)
             }.padding(.horizontal, Space.xs)
         }
@@ -94,6 +96,7 @@ struct HostedWatchSessionView: View {
     let session: AnchorWatchHostedSession
     let disconnect: () -> Void
     @State private var confirmEnd = false
+    @State private var endSnapshot: AnchorWatchHostedTimerSnapshot?
 
     var body: some View {
         ScrollView {
@@ -113,7 +116,7 @@ struct HostedWatchSessionView: View {
                                 .font(AnchorTypography.label.weight(.semibold)).tracking(1)
                                 .foregroundStyle(theme.textTertiary)
                         }.padding(.horizontal, Space.sm)
-                    }.frame(height: 132)
+                    }.frame(height: 104)
                 }
                 Button { timer.beginCapture() } label: { Label("Lock", systemImage: "lock.fill") }
                     .buttonStyle(PrimaryButtonStyle())
@@ -123,13 +126,20 @@ struct HostedWatchSessionView: View {
                     Label(session.state == .paused ? "Resume" : "Pause",
                           systemImage: session.state == .paused ? "play.fill" : "pause.fill")
                 }.buttonStyle(QuietButtonStyle())
-                Button { confirmEnd = true } label: { Label("End", systemImage: "stop.fill") }
+                Button {
+                    endSnapshot = timer.snapshot
+                    confirmEnd = endSnapshot?.session?.id == session.id
+                } label: { Label("End", systemImage: "stop.fill") }
                     .buttonStyle(QuietButtonStyle())
                 Text(timer.message).font(.caption2).foregroundStyle(theme.textSecondary)
                 Button("Disconnect Watch", action: disconnect).buttonStyle(QuietButtonStyle())
             }.padding(.horizontal, Space.xs).disabled(timer.isBusy)
         }.confirmationDialog("End this focus session?", isPresented: $confirmEnd, titleVisibility: .visible) {
-            Button("End session", role: .destructive) { Task { await timer.end() } }
+            Button("End session", role: .destructive) {
+                guard let expected = endSnapshot else { return }
+                endSnapshot = nil
+                Task { await timer.end(expected: expected) }
+            }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -153,11 +163,6 @@ struct HostedWatchStartView: View {
                     Image(systemName: "digitalcrown.arrow.clockwise.fill").font(.system(size: 13)).foregroundStyle(theme.textTertiary)
                 }.padding(.vertical, Space.xxs).focusable()
                     .digitalCrownRotation($minutes, from: 5, through: 180, by: 5, sensitivity: .low, isContinuous: false)
-                TextField("Focus intent", text: $intent).font(.system(size: 13))
-                Button("Start") {
-                    let title = intent
-                    Task { await timer.start(intent: title, minutes: Int(minutes)) }
-                }.buttonStyle(PrimaryButtonStyle()).disabled(intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if !timer.goals.isEmpty {
                     Text("PICK UP").font(AnchorTypography.label.weight(.semibold)).tracking(1).foregroundStyle(theme.textTertiary)
                     ForEach(timer.goals) { goal in
@@ -174,6 +179,11 @@ struct HostedWatchStartView: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                TextField("Focus intent", text: $intent).font(.system(size: 13))
+                Button("Start") {
+                    let title = intent
+                    Task { await timer.start(intent: title, minutes: Int(minutes)) }
+                }.buttonStyle(PrimaryButtonStyle()).disabled(intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Sync now") { Task { await timer.syncNow() } }.buttonStyle(QuietButtonStyle())
                 Text(timer.message).font(.caption2).foregroundStyle(theme.textSecondary)
                 Button("Disconnect Watch", action: disconnect).buttonStyle(QuietButtonStyle())
