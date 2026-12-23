@@ -8,6 +8,9 @@ final class AnchorPrivateAnnotationSync {
     private let annotations: AnchorPrivateAnnotations
     private let runtime: MirrorRuntime
     private let ownerFingerprint: String
+    private var lastCheck: ContinuousClock.Instant?
+    private var lastLocalFingerprint: String?
+    private var lastRevisionCount: Int?
 
     init(annotations: AnchorPrivateAnnotations, ownerFingerprint: String, bookkeepingURL: URL) {
         self.annotations = annotations
@@ -20,9 +23,27 @@ final class AnchorPrivateAnnotationSync {
             store: MirrorBookkeepingStore(fileURL: bookkeepingURL))
     }
 
+    /// Healthy hosted status polls run more frequently than the independent
+    /// private CloudKit mirror. Local edits or retained editions bypass the
+    /// cadence; an unchanged private replica checks again within 15 seconds.
+    func needsCheck() throws -> Bool {
+        guard let lastCheck, ContinuousClock.now - lastCheck < .seconds(15) else { return true }
+        return try localFingerprint() != lastLocalFingerprint || annotations.revisions().count != lastRevisionCount
+    }
+
+    private func localFingerprint() throws -> String {
+        let values = try annotations.capture()
+        let lines = values.keys.sorted().compactMap { key in
+            values[key].map { "\(key.utf8.count):\(key):\(AnchorHostedProjection.digest($0))\n" }
+        }
+        return AnchorHostedProjection.digest(Data(lines.joined().utf8))
+    }
+
     /// Bootstrap first imports known private epochs and never interprets a
     /// brand-new replica's empty notes as deletion of existing iCloud notes.
     func sync(captureLocalEdits: Bool) async throws {
+        guard !annotations.container.mainContext.hasChanges else { throw AnchorHostedReplicaLedger.LedgerError.pendingRequest }
+        lastCheck = nil
         guard try await AnchorHostedNativeWorkspace.appleOwnerFingerprint() == ownerFingerprint else {
             throw HostedJournalError.accountMismatch
         }
@@ -49,13 +70,18 @@ final class AnchorPrivateAnnotationSync {
         // No incoming changes is also a completed private bootstrap. Apply
         // retained local source annotations in the same owner-bound replica.
         try annotations.applyLatest()
+        lastLocalFingerprint = try localFingerprint()
+        lastRevisionCount = try annotations.revisions().count
+        lastCheck = .now
     }
 
     private func validate(captured: [String: Data]) async throws {
         guard try await AnchorHostedNativeWorkspace.appleOwnerFingerprint() == ownerFingerprint else {
             throw HostedJournalError.accountMismatch
         }
-        guard try annotations.capture() == captured else { throw AnchorHostedReplicaLedger.LedgerError.pendingRequest }
+        guard !annotations.container.mainContext.hasChanges, try annotations.capture() == captured else {
+            throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+        }
         try Task.checkCancellation()
     }
     private func importRevisions(_ incoming: [MirrorRecord], captured: [String: Data]) async throws {

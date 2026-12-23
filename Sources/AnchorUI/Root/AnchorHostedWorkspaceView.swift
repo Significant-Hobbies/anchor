@@ -51,8 +51,8 @@ public struct AnchorHostedWorkspaceView: View {
             guard scenePhase == .active else { return }
             if workspace.status != .ready { await workspace.restore() }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
-                if !Task.isCancelled, workspace.status == .ready { await workspace.syncNow() }
+                do { try await Task.sleep(for: workspace.foregroundPollDelay) } catch { return }
+                if !Task.isCancelled { await workspace.checkHostedInForeground() }
             }
         }.onChange(of: scenePhase) { _, phase in if phase == .background { workspace.suspend() } }.onReceive(
             NotificationCenter.default.publisher(for: .CKAccountChanged)
@@ -194,7 +194,7 @@ private struct HostedJournalContent: View {
                     Text(workspace.message).font(.caption).foregroundStyle(theme.textSecondary)
                 }
                 Spacer()
-                if workspace.isBusy { ProgressView().controlSize(.small) }
+                if workspace.showsSyncProgress { ProgressView().controlSize(.small) }
                 Button {
                     Task { await workspace.syncNow() }
                 } label: {
@@ -222,7 +222,7 @@ private struct HostedJournalContent: View {
                 case .history: AnalyticsScreen()
                 case .goals: GoalsScreen()
                 }
-            }.disabled(workspace.isBusy)
+            }.disabled(workspace.blocksJournalInteraction)
         }.environment(\.quarterGoals, QuarterGoals(records: quarterRecords))
             .environment(\.goalSuggestions, goalSuggestions)
             .environment(\.hostedGoalsWorkspace, workspace)

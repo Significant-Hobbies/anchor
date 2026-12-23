@@ -71,12 +71,27 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         let note: String
         var committedReviewVersion: String? = nil
     }
+    enum AutomaticSemantic: String, Codable {
+        case quarterAttribution = "set_quarter_activity_attributions"
+        case privateBasisInvalidation = "set_quarter_goal_review"
+    }
     struct SemanticRequest: Codable, Equatable {
         let name: String
         let requestId: String
         let bytes: Data
         // Device-local only: never encoded into bytes sent to the service.
         let privateSemanticNote: PrivateSemanticNote?
+        var automatic: AutomaticSemantic? = nil
+
+        /// Older builds reserved the native-only attribution action without
+        /// a provenance field. Its signed bytes still identify that action.
+        var isAutomatic: Bool {
+            guard name == "anchor_hosted_execute", privateSemanticNote == nil,
+                let wire = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                let args = wire["arguments"] as? [String: Any], let action = args["action"] as? String
+            else { return false }
+            return action == AutomaticSemantic.quarterAttribution.rawValue || automatic?.rawValue == action
+        }
     }
     struct SemanticReceipt: Codable, Equatable {
         let state: String
@@ -395,7 +410,9 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
 
     /// Semantic native UI actions use the same server-owned rules as MCP.
     /// Persist their exact canonical signed payload before sending anything.
-    func reserveSemantic(name: String, arguments: [String: Any], privateNote: String? = nil) throws -> SemanticRequest {
+    func reserveSemantic(
+        name: String, arguments: [String: Any], privateNote: String? = nil, automatic: AutomaticSemantic? = nil
+    ) throws -> SemanticRequest {
         guard state.phase == .active, state.bootstrapComplete, state.pendingPage == nil, state.pendingCommit == nil
         else { throw LedgerError.invalidState }
         guard ["anchor_hosted_execute", "anchor_hosted_timer_command"].contains(name),
@@ -403,6 +420,10 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
             UUID(uuidString: requestID)?.uuidString.lowercased() == requestID, arguments["confirm"] as? Bool == true,
             arguments["epoch"] == nil
         else { throw LedgerError.inconsistentReceipt }
+        if let automatic {
+            guard name == "anchor_hosted_execute", arguments["action"] as? String == automatic.rawValue,
+                privateNote == nil else { throw LedgerError.inconsistentReceipt }
+        }
         let bytes = try JSONSerialization.data(
             withJSONObject: ["epoch": epoch, "name": name, "arguments": arguments],
             options: [.sortedKeys, .withoutEscapingSlashes])
@@ -434,7 +455,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
                 arguments["timeZone"] as? String == continuation.timeZone
             else { throw LedgerError.pendingRequest }
         }
-        let reservation = SemanticRequest(name: name, requestId: requestID, bytes: bytes, privateSemanticNote: draft)
+        let reservation = SemanticRequest(name: name, requestId: requestID, bytes: bytes, privateSemanticNote: draft, automatic: automatic)
         if let pending = state.pendingSemantic {
             guard pending == reservation else { throw LedgerError.pendingRequest }
             return pending
@@ -606,10 +627,11 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         try persist(next)
     }
 
-    func acceptPrivateBootstrapComplete() throws {
+    func acceptPrivateBootstrapComplete(fingerprint: String? = nil) throws {
         guard state.phase == .active, state.bootstrapComplete else { throw LedgerError.invalidState }
         var next = state
         next.privateBootstrapComplete = true
+        if let fingerprint { next.privateQuarterRuleFingerprint = fingerprint }
         try persist(next)
     }
 
@@ -618,6 +640,16 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         var next = state
         next.sourceIntegrationRestored = true
         try persist(next)
+    }
+
+    func needsFeed(through sequence: Int64) -> Bool {
+        if !bootstrapComplete || pendingPage != nil || cursor < sequence { return true }
+        // The change-feed endpoint also materializes due logical timer
+        // transitions. An idle authority must not starve a running timer.
+        guard let payload = state.versions["timerState\tactive"]?.payload,
+            let fields = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+            let session = fields["activeSessionID"] else { return true }
+        return !(session is NSNull)
     }
 
     func version(kind: String, id: String) -> String? { state.versions[kind + "\t" + id]?.version }

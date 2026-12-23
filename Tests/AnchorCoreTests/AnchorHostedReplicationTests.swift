@@ -128,5 +128,96 @@ import Testing
         #expect(materialized == [updated])
         #expect(ledger.version(kind: "timerState", id: "active") == updated.version)
     }
+    @Test func backgroundCASRetiresOnlyDefinitivelyRejectedDerivedRequestAndPreservesExactLostBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epoch = UUID().uuidString.lowercased(), owner = String(repeating: "a", count: 64)
+        let url = root.appending(path: "ledger.json")
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        let transport = Transport(current: try authority(epoch: epoch), replies: [.lost, .rejected, .rejected])
+        var engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        let arguments: [String: Any] = [
+            "action": "set_quarter_activity_attributions", "requestId": UUID().uuidString.lowercased(),
+            "confirm": true, "quarter": "2027Q1", "items": [],
+        ]
+        do {
+            _ = try await engine.automaticSemantic(.quarterAttribution, arguments: arguments)
+            Issue.record("Expected interrupted background request")
+        } catch { #expect(ledger.pendingSemantic?.isAutomatic == true) }
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        #expect(try await engine.retryPendingSemantic() == nil)
+        #expect(ledger.pendingSemantic == nil)
+        let retry = await transport.requests()
+        #expect(retry.count == 2 && retry.first == retry.last)
+        #expect(ledger.rejectedPrivateSemanticNotes.isEmpty)
+        // A user changing the same goal preference must still receive a real
+        // conflict rather than the background stale-label outcome.
+        do {
+            _ = try await engine.semantic(name: "anchor_hosted_execute", arguments: [
+                "action": "set_quarter_goal_review", "requestId": UUID().uuidString.lowercased(),
+                "confirm": true, "enabled": true, "expectedVersion": NSNull(),
+            ], confirmed: true)
+            Issue.record("A user CAS rejection was suppressed")
+        } catch { #expect(error as? HostedJournalError == .server(code: "conflict", status: 409)) }
+        #expect(ledger.pendingSemantic == nil)
+    }
+
+    @Test func settledReplicaSkipsEmptyFeedButTimerAndReceiptHighWaterMarkStillPull() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epoch = UUID().uuidString.lowercased(), owner = String(repeating: "a", count: 64)
+        let url = root.appending(path: "ledger.json")
+        let ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let timer = AnchorHostedVersionedRecord(kind: "timerState", id: "active",
+            payload: #"{"activeSessionID":null,"planBlockID":null,"capturePending":false}"#,
+            version: UUID().uuidString.lowercased(), modifiedAt: 0)
+        #expect(ledger.needsFeed(through: 1))
+        let initial = AnchorHostedReplicaPage(changes: [.init(sequence: 1, record: timer)], nextCursor: 1, hasMore: false)
+        try ledger.reservePage(initial)
+        try ledger.acceptBootstrapPage(initial)
+        try ledger.acceptBootstrapApplied()
+        #expect(!ledger.needsFeed(through: 1))
+        #expect(ledger.needsFeed(through: 2))
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 1, hasMore: false)
+        let transport = Transport(current: try authority(epoch: epoch), replies: [
+            .success(try JSONEncoder().encode(empty)), .success(try JSONEncoder().encode(empty)),
+        ])
+        let engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        let before = try Data(contentsOf: url)
+        #expect(try await engine.pullNext(minimumSequence: 1, apply: { _ in Issue.record("Empty page applied") }) == false)
+        #expect(try Data(contentsOf: url) == before)
+        do {
+            _ = try await engine.pullNext(minimumSequence: 2, apply: { _ in Issue.record("Incomplete feed applied") })
+            Issue.record("A terminal page below confirmed sequence was accepted")
+        } catch { #expect(ledger.cursor == 1 && ledger.pendingPage == nil) }
+        let running = AnchorHostedVersionedRecord(kind: "timerState", id: "active",
+            payload: #"{"activeSessionID":"a","planBlockID":null,"capturePending":false}"#,
+            version: UUID().uuidString.lowercased(), modifiedAt: 1)
+        let page = AnchorHostedReplicaPage(changes: [.init(sequence: 2, record: running)], nextCursor: 2, hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptAppliedPage(page)
+        #expect(ledger.needsFeed(through: 2))
+    }
+
+    @Test func transientRetryBudgetNeverRetriesAuthorizationOrRealConflict() {
+        var retry = AnchorHostedForegroundRetry()
+        #expect(!retry.canRetry)
+        #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.networkUnavailable))
+        #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.server(code: "busy", status: 409)))
+        for error in [HostedJournalError.accountMismatch, .nativeAccessDisabled,
+                      .server(code: "consent_changed", status: 409), .server(code: "conflict", status: 409)] {
+            #expect(!AnchorHostedForegroundRetry.isTransient(error))
+        }
+        for _ in 0..<4 { retry.recordFailure(); #expect(retry.canRetry) }
+        retry.recordFailure()
+        #expect(!retry.canRetry)
+        retry.reset()
+        #expect(!retry.canRetry && retry.delay == .seconds(5))
+    }
 }
 #endif
