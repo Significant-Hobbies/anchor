@@ -24,7 +24,7 @@ public final class AnchorContinuityRecord {
 
 struct AnchorContinuityRecords {
     enum Domain: String {
-        case checklist, actuals, checkIns, preferences, threeThings
+        case checklist, actuals, checkIns, preferences, threeThings, hostedPrivateRecovery, hostedTimerState, hostedIntegrationProtection, hostedPrivateAnnotations, hostedPrivateDeletionProtection
     }
 
     struct Version {
@@ -47,6 +47,7 @@ struct AnchorContinuityRecords {
         fileprivate var pending: [String: [Version]] = [:]
 
         var payloads: [String: Data] { latest.compactMapValues(\.payload) }
+        var recordKeys: Set<String> { Set(latest.keys) }
 
         func containsVersion(for key: String) -> Bool { latest[key] != nil }
 

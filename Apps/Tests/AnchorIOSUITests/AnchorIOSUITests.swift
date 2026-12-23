@@ -6,6 +6,44 @@ final class AnchorIOSUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testHostedReplicaSurfacesRenderUsingSyntheticLocalStore() {
+        let app = XCUIApplication()
+        app.launchEnvironment["ANCHOR_HOSTED_FIXTURE"] = "1"
+        app.launchEnvironment["ANCHOR_DEMO_DATA"] = "1"
+        app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Hosted journal is synced."].waitForExistence(timeout: 10))
+        let tabs = app.segmentedControls["anchor.hosted.tabs"]
+        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        for tab in ["Today", "Focus", "Schedule", "Checklist", "Analysis"] {
+            let button = tabs.buttons[tab]
+            XCTAssertTrue(button.waitForExistence(timeout: 4))
+            button.tap()
+            if tab == "Focus" { XCTAssertTrue(app.buttons["Start focusing"].waitForExistence(timeout: 4)) }
+            if tab == "Schedule" { XCTAssertTrue(app.buttons["Add block"].waitForExistence(timeout: 4)) }
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = "Hosted Anchor \(tab)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        app.buttons["Hosted journal settings"].tap()
+        app.buttons["Private note history"].tap()
+        XCTAssertTrue(app.staticTexts["Synthetic private note retained after a planner edit."].waitForExistence(timeout: 5))
+        keepScreenshot(app, named: "Hosted Anchor private note history")
+        app.buttons["Done"].tap()
+        app.terminate()
+        app.launchEnvironment["ANCHOR_HOSTED_CONFLICT_FIXTURE"] = "1"
+        app.launch()
+        let reload = app.buttons["Reload hosted journal"]
+        XCTAssertTrue(reload.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Keep a copy of unsynced edits"].exists)
+        keepScreenshot(app, named: "Hosted Anchor conflict recovery")
+        reload.tap()
+        XCTAssertTrue(app.buttons["Reload"].waitForExistence(timeout: 4))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(reload.exists)
+    }
+
     func testDayBriefKeepsTodayAndTomorrowSeparateAndOpensSchedule() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-day-brief-\(UUID().uuidString).store"

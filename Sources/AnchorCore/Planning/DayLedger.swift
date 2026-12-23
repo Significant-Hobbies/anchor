@@ -302,3 +302,33 @@ public struct DayLedgerStore {
         if let writeError { throw writeError }
     }
 }
+
+#if !os(watchOS)
+extension DayLedgerStore {
+    @MainActor func hostedProjection() throws -> [AnchorHostedRecord] {
+        guard let continuity else { throw AnchorHostedProjection.Error.invalidSource }
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorHostedProjection.Error.privateRecoveryRequired }
+        let protection = try continuity.inspect(in: .hostedPrivateDeletionProtection) { $0.payloads }
+        return try continuity.inspect(in: .actuals) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.entries), retainConflicts: true)
+            // Alternative private reflections remain in source storage. An
+            // unresolved legacy conflict is not a complete authoritative graph.
+            guard transaction.legacyAlternates.isEmpty else { throw AnchorHostedProjection.Error.privateRecoveryRequired }
+            let values = transaction.payloads
+            return try transaction.recordKeys.map { key in
+                guard let id = UUID(uuidString: key) else { throw AnchorHostedProjection.Error.invalidSource }
+                guard let value = values[key] else { return try AnchorHostedRecord(kind: "actualEntry", id: id.uuidString.lowercased(), fields: nil) }
+                let entry = try JSONDecoder().decode(DayLedgerEntry.self, from: value)
+                guard entry.id == id else { throw AnchorHostedProjection.Error.invalidSource }
+                var row = try Self.agentRow(entry)
+                var fields = try AnchorHostedProjection.fields(row)
+                fields["privateDeletionProtected"] = try AnchorHostedPrivateDeletionProtection.projected(
+                    hasPrivateContent: !entry.notes.isEmpty, known: protection["actualEntry/" + id.uuidString.lowercased()])
+                row["data"] = fields
+                return try AnchorHostedProjection.project(kind: "actualEntry", row: row, modifiedAt: entry.end)
+            }
+        }
+    }
+}
+#endif

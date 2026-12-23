@@ -18,11 +18,12 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/sass-maker/ui-library", exact: "0.1.36"),
-        .package(url: "https://github.com/Significant-Hobbies/significanthobbies", revision: "cb26a948f5b817926826fed8ce5841c4b4cb3391"),
+        .package(url: "https://github.com/Significant-Hobbies/significanthobbies", revision: "2fa5f5c73a1ebde4dff1a54f38810c893eb852fd"),
     ],
     targets: [
         .target(
             name: "AnchorCore",
+            dependencies: [.product(name: "PersonalSyncKit", package: "significanthobbies", condition: .when(platforms: [.iOS, .macOS]))],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .target(

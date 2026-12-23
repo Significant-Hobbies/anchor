@@ -208,3 +208,25 @@ public enum PlannerGap {
         return best
     }
 }
+
+#if !os(watchOS)
+extension PlannerCheckInStore {
+    @MainActor func hostedProjection() throws -> [AnchorHostedRecord] {
+        guard let continuity else { throw AnchorHostedProjection.Error.invalidSource }
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorHostedProjection.Error.privateRecoveryRequired }
+        return try continuity.inspect(in: .checkIns) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.records), retainConflicts: true)
+            guard transaction.legacyAlternates.isEmpty else { throw AnchorHostedProjection.Error.privateRecoveryRequired }
+            let values = transaction.payloads
+            return try transaction.recordKeys.map { key in
+                guard let id = UUID(uuidString: key) else { throw AnchorHostedProjection.Error.invalidSource }
+                guard let value = values[key] else { return try AnchorHostedRecord(kind: "plannerCheckIn", id: id.uuidString.lowercased(), fields: nil) }
+                let entry = try JSONDecoder().decode(PlannerCheckIn.self, from: value)
+                guard entry.id == id else { throw AnchorHostedProjection.Error.invalidSource }
+                return try AnchorHostedProjection.project(kind: "plannerCheckIn", row: Self.agentRow(entry), modifiedAt: entry.plannedStart)
+            }
+        }
+    }
+}
+#endif

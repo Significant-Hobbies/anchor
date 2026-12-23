@@ -10,6 +10,9 @@ import WatchKit
 struct AnchorWatchApp: App {
     @State private var access = makeAnchorAccountAccess(mode: .iCloud)
     @State private var world: AnchorWatchWorld?
+    @State private var authorityDecision: AnchorHostedStartupGate.Decision?
+    @State private var authorityTask: Task<Void, Never>?
+    @State private var authorityGeneration = UUID()
 
     var body: some Scene {
         WindowGroup {
@@ -21,15 +24,30 @@ struct AnchorWatchApp: App {
                         .task {
                             WKApplication.shared().registerForRemoteNotifications()
                         }
+                } else {
+                    AnchorStartupAuthorityStatus(decision: authorityDecision, retry: startAuthorityCheck)
                 }
             }
             .onChange(of: access.isUnlocked, initial: true) { _, unlocked in
-                if unlocked {
-                    if world == nil { world = AnchorWatchWorld() }
-                } else {
+                if unlocked { startAuthorityCheck() }
+                else {
+                    authorityGeneration = UUID()
+                    authorityTask?.cancel(); authorityTask = nil; authorityDecision = nil
                     world = nil
                 }
             }
+        }
+    }
+
+    private func startAuthorityCheck() {
+        guard access.isUnlocked, world == nil, authorityTask == nil else { return }
+        authorityDecision = nil
+        let generation = UUID(); authorityGeneration = generation
+        authorityTask = Task { @MainActor in
+            let decision = await inspectAnchorStartupAuthority()
+            guard authorityGeneration == generation, !Task.isCancelled, access.isUnlocked else { return }
+            authorityTask = nil; authorityDecision = decision
+            if decision == .direct { world = AnchorWatchWorld() }
         }
     }
 }

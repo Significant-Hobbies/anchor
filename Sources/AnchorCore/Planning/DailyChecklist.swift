@@ -318,16 +318,16 @@ public struct DailyChecklistStore {
         checklist.items.append(.init(id: id, title: title, numbers: kind == .number ? [:] : nil, texts: kind == .text ? [:] : nil))
     }
 
-    public func remove(_ id: UUID) throws -> DailyChecklist {
+    public func remove(_ id: UUID, preserveStructuredIdentity: Bool = false) throws -> DailyChecklist {
         try update(structuredItem: id, requiresNotes: { $0.loggedDates.isEmpty }) {
-            Self.removeItem(id, from: &$0)
+            Self.removeItem(id, from: &$0, preserveStructuredIdentity: preserveStructuredIdentity)
         }
     }
 
-    private static func removeItem(_ id: UUID, from checklist: inout DailyChecklist) {
+    private static func removeItem(_ id: UUID, from checklist: inout DailyChecklist, preserveStructuredIdentity: Bool = false) {
         guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { return }
         let item = checklist.items.remove(at: index)
-        if !item.loggedDates.isEmpty || checklist.notes?[id]?.isEmpty == false {
+        if !item.loggedDates.isEmpty || checklist.notes?[id]?.isEmpty == false || (preserveStructuredIdentity && item.kind != .text) {
             checklist.archivedItems = (checklist.archivedItems ?? []) + [item]
         }
     }
@@ -778,3 +778,53 @@ private extension DailyChecklistStore {
         }
     }
 }
+
+#if !os(watchOS)
+extension DailyChecklistStore {
+    static func hostedItemPayload(title: String, kind: String, rank: Int) throws -> Data {
+        guard kind == "checkbox" || kind == "number" else { throw AnchorHostedProjection.Error.invalidSource }
+        return try AnchorContinuityRecords.encode(SyncedItem(title:title,kind:kind,rank:rank))
+    }
+
+    static func hostedItemKind(_ payload: Data) throws -> String {
+        try JSONDecoder().decode(SyncedItem.self,from:payload).kind
+    }
+
+    @MainActor func hostedProjection() throws -> [AnchorHostedRecord] {
+        guard let continuity else { throw AnchorHostedProjection.Error.invalidSource }
+        // Check the structured source is readable. Private text/notes remain
+        // in their existing local files and continuity records.
+        let structured = try load(from: url, default: DailyChecklist())
+        return try continuity.inspect(in: .checklist) { transaction in
+            transaction.importLegacy(try Self.syncPayloads(for: structured))
+            let values = transaction.payloads
+            let keysByItem = Dictionary(grouping: transaction.recordKeys) { $0.split(separator: "/").first.map(String.init) ?? "" }
+            var rows: [AnchorHostedRecord] = []
+            for (key, payload) in values where key.hasSuffix("/item") {
+                let parts = key.split(separator: "/")
+                guard parts.count == 2, let id = UUID(uuidString: String(parts[0])) else { throw AnchorHostedProjection.Error.invalidSource }
+                let item = try JSONDecoder().decode(SyncedItem.self, from: payload)
+                guard item.kind == DailyChecklist.Item.Kind.checkbox.rawValue || item.kind == DailyChecklist.Item.Kind.number.rawValue else { continue }
+                let nativeID = String(parts[0]); let identity = id.uuidString.lowercased()
+                rows.append(try AnchorHostedRecord(kind: "checklistItem", id: identity,
+                    fields: ["title": item.title, "kind": item.kind, "rank": item.rank,
+                             "archived": values[nativeID + "/archived"] != nil]))
+                let readingKind = item.kind == "checkbox" ? "check" : "number"
+                for reading in keysByItem[nativeID] ?? [] where reading.hasPrefix(nativeID + "/" + readingKind + "/") {
+                    let parts = reading.split(separator: "/")
+                    guard parts.count == 3 else { throw AnchorHostedProjection.Error.invalidSource }
+                    let day = try AnchorHostedProjection.day(String(parts[2]))
+                    let kind = readingKind == "check" ? "checklistCheck" : "checklistNumber"
+                    let fields: [String: Any]?
+                    if let value = values[reading] {
+                        if readingKind == "check" { fields = ["itemID": identity, "day": day, "checked": true] }
+                        else { fields = ["itemID": identity, "day": day, "value": try JSONDecoder().decode(Double.self, from: value)] }
+                    } else { fields = nil }
+                    rows.append(try AnchorHostedRecord(kind: kind, id: "\(identity)/\(day)", fields: fields))
+                }
+            }
+            return rows
+        }
+    }
+}
+#endif
