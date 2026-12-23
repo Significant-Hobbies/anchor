@@ -963,6 +963,9 @@ struct AnchorHostedForegroundRetry {
     }
 
     private func calendarRequest<T: Decodable>(_ name: String, _ arguments: [String: Any], as _: T.Type) async throws -> T {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { throw HostedJournalError.serviceUnavailable }
+        #endif
         let token = generation
         guard status == .ready, let epoch = authority?.epoch, let ownerFingerprint,
               try await Self.appleOwnerFingerprint() == ownerFingerprint,
