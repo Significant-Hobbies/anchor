@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { HostedJournalError, newRecord, type HostedStore, type HostedPrincipal, type Owner, type ReplicaAuthorization,
   type HostedRecord, type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
-import { anchorPolicy, parsePayload, assertNewQuarterItem, isRemovedPlanID, type AnchorKind, type Payload } from './policy';
+import { anchorPolicy, parsePayload, assertNewQuarterItem, assertUnambiguousSessionLink, isRemovedPlanID, type AnchorKind, type Payload } from './policy';
 
 const uuid=z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u);
 const base={epoch:z.uuid(),requestId:uuid,confirm:z.literal(true),expectedVersion:uuid.nullable()};
@@ -103,7 +103,15 @@ export class AnchorHostedStructured {
       if(input.title)await assertNewQuarterItem(owner,this.store,input.requestId);
       // A changed title is a replacement priority with a distinct stable UUID
       // and reset completion, matching native ThreeThings behavior.
-      return [this.write('threeThing',id,input.title?{day:input.day,slot:input.slot,thingID:input.requestId,title:input.title,isDone:false}:null,prior.record,now)];
+      const writes=[this.write('threeThing',id,input.title?{day:input.day,slot:input.slot,thingID:input.requestId,title:input.title,isDone:false}:null,prior.record,now)];
+      if(prior.data) {
+        const oldLink=await this.store.read(owner,'quarterGoalAssignment',prior.data.thingID);
+        if(oldLink?.payload) {
+          if(parsePayload({...oldLink,kind:'quarterGoalAssignment'})!.itemKind!=='threeThing')protectedRecord();
+          writes.push(this.write('quarterGoalAssignment',prior.data.thingID,null,oldLink,now));
+        }
+      }
+      return writes;
     }
     if(input.action==='add_checklist_item'||input.action==='rename_checklist_item'||input.action==='archive_checklist_item') {
       const prior=await this.exact(owner,'checklistItem',input.id,input.expectedVersion);
@@ -173,6 +181,7 @@ export class AnchorHostedStructured {
       if(sourceSessionID&&!prior.data?.sourceSessionID) {
         const session=await this.live(owner,'focusSession',sourceSessionID);
         if(session.data.stateRaw!=='finished')protectedRecord();
+        await assertUnambiguousSessionLink(owner,this.store,input.id,sourceSessionID);
       }
       return [this.write('actualEntry',input.id,{title:input.title,start:input.start,end:input.end,sourcePlanID,
         ...(sourceSessionID?{sourceSessionID}:{}),privateDeletionProtected:protectedDeletion},prior.record,now)];

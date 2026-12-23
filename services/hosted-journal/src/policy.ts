@@ -185,12 +185,27 @@ export async function isRemovedPlanID(owner:Owner,store:HostedStore<AnchorKind>,
 }
 
 export async function assertNewQuarterItem(owner:Owner,store:HostedStore<AnchorKind>,id:string) {
-  if(await live(owner,store,'checklistItem',id))invalid();
+  if(await live(owner,store,'checklistItem',id)||await store.read(owner,'quarterGoalAssignment',id))invalid();
   let after={kind:'',id:''};
   for(;;) {
     const page=await store.scanPage(owner,after,['threeThing']);
     if(!page.length)return;
     for(const row of page)if(row.payload!==null&&parsePayload({...row,kind:'threeThing'})!.thingID===id)invalid();
+    after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
+  }
+}
+
+export async function assertUnambiguousSessionLink(owner:Owner,store:HostedStore<AnchorKind>,blockID:string,sessionID:string) {
+  let after={kind:'',id:''};
+  for(;;) {
+    const page=await store.scanPage(owner,after,['planBlock','actualEntry']);
+    if(!page.length)return;
+    for(const row of page) {
+      if(row.id===blockID||row.payload===null)continue;
+      const matched=row.kind==='planBlock'?parsePayload({...row,kind:'planBlock'})!.sessionID===sessionID:
+        parsePayload({...row,kind:'actualEntry'})!.sourceSessionID===sessionID;
+      if(matched)protectedLink();
+    }
     after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
   }
 }
@@ -234,6 +249,10 @@ async function validateLogicalIdentities(owner:Owner,store:HostedStore<AnchorKin
     identities.add(key);relevant.add(record.kind);
     if(record.kind==='threeThing'||record.kind==='checklistItem') {
       relevant.add('threeThing');relevant.add('checklistItem');
+      const current=await store.read(owner,record.kind,record.id);
+      if((!current||logicalIdentity(current)!==key)&&await store.read(owner,'quarterGoalAssignment',key.slice('quarterItem/'.length))) {
+        throw new HostedJournalError('conflict','The planner item identity has already been used.');
+      }
     }
   }
   if(!relevant.size) return;
@@ -379,6 +398,7 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
           const plan=await live(owner,store,'planBlock',record.id);
           const session=await live(owner,store,'focusSession',next.sourceSessionID);
           if(plan?.data.sessionID!==next.sourceSessionID||session?.data.stateRaw!=='finished') protectedLink();
+          await assertUnambiguousSessionLink(owner,store,record.id,next.sourceSessionID);
         }
         if(prior&&next&&privateProtectionDowngraded(prior.data.privateDeletionProtected,next.privateDeletionProtected)) {
           throw new HostedJournalError('protected_record','Native deletion protection cannot be silently removed.');
@@ -400,11 +420,14 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
         if(next&&await isRemovedPlanID(owner,store,record.id)) {
           throw new HostedJournalError('protected_record','A removed planner entry cannot be recreated.');
         }
-        if(prior&&next===null&&!prior.data.isUnplannedTimeLog) {
+        if(prior&&next===null&&(!prior.data.isUnplannedTimeLog||prior.data.templateID!==null)) {
           throw new HostedJournalError('protected_record','Use the confirmed planner occurrence operation to preserve history and exclusion.');
         }
         if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
           throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');
+        }
+        if(prior&&next&&prior.data.isUnplannedTimeLog!==next.isUnplannedTimeLog) {
+          throw new HostedJournalError('protected_record','A planner entry cannot change between an occurrence and an unplanned time log.');
         }
         if(next&&(prior?.data.templateID||next.templateID)&&(!prior||logicalIdentity(prior.record)!==logicalIdentity(record))) {
           throw new HostedJournalError('protected_record','Use the confirmed planner-day operation to materialize or place an occurrence.');

@@ -263,6 +263,8 @@ describe('Anchor planner day and manual time parity',()=>{
       plannedStart:'2026-11-01T07:00:00.000Z',plannedSeconds:900,isTemplateOverride:false});
     expect(await journal.execute(principal,materialize,mcp)).toEqual(first);
     await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:created.id,expectedVersion:created.version,payload:null}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    const toggled={...parsePayload({...created,kind:'planBlock'})!,isUnplannedTimeLog:true};
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:created.id,expectedVersion:created.version,payload:JSON.stringify(toggled)}]},authorized)).rejects.toMatchObject({code:'protected_record'});
     await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'delete_schedule_occurrence',id:created.id,
       day,timeZone,expectedVersion:created.version,expectedExclusionVersion:null},mcp);
     expect((await journal.execute(principal,{...materialize,requestId:requestId()},mcp)).records).toEqual([]);
@@ -819,6 +821,36 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     await expect(journal.execute(principal,{epoch,requestId:other,confirm:true,action:'set_three_thing_title',day,timeZone:'UTC',slot:1,
       expectedVersion:null,title:'Synthetic priority'},mcp)).rejects.toMatchObject({code:'invalid_record'});
     expect((await journal.get(principal,{epoch,kind:'checklistItem',id:other},mcp)).record).toEqual(added.records[0]);
+    const current=(await journal.get(principal,{epoch,kind:'threeThing',id:day+'/0'},mcp)).record!;
+    await journal.execute(principal,{...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'threeThing',itemID:id,expectedVersion:null,
+      expectedItemVersion:current.version,link:'review',pillarID:null,goalGeneration:null},mcp);
+    const replacement=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'set_three_thing_title',day,timeZone:'UTC',
+      slot:0,expectedVersion:current.version,title:'New synthetic priority'},mcp);
+    expect(replacement.records.map(row=>row.kind)).toEqual(['threeThing','quarterGoalAssignment']);
+    expect(replacement.records[1]).toMatchObject({id,payload:null});
+    await expect(journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'add_checklist_item',id,expectedVersion:null,
+      title:checklist.title,kind:checklist.kind},mcp)).rejects.toMatchObject({code:'invalid_record'});
+    const activeID=JSON.parse(replacement.records[0]!.payload!).thingID;
+    const linked=await journal.execute(principal,{...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'threeThing',itemID:activeID,
+      expectedVersion:null,expectedItemVersion:replacement.records[0]!.version,link:'review',pillarID:null,goalGeneration:null},mcp);
+    await journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'threeThing',id:day+'/0',expectedVersion:replacement.records[0]!.version,
+      payload:JSON.stringify({...priority,thingID:requestId()})}]},authorized);
+    expect(await journal.get(principal,{epoch,kind:'quarterGoalAssignment',id:activeID},mcp)).toMatchObject({record:null,tombstoneVersion:linked.records[0]!.version});
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'checklistItem',id:activeID,expectedVersion:null,
+      payload:JSON.stringify(checklist)}]},authorized)).rejects.toMatchObject({code:'conflict'});
+  });
+
+  it('rejects creation of ambiguous linked actuals from legacy duplicate plan-session links',async()=>{
+    const sessionID=requestId(),one=requestId(),two=requestId(),day='2026-12-23';
+    const session={startedAt:day+'T09:00:00Z',endedAt:day+'T09:30:00Z',plannedSeconds:1800,bankedSeconds:1800,runningSince:null,stateRaw:'finished',
+      endReasonRaw:'completed',pausedAt:null,intent:'Synthetic work',computerActiveSeconds:0,computerAwaySeconds:0,goalID:null,projectID:null,tagIDStrings:[]};
+    const block=standalone('Linked work',day+'T09:00:00Z',{stateRaw:'completed',sessionID,actualStartedAt:session.startedAt,actualEndedAt:session.endedAt});
+    const {journal,principal,epoch,clock}=await qualify([fixtureRecord('focusSession',sessionID,session),fixtureRecord('planBlock',one,block),fixtureRecord('planBlock',two,block)]);
+    clock(Date.parse(day+'T12:00:00Z'));
+    for(const id of [one,two])await expect(journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_actual_entry',id,
+      expectedVersion:null,title:'Synthetic edited',start:day+'T10:00:00Z',end:day+'T11:00:00Z'},mcp)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:one,expectedVersion:null,
+      payload:JSON.stringify({title:'Synthetic edited',start:day+'T10:00:00Z',end:day+'T11:00:00Z',sourcePlanID:one,sourceSessionID:sessionID,privateDeletionProtected:false})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
   });
 
   it('keeps blocker suppression on old standalone deletion and derives drift from finished linked actual intervals',async()=>{

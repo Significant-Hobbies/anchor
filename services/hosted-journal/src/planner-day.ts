@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { canonicalJson, HostedJournalError, MAX_BATCH_RECORDS, newRecord, sha256,
   type HostedRecord, type HostedStore, type Owner, type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
-import { anchorPolicy, parsePayload, isRemovedPlanID, type AnchorKind, type Payload } from './policy';
+import { anchorPolicy, parsePayload, isRemovedPlanID, assertUnambiguousSessionLink, type AnchorKind, type Payload } from './policy';
 
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -199,12 +199,7 @@ export class AnchorHostedPlannerDay {
       if(!row?.payload)protectedRecord();
       session=parsePayload({...row,kind:'focusSession'})!;
       if(session.stateRaw!=='finished')protectedRecord();
-      for await(const other of this.scan(owner,'planBlock')) {
-        if(other.record.id!==input.id&&other.data.sessionID===block.sessionID)protectedRecord();
-      }
-      for await(const other of this.scan(owner,'actualEntry')) {
-        if(other.record.id!==input.id&&other.data.sourceSessionID===block.sessionID)protectedRecord();
-      }
+      await assertUnambiguousSessionLink(owner,this.store,input.id,block.sessionID);
     }
     // A scheduled row is independent of completed timer, actual-entry and
     // divergence history. Keep those records and remember its removal for
