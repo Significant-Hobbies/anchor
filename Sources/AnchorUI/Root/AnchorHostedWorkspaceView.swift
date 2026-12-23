@@ -36,6 +36,8 @@ public struct AnchorHostedWorkspaceView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var workspace: AnchorHostedNativeWorkspace
     let onDirectRestore: () -> Void
+    @State private var tab: AnchorTab = .today
+    @State private var openingSettings = false
     @State private var ticket = ""
     @State private var showAbort = false
     @State private var showRevoke = false
@@ -97,7 +99,7 @@ public struct AnchorHostedWorkspaceView: View {
     @ViewBuilder private var workspaceContent: some View {
         Group {
             if let container = workspace.container, workspace.status == .ready {
-                HostedJournalContent(workspace: workspace, onRevoke: { showRevoke = true }, onAuthorizeMcp: {
+                HostedJournalContent(workspace: workspace, tab: $tab, settings: $openingSettings, onRevoke: { showRevoke = true }, onAuthorizeMcp: {
                     guard let authority = workspace.authority, !authority.mcpAllowed else { return }
                     authorizationEpoch = authority.epoch
                     authorizationRevision = authority.consentRevision
@@ -105,7 +107,24 @@ public struct AnchorHostedWorkspaceView: View {
                 }).modelContainer(container)
                     .anchorAppearance().environment(\.anchorHostedReplicaMode, true)
             } else {
+                #if os(macOS)
+                if workspace.status == .checking || (workspace.status == .bootstrapping && workspace.isBusy) {
+                    MacAppShell(selection: $tab, controller: nil, isSettingsSelected: openingSettings,
+                                onSettings: { openingSettings.toggle() }) {
+                        VStack(alignment: .leading, spacing: Space.md) {
+                            HStack {
+                                Text(tab.label).font(AnchorTypography.pageTitle)
+                                ProgressView().controlSize(.small)
+                            }
+                            Spacer()
+                        }.padding(Space.lg).frame(maxWidth: .infinity, alignment: .leading)
+                    }.anchorAppearance()
+                } else {
+                    statusContent
+                }
+                #else
                 statusContent
+                #endif
             }
         }
     }
@@ -185,15 +204,17 @@ private struct HostedJournalContent: View {
     let onAuthorizeMcp: () -> Void
     @Query(QuarterGoals.descriptor) private var quarterRecords: [AnchorContinuityRecord]
     @State private var goalSuggestions = GoalSuggestions()
-    @State private var tab: AnchorTab = .today
+    @Binding var tab: AnchorTab
     @State private var checklistDrafts: [ChecklistEntryDraftKey: String] = [:]
     @State private var showMetadata = false
     @State private var showBehavior = false
     @State private var showPrivateHistory = false
     @StateObject private var calendar: CalendarSyncCoordinator
     @State private var showCalendars = false
-    init(workspace: AnchorHostedNativeWorkspace, onRevoke: @escaping () -> Void, onAuthorizeMcp: @escaping () -> Void) {
+    init(workspace: AnchorHostedNativeWorkspace, tab: Binding<AnchorTab>, settings: Binding<Bool>, onRevoke: @escaping () -> Void, onAuthorizeMcp: @escaping () -> Void) {
         self.workspace = workspace
+        _tab = tab
+        _showingSettings = settings
         self.onRevoke = onRevoke
         self.onAuthorizeMcp = onAuthorizeMcp
         let defaults = RemindersSyncCoordinator.hostedOverlayPreferences
@@ -210,7 +231,7 @@ private struct HostedJournalContent: View {
         #endif
     }
 
-    @State private var showingSettings = false
+    @Binding var showingSettings: Bool
     private func openSetting(_ show: @escaping () -> Void) {
         showingSettings = false
         DispatchQueue.main.async { show() }
@@ -693,11 +714,24 @@ private func hostedISO(_ date: Date) -> String {
 private struct HostedCalendarPreview: View {
     @Environment(\.anchorTheme) private var theme
     let events: [GoogleCalendarEvent]
+    var onRemove: ((GoogleCalendarEvent) -> Void)?
+    @Query private var removals: [RemovedCalendarOccurrence]
     var body: some View {
+        let removed = Set(removals.map(\.eventKey))
+        let events = self.events.filter { !removed.contains($0.linkKey) }
         if !events.isEmpty {
             DisclosureGroup("Local calendar preview (\(events.count))") {
                 ForEach(Array(events.enumerated()), id: \.offset) { _, event in
-                    HStack { Text(event.title); Spacer(); Text(event.start.formatted(date: .omitted, time: .shortened)) }
+                    HStack {
+                        Text(event.title)
+                        Spacer()
+                        Text(event.start.formatted(date: .omitted, time: .shortened))
+                        if let onRemove {
+                            Button(role: .destructive) { onRemove(event) } label: {
+                                Image(systemName: "trash")
+                            }.accessibilityLabel("Remove from Anchor")
+                        }
+                    }
                         .font(.caption).foregroundStyle(theme.textSecondary)
                 }
             }.font(.caption).padding(.vertical, Space.xs).accessibilityIdentifier("anchor.hosted.calendar.preview")
@@ -729,6 +763,34 @@ private struct HostedPlanner: View {
     @State private var archiveVersion: String?
     @State private var confirmDelete = false
     @State private var confirmCalendarDelete = false
+    @State private var confirmHide = false
+    @State private var pendingKeys = Set<String>()
+    @Query private var removals: [RemovedCalendarOccurrence]
+
+    private var visibleBlocks: [PlanBlock] {
+        let keys = Set(removals.map(\.eventKey))
+        return blocks.filter {
+            !keys.contains(CalendarBlockVisibility.marker($0.id)) && !keys.contains($0.externalEventKey ?? "")
+        }
+    }
+
+    private func removalKeys(_ block: PlanBlock) -> Set<String> {
+        var keys: Set<String> = [CalendarBlockVisibility.marker(block.id)]
+        if let key = block.externalEventKey { keys.insert(key) }
+        let matches = calendar.selectedEvents(day: block.plannedStart).filter {
+            $0.start == block.plannedStart && !$0.isAllDay && !$0.isCancelled &&
+            CalendarBlockVisibility.normalized($0.title) == CalendarBlockVisibility.normalized(block.title)
+        }
+        for event in matches where event.end == block.plannedEnd || matches.count == 1 {
+            keys.insert(event.linkKey)
+        }
+        return keys
+    }
+
+    private func rememberRemoval(_ keys: Set<String>) {
+        do { try CalendarBlockVisibility.remember(keys, in: calendarContext.container) }
+        catch { notice = "Couldn’t save calendar visibility. Try again." }
+    }
     @State private var confirmArchive = false
     @State private var showCopy = false
     @State private var notice: String?
@@ -738,7 +800,7 @@ private struct HostedPlanner: View {
     private var usualTemplates: [ScheduleTemplate] { templates.filter { !$0.isArchived && !$0.isBehaviorHabit } }
 
     private var dayBlocks: [PlanBlock] {
-        blocks.filter { Calendar.current.isDate(visibleStart($0), inSameDayAs: day) }.sorted {
+        visibleBlocks.filter { Calendar.current.isDate(visibleStart($0), inSameDayAs: day) }.sorted {
             let first = visibleStart($0)
             let second = visibleStart($1)
             return first == second ? $0.id.uuidString < $1.id.uuidString : first < second
@@ -778,7 +840,10 @@ private struct HostedPlanner: View {
                     }
                 }
                 DatePicker("Day", selection: $day, displayedComponents: .date)
-                HostedCalendarPreview(events: calendar.preview(day: day))
+                HostedCalendarPreview(events: calendar.preview(day: day), onRemove: { event in
+                    pendingKeys = [event.linkKey]
+                    confirmHide = true
+                })
                 if calendar.publisher?.isPublisher == true, calendar.hasCalendarSelection {
                     Button("Sync calendars for this day") {
                         if let interval = Calendar.current.dateInterval(of: .day, for: day) {
@@ -838,6 +903,11 @@ private struct HostedPlanner: View {
                                     deletingVersion = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
                                     confirmCalendarDelete = true
                                 } label: { Image(systemName: "trash") }.accessibilityLabel("Remove imported calendar block")
+                            } else if workspace.isCalendarProtected(blockID: block.id) || block.externalEventKey != nil {
+                                Button(role: .destructive) {
+                                    pendingKeys = removalKeys(block)
+                                    confirmHide = true
+                                } label: { Image(systemName: "trash") }.accessibilityLabel("Remove from Anchor")
                             } else if deletable(block) {
                                 Button(role: .destructive) {
                                     deleting = block
@@ -858,7 +928,7 @@ private struct HostedPlanner: View {
             }.padding(Space.lg).frame(maxWidth: 780, alignment: .leading).frame(maxWidth: .infinity)
         }
             #endif
-        }.sheet(item: $editing) { draft in HostedPlanEditor(workspace: workspace, draft: draft) }.sheet(
+        }.sheet(item: $editing) { draft in HostedPlanEditor(workspace: workspace, calendar: calendar, draft: draft) }.sheet(
             item: $editingLog
         ) { draft in
             HostedTimeEditor(workspace: workspace, draft: draft, onDelete: {
@@ -871,7 +941,7 @@ private struct HostedPlanner: View {
             })
         }.sheet(item: $editingTemplate) { draft in
             HostedTemplateEditor(workspace: workspace, draft: draft)
-        }.sheet(item: $placement) { draft in HostedHabitPlacementEditor(workspace: workspace, draft: draft) }.sheet(
+        }.sheet(item: $placement) { draft in HostedHabitPlacementEditor(workspace: workspace, calendar: calendar, draft: draft) }.sheet(
             item: $confirmation
         ) { draft in HostedDayConfirmationEditor(workspace: workspace, draft: draft) }.sheet(isPresented: $showCopy) {
             HostedCopyDayEditor(workspace: workspace, source: day)
@@ -884,9 +954,18 @@ private struct HostedPlanner: View {
         }.confirmationDialog("Remove this imported calendar block from shared Anchor?", isPresented: $confirmCalendarDelete, titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
                 if let deleting, let deletingVersion {
-                    Task { _ = await workspace.removeCalendarBlock(deleting.id, expectedVersion: deletingVersion, confirmed: true) }
+                    let keys = removalKeys(deleting)
+                    Task {
+                        if await workspace.removeCalendarBlock(deleting.id, expectedVersion: deletingVersion, confirmed: true) {
+                            rememberRemoval(keys)
+                        }
+                    }
                 }
             }
+        }.confirmationDialog("Remove this occurrence from Anchor?", isPresented: $confirmHide, titleVisibility: .visible) {
+            Button("Remove from Anchor", role: .destructive) { rememberRemoval(pendingKeys) }
+        } message: {
+            Text("Your calendar and recorded time stay unchanged.")
         }.task(id: dayKey) {
             if calendar.hasCalendarSelection, let interval = Calendar.current.dateInterval(of: .day, for: day) {
                 _ = await calendar.sync(context: calendarContext, window: interval, publish: false)
@@ -968,7 +1047,8 @@ private struct HostedPlanner: View {
     @State private var savingActual = false
 
     private var macSchedule: some View {
-        let events = calendar.preview(day: day)
+        let removed = Set(removals.map(\.eventKey))
+        let events = calendar.preview(day: day).filter { !removed.contains($0.linkKey) }
         return VStack(spacing: Space.xs) {
             macToolbar
             if let notice {
@@ -1001,7 +1081,9 @@ private struct HostedPlanner: View {
         .onChange(of: events, initial: true) { _, items in
             // Display-only models. Never insert device calendar data into the replica.
             previewBlocks = items.filter { !$0.isAllDay && !$0.isCancelled && $0.end > $0.start }.map {
-                PlanBlock(title: $0.title, plannedStart: $0.start, plannedSeconds: Int($0.end.timeIntervalSince($0.start)), kind: .commitment)
+                let block = PlanBlock(title: $0.title, plannedStart: $0.start, plannedSeconds: Int($0.end.timeIntervalSince($0.start)), kind: .commitment)
+                block.externalEventKey = $0.linkKey
+                return block
             }
         }
         .popover(isPresented: $showRoutines) {
@@ -1092,13 +1174,13 @@ private struct HostedPlanner: View {
 
     private func timetable(_ data: CalendarActualData) -> some View {
         let period = TimetableLayout.displayRange(for: day)
-        let candidates = blocks.filter { !$0.isUnplannedTimeLog && $0.plannedStart < period.end && $0.plannedEnd > period.start }
+        let candidates = visibleBlocks.filter { !$0.isUnplannedTimeLog && $0.plannedStart < period.end && $0.plannedEnd > period.start }
         let mirrors = Set(CalendarBlockVisibility.mirrors(candidates).values.map(\.id))
         let plans = candidates.filter { !mirrors.contains($0.id) }
+        let calendarIDs = workspace.calendarBlockIDs
         let previews = previewBlocks.filter { event in
             event.plannedStart < period.end && event.plannedEnd > period.start && !plans.contains {
-                $0.plannedStart == event.plannedStart && $0.plannedEnd == event.plannedEnd &&
-                $0.title.localizedCaseInsensitiveCompare(event.title) == .orderedSame
+                CalendarBlockVisibility.represents($0, preview: event, imported: $0.externalEventKey != nil || calendarIDs.contains($0.id))
             }
         }
         let timer = try? workspace.logicalTimerState()
@@ -1110,9 +1192,18 @@ private struct HostedPlanner: View {
                     actions.edit = { editPlan(block) }
                     if let timer, timer.sessionID == nil { actions.focus = { start(block) } }
                 }
-                if deletable(block) || (workspace.canRemoveCalendarBlock(block)) {
-                    actions.remove = { removeBlock(block) }
+            }
+            if preview || calendarIDs.contains(block.id) || block.externalEventKey != nil {
+                actions.remove = {
+                    if !preview && workspace.canRemoveCalendarBlock(block) {
+                        removeBlock(block)
+                    } else {
+                        pendingKeys = removalKeys(block)
+                        confirmHide = true
+                    }
                 }
+            } else if deletable(block) {
+                actions.remove = { removeBlock(block) }
             }
             return DayTimetable.Entry(block: block, projectName: nil, linkedSession: nil,
                 hasDifferentActiveSession: timer?.sessionID != nil,
@@ -1127,11 +1218,11 @@ private struct HostedPlanner: View {
         }, record: { entry in
             record(entry, immediately: true)
             return true
-        }, available: data.available && !savingActual, ongoing: data.ongoing, storedLogIDs: data.storedLogIDs)
+        }, available: data.available && !savingActual, ongoing: data.ongoing, storedLogIDs: data.storedLogIDs).matching(plans)
         return DayTimetable(day: day, entries: entries, actuals: actuals, onDropEntry: { drag, column, time in
             if drag.source == .actual, column == .done, var entry = data.entries.first(where: { $0.id == drag.id }),
                !data.storedLogIDs.contains(entry.id) {
-                if drag.resizing { entry.end = max(entry.start.addingTimeInterval(60), time) }
+                if drag.resizing { entry.end = max(entry.start.addingTimeInterval(300), time) }
                 else { entry.end = time.addingTimeInterval(entry.end.timeIntervalSince(entry.start)); entry.start = time }
                 record(entry, immediately: true)
                 return true
@@ -1142,7 +1233,11 @@ private struct HostedPlanner: View {
             }
             if drag.source == .plan && column == .scheduled {
                 let start = drag.resizing ? block.plannedStart : time
-                let seconds = drag.resizing ? max(60, Int(time.timeIntervalSince(start))) : block.plannedSeconds
+                let seconds = drag.resizing ? max(300, Int(time.timeIntervalSince(start))) : PlannerGrid.minutes(block.plannedSeconds / 60) * 60
+                if let conflict = PlannerGrid.conflict(start: start, seconds: seconds, excluding: block.id, in: plans + previews) {
+                    notice = "Overlaps \(conflict.title). Next free at \(conflict.free.formatted(date: .abbreviated, time: .shortened))."
+                    return false
+                }
                 Task {
                     if !(await workspace.moveScheduledBlock(block, start: start, seconds: seconds)) {
                         notice = workspace.isCalendarProtected(blockID: block.id) || block.externalEventKey != nil
@@ -1152,6 +1247,10 @@ private struct HostedPlanner: View {
             } else if drag.source == .actual && column == .done && manual(block) {
                 editLog(block, drag: drag, time: time)
             } else if drag.source == .plan && column == .done {
+                if let log = actuals.recordedEntry(for: block.id), log.id != block.id {
+                    actuals.edit(log)
+                    return true
+                }
                 let start = drag.keepsTime ? block.plannedStart : time
                 var entry = data.entries.first(where: { $0.id == block.id }) ?? DayLedgerEntry(
                     id: block.id, title: block.title, start: block.plannedStart, end: block.plannedEnd, sourcePlanID: block.id)
@@ -1163,7 +1262,7 @@ private struct HostedPlanner: View {
         }, onAddAt: { interval, dragged, column in
             if column == .scheduled {
                 var draft = PlanDraft(day: interval.start)
-                if dragged { draft.minutes = max(1, Int(interval.duration / 60)) }
+                if dragged { draft.minutes = PlannerGrid.minutes(Int(interval.duration / 60)) }
                 editing = draft
             } else {
                 var draft = HostedTimeLogDraft(day: day)
@@ -1183,7 +1282,7 @@ private struct HostedPlanner: View {
         var draft = HostedTimeLogDraft(block: block, expectedVersion: workspace.version(kind: "planBlock", id: id),
                                        expectedReviewVersion: workspace.version(kind: "actualEntry", id: id))
         if let time {
-            if drag?.resizing == true { draft.end = max(draft.start.addingTimeInterval(60), time) }
+            if drag?.resizing == true { draft.end = max(draft.start.addingTimeInterval(300), time) }
             else { draft.end = time.addingTimeInterval(draft.end.timeIntervalSince(draft.start)); draft.start = time }
             guard !draft.ongoing, draft.end <= Date() else {
                 notice = "Only finished time logs can move within the past."
@@ -1199,7 +1298,7 @@ private struct HostedPlanner: View {
     private func removeBlock(_ block: PlanBlock) {
         deleting = block
         deletingVersion = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
-        if workspace.isCalendarProtected(blockID: block.id) {
+        if workspace.canRemoveCalendarBlock(block) {
             confirmCalendarDelete = true
         } else {
             let original = hostedDayKey(block.templateOccurrenceDay ?? block.plannedStart)
@@ -1363,8 +1462,8 @@ struct HostedRecordedEditor: View {
         VStack(alignment: .leading, spacing: Space.md) {
             Text("Recorded time").font(.headline)
             TextField("Activity", text: $entry.title)
-            DatePicker("Start", selection: $entry.start)
-            DatePicker("End", selection: $entry.end)
+            DatePicker("Start", selection: $entry.start.plannerTime)
+            DatePicker("End", selection: $entry.end.plannerTime)
             if entry.end > Date() { Text("Recorded time must be in the past.").font(.caption) }
             HStack {
                 Spacer()
@@ -1399,7 +1498,7 @@ private struct PlanDraft: Identifiable {
         existing = false
         expectedVersion = nil
         title = ""
-        start = day
+        start = PlannerGrid.floor(day)
         minutes = 25
         kind = .focus
         flexibility = .flexible
@@ -1410,11 +1509,27 @@ private struct PlanDraft: Identifiable {
         existing = true
         self.expectedVersion = expectedVersion
         title = block.title
-        start = block.plannedStart
-        minutes = max(1, block.plannedSeconds / 60)
+        start = PlannerGrid.floor(block.plannedStart)
+        minutes = PlannerGrid.minutes(block.plannedSeconds / 60)
         kind = block.kind
         flexibility = block.flexibility
         projectID = block.projectID
+    }
+}
+
+private extension CalendarSyncCoordinator {
+    func conflict(start: Date, minutes: Int, excluding id: UUID?, plans: [PlanBlock],
+                  removals: [RemovedCalendarOccurrence]) -> PlannerGrid.Conflict? {
+        let removed = Set(removals.map(\.eventKey))
+        let visible = plans.filter {
+            !removed.contains(CalendarBlockVisibility.marker($0.id)) && !removed.contains($0.externalEventKey ?? "")
+        }
+        let days = Set([start, start.addingTimeInterval(TimeInterval(minutes * 60))].map { Calendar.current.startOfDay(for: $0) })
+        let events = days.flatMap { selectedEvents(day: $0) }.filter { !$0.isCancelled && !$0.isAllDay && !removed.contains($0.linkKey) }
+        let local = events.filter { $0.end > start }.map {
+            PlanBlock(title: $0.title, plannedStart: $0.start, plannedSeconds: Int($0.end.timeIntervalSince($0.start)))
+        }
+        return PlannerGrid.conflict(start: start, seconds: minutes * 60, excluding: id, in: visible + local)
     }
 }
 
@@ -1422,13 +1537,24 @@ private struct HostedPlanEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \Project.name) private var projects: [Project]
     let workspace: AnchorHostedNativeWorkspace
+    @ObservedObject var calendar: CalendarSyncCoordinator
     @State var draft: PlanDraft
+    @Query private var plans: [PlanBlock]
+    @Query private var removals: [RemovedCalendarOccurrence]
+
+    private var conflict: PlannerGrid.Conflict? {
+        calendar.conflict(start: draft.start, minutes: draft.minutes, excluding: draft.id, plans: plans, removals: removals)
+    }
     var body: some View {
         NavigationStack {
             Form {
                 TextField("Activity", text: $draft.title)
-                DatePicker("Starts", selection: $draft.start)
-                Stepper("\(draft.minutes) minutes", value: $draft.minutes, in: 1...1440)
+                DatePicker("Starts", selection: $draft.start.plannerTime)
+                if let conflict {
+                    Text("Overlaps \(conflict.title)").foregroundStyle(.secondary)
+                    Button("Use \(conflict.free.formatted(date: .abbreviated, time: .shortened))") { draft.start = conflict.free }
+                }
+                Stepper("\(draft.minutes) minutes", value: $draft.minutes, in: 5...1440, step: 5)
                 Picker("Kind", selection: $draft.kind) {
                     ForEach(PlanBlockKind.allCases, id: \.self) { Text($0.label) }
                 }
@@ -1446,12 +1572,13 @@ private struct HostedPlanEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(
-                        draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.blocksJournalInteraction)
+                        conflict != nil || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.blocksJournalInteraction)
                 }
             }
         }.frame(minWidth: 320, minHeight: 360)
     }
     private func save() {
+        guard conflict == nil else { return }
         let id = draft.id.uuidString.lowercased()
         let version = draft.expectedVersion
         guard !draft.existing || version != nil else { return }
@@ -1493,7 +1620,7 @@ private struct HostedTimeLogDraft: Identifiable {
         notes = ""
         originalNotes = ""
         expectedReviewVersion = nil
-        start = Calendar.current.isDateInToday(day) ? Date().addingTimeInterval(-900) : day
+        start = PlannerGrid.floor(Calendar.current.isDateInToday(day) ? Date().addingTimeInterval(-900) : day)
         end = start.addingTimeInterval(900)
         ongoing = false
         kind = .focus
@@ -1601,10 +1728,10 @@ private struct HostedTimeEditor: View {
             HStack(spacing: Space.xs) {
                 DatePicker("Date", selection: day, displayedComponents: .date)
                 Spacer()
-                DatePicker("Started", selection: $draft.start, displayedComponents: .hourAndMinute)
+                DatePicker("Started", selection: $draft.start.plannerTime, displayedComponents: .hourAndMinute)
                 if !draft.ongoing {
                     Image(systemName: "arrow.right").foregroundStyle(theme.textSecondary).accessibilityHidden(true)
-                    DatePicker("Ended", selection: $draft.end, displayedComponents: .hourAndMinute)
+                    DatePicker("Ended", selection: $draft.end.plannerTime, displayedComponents: .hourAndMinute)
                 }
             }.labelsHidden().datePickerStyle(.field).fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -1619,7 +1746,7 @@ private struct HostedTimeEditor: View {
             }
             if showDetails || (!draft.ongoing && (!Calendar.current.isDate(draft.start, inSameDayAs: draft.end) || draft.end <= draft.start)) {
                 Form {
-                    if !draft.ongoing { DatePicker("End date", selection: $draft.end, displayedComponents: .date) }
+                    if !draft.ongoing { DatePicker("End date", selection: $draft.end.plannerTime, displayedComponents: .date) }
                     if showDetails { details }
                 }.formStyle(.columns)
             }
@@ -1646,9 +1773,9 @@ private struct HostedTimeEditor: View {
         NavigationStack {
             Form {
                 TextField("Activity", text: $draft.title)
-                DatePicker("Started", selection: $draft.start)
+                DatePicker("Started", selection: $draft.start.plannerTime)
                 Toggle("Still happening", isOn: $draft.ongoing)
-                if !draft.ongoing { DatePicker("Ended", selection: $draft.end) }
+                if !draft.ongoing { DatePicker("Ended", selection: $draft.end.plannerTime) }
                 details
                 feedback
             }.navigationTitle("Log time").toolbar {
@@ -1714,7 +1841,8 @@ private struct HostedTemplateDraft: Identifiable {
             Calendar.current.date(
                 byAdding: .minute, value: template.startMinutesFromMidnight, to: Calendar.current.startOfDay(for: day))
             ?? day
-        minutes = max(1, template.plannedSeconds / 60)
+        start = PlannerGrid.floor(start)
+        minutes = PlannerGrid.minutes(template.plannedSeconds / 60)
         weekdayMask = template.weekdayMask
         habit = template.isBehaviorHabit
         suggested = template.habitUsesSuggestedTime
@@ -1731,9 +1859,9 @@ private struct HostedTemplateEditor: View {
                 TextField(draft.habit ? "Habit" : "Routine", text: $draft.title)
                 if draft.habit { Toggle("Suggested time", isOn: $draft.suggested) }
                 if !draft.habit || draft.suggested {
-                    DatePicker("Time", selection: $draft.start, displayedComponents: .hourAndMinute)
+                    DatePicker("Time", selection: $draft.start.plannerTime, displayedComponents: .hourAndMinute)
                 }
-                Stepper("\(draft.minutes) minutes", value: $draft.minutes, in: 1...1440)
+                Stepper("\(draft.minutes) minutes", value: $draft.minutes, in: 5...1440, step: 5)
                 Picker("Kind", selection: $draft.kind) {
                     ForEach(PlanBlockKind.allCases, id: \.self) { Text($0.label) }
                 }
@@ -1807,19 +1935,33 @@ private struct HostedHabitPlacement: Identifiable {
             Calendar.current.date(
                 byAdding: .minute, value: habit.startMinutesFromMidnight, to: Calendar.current.startOfDay(for: day))
             ?? day
-        minutes = max(1, habit.plannedSeconds / 60)
+        start = PlannerGrid.floor(start)
+        minutes = PlannerGrid.minutes(habit.plannedSeconds / 60)
     }
 }
 private struct HostedHabitPlacementEditor: View {
     @Environment(\.dismiss) private var dismiss
     let workspace: AnchorHostedNativeWorkspace
+    @ObservedObject var calendar: CalendarSyncCoordinator
     @State var draft: HostedHabitPlacement
+    @Query private var plans: [PlanBlock]
+    @Query private var removals: [RemovedCalendarOccurrence]
+
+    private var conflict: PlannerGrid.Conflict? {
+        calendar.conflict(start: draft.start, minutes: draft.minutes, excluding: nil, plans: plans, removals: removals)
+    }
     var body: some View {
         NavigationStack {
             Form {
                 Text(draft.title).font(.headline)
-                DatePicker("Place at", selection: $draft.start, displayedComponents: .hourAndMinute)
-                Stepper("\(draft.minutes) minutes", value: $draft.minutes, in: 1...1440)
+                DatePicker("Place at", selection: $draft.start.plannerTime, displayedComponents: .hourAndMinute)
+                if let conflict {
+                    Text("Overlaps \(conflict.title)").foregroundStyle(.secondary)
+                    if Calendar.current.isDate(conflict.free, inSameDayAs: draft.day) {
+                        Button("Use \(conflict.free.formatted(date: .abbreviated, time: .shortened))") { draft.start = conflict.free }
+                    }
+                }
+                Stepper("\(draft.minutes) minutes", value: $draft.minutes, in: 5...1440, step: 5)
                 Text(workspace.message).font(.caption).foregroundStyle(.secondary)
             }.navigationTitle("Place habit").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -1838,7 +1980,7 @@ private struct HostedHabitPlacementEditor: View {
                                 dismiss()
                             }
                         }
-                    }.disabled(workspace.blocksJournalInteraction)
+                    }.disabled(workspace.blocksJournalInteraction || conflict != nil)
                 }
             }
         }.frame(minWidth: 320, minHeight: 260)

@@ -15,6 +15,29 @@ struct CalendarBlockVisibility: DynamicProperty {
     var removedKeys: Set<String> { Set(removals.map(\.eventKey)) }
     var removedBlockIDs: Set<String> { Set(removals.flatMap(\.removedBlockIDs)) }
 
+    static func marker(_ id: UUID) -> String { "hidden-calendar/" + id.uuidString.lowercased() }
+
+    static func normalized(_ title: String) -> String {
+        title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    static func represents(_ block: PlanBlock, preview: PlanBlock, imported: Bool) -> Bool {
+        if let key = preview.externalEventKey, key == block.externalEventKey { return true }
+        guard block.plannedStart == preview.plannedStart, normalized(block.title) == normalized(preview.title) else { return false }
+        return block.plannedEnd == preview.plannedEnd || imported
+    }
+
+    static func remember(_ keys: Set<String>, in container: ModelContainer) throws {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let known = Set(try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).map(\.eventKey))
+        // Private visibility markers never tombstone a shared block or its history.
+        for key in keys.subtracting(known) {
+            context.insert(RemovedCalendarOccurrence(eventKey: key))
+        }
+        try context.save()
+    }
+
     func filter(_ blocks: [PlanBlock]) -> [PlanBlock] {
         Self.filter(blocks, accountsData: accountsData, disconnectedData: disconnectedData, appleData: appleData, removed: removedKeys)
     }
@@ -31,6 +54,7 @@ struct CalendarBlockVisibility: DynamicProperty {
         let selections = Dictionary(accounts.map { ($0.id, Set($0.selectedCalendarIDs)) },
                                     uniquingKeysWith: { first, _ in first })
         let visible = blocks.filter { block in
+            if removed.contains(marker(block.id)) { return false }
             guard let key = block.externalEventKey else { return true }
             if removed.contains(key) { return false }
             guard let source = GoogleCalendarEvent.linkedCalendar(key),

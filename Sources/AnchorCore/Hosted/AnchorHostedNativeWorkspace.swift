@@ -1166,6 +1166,11 @@ struct AnchorHostedForegroundRetry {
         return true
     }
 
+    public var calendarBlockIDs: Set<UUID> {
+        guard let rows = try? calendarRows() else { return [] }
+        return Set(rows.compactMap { UUID(uuidString: $0.0.id) })
+    }
+
     public func isCalendarProtected(blockID: UUID) -> Bool {
         (try? calendarRows().contains { $0.0.id == blockID.uuidString.lowercased() }) ?? false
     }

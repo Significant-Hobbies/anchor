@@ -202,15 +202,19 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         replacePreview(source: source, events: retained + events)
     }
 
-    public func preview(day: Date) -> [GoogleCalendarEvent] {
+    func selectedEvents(day: Date) -> [GoogleCalendarEvent] {
         guard let interval = Calendar.current.dateInterval(of: .day, for: day) else { return [] }
         let selectedApple = defaults.data(forKey: Self.appleSelectionKey).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
         let selectedGoogle = Self.loadAccounts(defaults: defaults)
-        let dayEvents = previews.filter { event in
+        return previews.filter { event in
             guard event.start < interval.end, event.end > interval.start else { return false }
             if event.accountID == AppleCalendarStore.account { return selectedApple.contains(event.calendarID) }
             return selectedGoogle.contains { $0.id == event.accountID && $0.selectedCalendarIDs.contains(event.calendarID) }
         }
+    }
+
+    public func preview(day: Date) -> [GoogleCalendarEvent] {
+        let dayEvents = selectedEvents(day: day)
         return Self.uniquePreviews(hostedWorkspace?.unrepresentedCalendarEvents(dayEvents, publisher: publisher) ?? dayEvents)
     }
 
