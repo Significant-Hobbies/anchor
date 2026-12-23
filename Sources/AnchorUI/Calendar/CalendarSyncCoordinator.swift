@@ -310,13 +310,13 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         }
         if let workspace = hostedWorkspace {
             guard !context.hasChanges else { return "Save your planner changes before syncing." }
+            guard batch.identityComplete else {
+                appleStatus = "Calendar identity is ambiguous. Previous entries and previews were kept."
+                return appleStatus
+            }
             mergePreview(source: "apple", events: batch.events, window: window,
                 fetched: [AppleCalendarStore.account: batch.fetched.intersection(selection)])
             guard publish else { return nil }
-            guard batch.identityComplete else {
-                appleStatus = "Calendar identity is ambiguous. Previous shared entries were kept."
-                return appleStatus
-            }
             do {
                 let observed = try await workspace.calendarPublisherStatus()
                 guard isHostedRefreshCurrent(hostedGeneration) else { return nil }

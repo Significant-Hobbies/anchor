@@ -50,6 +50,7 @@ struct CalendarCoordinatorTests {
         var events: [GoogleCalendarEvent] = []
         var available = true
         var beforeRead: (@Sendable () async -> Void)? = nil
+        var identityComplete = true
         func authorize() async throws -> Bool {
             guard available else { throw AppleCalendarError.unavailable }
             return allowed
@@ -59,7 +60,7 @@ struct CalendarCoordinatorTests {
             guard allowed else { throw AppleCalendarError.denied }
             let ids = available ? selection : []
             return AppleCalendarBatch(choices: [.init(id: "home", title: "Home", source: "iCloud")],
-                                      fetched: ids, events: events.filter { ids.contains($0.calendarID) })
+                                      fetched: ids, events: events.filter { ids.contains($0.calendarID) }, identityComplete: identityComplete)
         }
     }
 
@@ -182,6 +183,10 @@ struct CalendarCoordinatorTests {
         coordinator.appleStore = AppleFixture(events: [])
         _ = await coordinator.syncApple(context: context, window: CalendarSyncPolicy.syncWindow(now: today), publish: false)
         #expect(coordinator.preview(day: future) == [later])
+        coordinator.appleStore = AppleFixture(events: [], identityComplete: false)
+        #expect(await coordinator.syncApple(context: context, window: day, publish: false) != nil)
+        #expect(coordinator.preview(day: future) == [later])
+        coordinator.appleStore = AppleFixture(events: [])
         _ = await coordinator.syncApple(context: context, window: day, publish: false)
         #expect(coordinator.preview(day: future).isEmpty)
         #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
