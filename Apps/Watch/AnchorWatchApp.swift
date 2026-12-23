@@ -1,5 +1,6 @@
 import AnchorCore
 import AnchorUI
+import CloudKit
 import SwiftData
 import SwiftUI
 import WatchKit
@@ -8,8 +9,10 @@ import WatchKit
 /// so a session started anywhere is the session you see here.
 @main
 struct AnchorWatchApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var access = makeAnchorAccountAccess(mode: .iCloud)
     @State private var world: AnchorWatchWorld?
+    @State private var hostedTimer: AnchorHostedWatchTimer?
     @State private var authorityDecision: AnchorHostedStartupGate.Decision?
     @State private var authorityTask: Task<Void, Never>?
     @State private var authorityGeneration = UUID()
@@ -24,23 +27,46 @@ struct AnchorWatchApp: App {
                         .task {
                             WKApplication.shared().registerForRemoteNotifications()
                         }
+                } else if let hostedTimer {
+                    HostedWatchRootView(timer: hostedTimer).anchorAppearance()
                 } else {
                     AnchorStartupAuthorityStatus(decision: authorityDecision, retry: startAuthorityCheck)
                 }
             }
             .onChange(of: access.isUnlocked, initial: true) { _, unlocked in
-                if unlocked { startAuthorityCheck() }
-                else {
+                if unlocked, scenePhase == .active { startAuthorityCheck() }
+                else { closeWorlds() }
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active, access.isUnlocked { startAuthorityCheck() }
+                else if phase == .background {
+                    // Recheck the owner-scoped marker BEFORE reopening any
+                    // old Watch CloudKit writer on the next foreground visit.
                     authorityGeneration = UUID()
-                    authorityTask?.cancel(); authorityTask = nil; authorityDecision = nil
+                    authorityTask?.cancel(); authorityTask = nil
                     world = nil
+                    hostedTimer?.suspend()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+                closeWorlds()
+                Task {
+                    await access.refresh()
+                    if scenePhase == .active, access.isUnlocked { startAuthorityCheck() }
                 }
             }
         }
     }
 
+    private func closeWorlds() {
+        authorityGeneration = UUID()
+        authorityTask?.cancel(); authorityTask = nil; authorityDecision = nil
+        world = nil
+        hostedTimer?.suspend(); hostedTimer = nil
+    }
+
     private func startAuthorityCheck() {
-        guard access.isUnlocked, world == nil, authorityTask == nil else { return }
+        guard access.isUnlocked, scenePhase == .active, world == nil, hostedTimer == nil, authorityTask == nil else { return }
         authorityDecision = nil
         let generation = UUID(); authorityGeneration = generation
         authorityTask = Task { @MainActor in
@@ -48,6 +74,15 @@ struct AnchorWatchApp: App {
             guard authorityGeneration == generation, !Task.isCancelled, access.isUnlocked else { return }
             authorityTask = nil; authorityDecision = decision
             if decision == .direct { world = AnchorWatchWorld() }
+            else if decision == .hosted {
+                #if DEBUG
+                if let fixture = ProcessInfo.processInfo.environment["ANCHOR_WATCH_TIMER_FIXTURE"] {
+                    hostedTimer = AnchorHostedWatchTimer.syntheticFixture(fixture)
+                } else { hostedTimer = AnchorHostedWatchTimer() }
+                #else
+                hostedTimer = AnchorHostedWatchTimer()
+                #endif
+            }
         }
     }
 }

@@ -15,34 +15,8 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
 /// direct encrypted iCloud annotation zone stores immutable revisions, while
 /// a local-only copy keeps previous versions recoverable on every replica.
 @MainActor struct AnchorPrivateAnnotations {
-    struct Revision: Codable, Equatable, Sendable {
-        let key: String
-        let id: UUID
-        let modifiedAt: Date
-        let payload: Data?
-        var name: String {
-            AnchorHostedProjection.digest(Data("anchor-private-annotation-v1\n\(id.uuidString.lowercased())".utf8))
-        }
-    }
-    private struct StableDistraction: Codable {
-        let current: LocalDistractionNotes.Content
-        let legacyAlternates: [LocalDistractionNotes.Content]
-        let editionID: UUID?
-        let priorEditionIDs: [UUID]?
-        let isContinuityCopy: Bool?
-        init(_ record: LocalDistractionNotes.Record) {
-            current = record.current
-            legacyAlternates = record.legacyAlternates
-            editionID = record.editionID
-            priorEditionIDs = record.priorEditionIDs?.sorted { $0.uuidString < $1.uuidString }
-            isContinuityCopy = record.isContinuityCopy
-        }
-        var record: LocalDistractionNotes.Record {
-            .init(
-                current: current, legacyAlternates: legacyAlternates, editionID: editionID,
-                priorEditionIDs: priorEditionIDs.map(Set.init), isContinuityCopy: isContinuityCopy)
-        }
-    }
+    typealias Revision = AnchorPrivateAnnotationRevision
+    private typealias StableDistraction = AnchorPrivateDistractionPayload
     private struct GoalNotes: Codable {
         let notes: String
         let keywords: [String]

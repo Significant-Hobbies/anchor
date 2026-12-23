@@ -57,11 +57,7 @@ import SwiftData
     public init() {}
 
     nonisolated static func appleOwnerFingerprint() async throws -> String {
-        let container = CKContainer(identifier: AnchorStore.cloudKitIdentifier)
-        guard try await container.accountStatus() == .available else { throw HostedJournalError.accountMismatch }
-        let owner = try await container.userRecordID()
-        try Task.checkCancellation()
-        return AnchorHostedProjection.digest(Data(owner.recordName.utf8))
+        try await AnchorHostedAppleOwner.fingerprint()
     }
 
     private static var root: URL {

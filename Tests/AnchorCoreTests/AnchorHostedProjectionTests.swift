@@ -103,6 +103,23 @@ import Testing
         #expect(throws: AnchorHostedProjection.Error.activeTimer) { try projection.snapshot() }
     }
 
+    @Test func signedWireEncodesExplicitNullsAndAcceptsLegacyOmissions() throws {
+        let id = UUID().uuidString.lowercased()
+        let row = try AnchorHostedRecord(kind: "actualEntry", id: id, fields: nil)
+        let encoded = try JSONEncoder().encode(row)
+        let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(fields["payload"] is NSNull)
+        let oldRow = try JSONSerialization.data(withJSONObject: ["kind": "actualEntry", "id": id, "sourceModifiedAt": 0])
+        #expect(try JSONDecoder().decode(AnchorHostedRecord.self, from: oldRow) == row)
+
+        let mutation = AnchorHostedReplicaMutation(kind: "actualEntry", id: id, expectedVersion: nil, payload: nil)
+        let mutationFields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(mutation)) as? [String: Any])
+        #expect(mutationFields["expectedVersion"] is NSNull)
+        #expect(mutationFields["payload"] is NSNull)
+        let oldMutation = try JSONSerialization.data(withJSONObject: ["kind": "actualEntry", "id": id])
+        #expect(try JSONDecoder().decode(AnchorHostedReplicaMutation.self, from: oldMutation) == mutation)
+    }
+
     @Test func manifestUsesExactRawUTF8AndStableTimestamp() throws {
         let row = try AnchorHostedRecord(
             kind: "timerState", id: "active",
