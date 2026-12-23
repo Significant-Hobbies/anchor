@@ -220,6 +220,20 @@ import Testing
             link: .unrelated, goals: QuarterGoals(), prior: record, expectedVersion: record.version, date: .now) == nil)
         #expect(try AnchorHostedQuarterAttributions.mutation(source: source, basis: String(repeating: "b", count: 64),
             link: .unrelated, goals: QuarterGoals(), prior: record, expectedVersion: record.version, date: .now) != nil)
+        let rule = AnchorContinuityRecord(id: UUID(), domain: "quarterGoals", key: UUID().uuidString,
+            revision: 1, payload: try AnchorContinuityRecords.encode(QuarterGoals.Edit.rule("synthetic activity", .unrelated)))
+        let manuallyCorrected = QuarterGoals(records: [rule])
+        #expect(manuallyCorrected.isManual(source.title))
+        let correction = try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .review, goals: manuallyCorrected, prior: record, expectedVersion: record.version, date: .now)
+        var correctedFields = try #require(correction)
+        #expect(correctedFields["link"] as? String == "unrelated")
+        correctedFields.removeValue(forKey: "expectedVersion")
+        let corrected = AnchorHostedVersionedRecord(kind: record.kind, id: record.id,
+            payload: String(decoding: try JSONSerialization.data(withJSONObject: correctedFields), as: UTF8.self),
+            version: UUID().uuidString.lowercased(), modifiedAt: 2)
+        #expect(try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .review, goals: manuallyCorrected, prior: corrected, expectedVersion: corrected.version, date: .now) == nil)
     }
 
     @Test func exactAttributionBasisAndPayloadNeverTransmitTitle() throws {

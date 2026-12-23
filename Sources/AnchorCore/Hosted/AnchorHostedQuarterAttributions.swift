@@ -73,8 +73,20 @@ import Foundation
         source: Source, basis: String, link: GoalLink, goals: QuarterGoals, prior: AnchorHostedVersionedRecord?,
         expectedVersion: String?, date: Date
     ) throws -> [String: Any]? {
-        guard try !isCurrent(source: source, basis: basis, prior: prior) else { return nil }
-        var fields = AnchorHostedQuarterGoals.linkFields(link, goals: goals)
+        let effectiveLink = goals.isManual(source.title) ? goals.link(source.title) : link
+        var fields = AnchorHostedQuarterGoals.linkFields(effectiveLink, goals: goals)
+        if try isCurrent(source: source, basis: basis, prior: prior) {
+            // Only a deterministic, explicitly remembered private title rule
+            // may correct a current label. Competing inference guesses never
+            // overwrite a current label for the same source and basis.
+            guard goals.isManual(source.title), let payload = prior?.payload,
+                let previous = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            else { return nil }
+            if fields.allSatisfy({ key, value in
+                guard let old = previous[key] else { return false }
+                return NSDictionary(dictionary: [key: old]) == NSDictionary(dictionary: [key: value])
+            }) { return nil }
+        }
         fields.merge([
             "sourceKind": source.kind, "sourceID": source.id, "sourceVersion": source.version, "basisVersion": basis,
         ]) { current, _ in current }

@@ -247,6 +247,9 @@ struct AnchorHostedForegroundRetry {
             return
         }
         #endif
+        let token = generation
+        await operationTask?.value
+        guard token == generation, !Task.isCancelled, !isBusy else { return }
         await restoreConnection(retry: nil)
     }
 
@@ -940,7 +943,8 @@ struct AnchorHostedForegroundRetry {
                 scanned = offset + 1
                 try Task.checkCancellation()
                 let source = sources[(quarterAttributionCursor + offset) % sources.count]
-                if try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key]) { continue }
+                if !goals.isManual(source.title),
+                    try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key]) { continue }
                 let needsInference = !goals.isEmpty && goals.link(source.title) == .review && !goals.isManual(source.title)
                     && TaggingService.availability.isAvailable
                 if needsInference && quarterSuggestions[source.title] == nil {
@@ -974,6 +978,7 @@ struct AnchorHostedForegroundRetry {
             let current = QuarterGoals(records: try ModelContext(container).fetch(QuarterGoals.descriptor))
             guard current.privateRuleFingerprint == ledger.privateQuarterRuleFingerprint else { return }
             var mutations: [[String: Any]] = []
+            var correctingCurrentManualLabel = false
             for source in selected {
                 guard ledger.version(kind: source.kind, id: source.recordID) == source.version,
                     ledger.version(kind: "quarterActivityAttribution", id: source.key) == expectedVersions[source.key]
@@ -983,6 +988,10 @@ struct AnchorHostedForegroundRetry {
                     source: source, basis: basis, link: link, goals: current, prior: earlier[source.key],
                     expectedVersion: expectedVersions[source.key], date: .now) {
                     mutations.append(fields)
+                    if current.isManual(source.title),
+                        try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key]) {
+                        correctingCurrentManualLabel = true
+                    }
                 }
             }
             guard !mutations.isEmpty else { return }
@@ -992,6 +1001,21 @@ struct AnchorHostedForegroundRetry {
             ]
             await perform(background: true, recoverOnTransient: true) { [self] in
                 guard let replication else { throw WorkspaceError.missingDraft }
+                guard let deviceID = ledger.deviceID, try await client.localDeviceID() == deviceID else {
+                    throw HostedJournalError.nativeAccessDisabled
+                }
+                if correctingCurrentManualLabel {
+                    guard let privateSync else { throw WorkspaceError.missingDraft }
+                    // Do not overwrite a live label using a superseded local
+                    // private rule during the slower private-mirror cadence.
+                    try await privateSync.sync(captureLocalEdits: true)
+                    let verifiedRules = QuarterGoals(records: try ModelContext(container).fetch(QuarterGoals.descriptor))
+                    guard verifiedRules.privateRuleFingerprint == current.privateRuleFingerprint,
+                        !container.mainContext.hasChanges else {
+                        try await synchronizeActive(initial: false)
+                        return
+                    }
+                }
                 let receipt = try await replication.automaticSemantic(.quarterAttribution, arguments: arguments)
                 // A competing replica's definitive CAS is a normal fresh-feed
                 // check, not a user's conflicting edit or a retry of that ID.
@@ -1007,9 +1031,12 @@ struct AnchorHostedForegroundRetry {
         guard let replication, let ledger, let applier, let privateSync, let ownerFingerprint,
             try await Self.appleOwnerFingerprint() == ownerFingerprint
         else { throw HostedJournalError.accountMismatch }
+        guard let replicaDeviceID = ledger.deviceID, try await client.localDeviceID() == replicaDeviceID else {
+            throw HostedJournalError.nativeAccessDisabled
+        }
         let startCursor = ledger.cursor
         let current = try await replication.recover()
-        guard current.state == .active else { throw HostedJournalError.nativeAccessDisabled }
+        guard current.state == .active, try await client.localDeviceID() == replicaDeviceID else { throw HostedJournalError.nativeAccessDisabled }
         guard current.sequence >= ledger.cursor else { throw HostedJournalError.invalidResponse }
         if authority != current { authority = current }
         var targetSequence = max(current.sequence, minimumSequence)

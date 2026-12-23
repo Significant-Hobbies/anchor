@@ -134,6 +134,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     private let url: URL
     private var state: State
     var phase: Phase { state.phase }
+    var deviceID: String? { state.deviceID }
     var epoch: String { state.epoch }
     var cursor: Int64 { state.cursor }
     var stagedCount: Int { state.staged }
