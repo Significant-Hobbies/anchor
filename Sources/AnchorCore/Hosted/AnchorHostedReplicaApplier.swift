@@ -27,7 +27,8 @@ import SwiftData
             "savedTag", "project", "goal", "scheduleTemplate", "focusSession", "distraction", "planBlock",
             "habitCompletion", "dayPlanConfirmation", "preferences", "machineActivityDay", "divergenceEvent",
             "threeThing", "checklistItem", "checklistCheck", "checklistNumber", "actualEntry", "plannerCheckIn",
-            "plannerPreference", "timerState",
+            "plannerPreference", "quarterGoal", "quarterGoalAssignment", "quarterGoalPreference",
+            "quarterActivityAttribution", "routineOccurrenceExclusion", "planRemoval", "timerState",
         ]
         let latest = Dictionary(
             records.map { ($0.key, $0) },
@@ -270,6 +271,14 @@ import SwiftData
                 case "threeThing", "checklistItem", "checklistCheck", "checklistNumber", "actualEntry",
                     "plannerCheckIn", "plannerPreference":
                     try applyContinuity(kind, batch, context: context)
+                case "quarterGoal", "quarterGoalAssignment", "quarterGoalPreference":
+                    try AnchorHostedQuarterGoals.apply(kind: kind, records: batch, context: context)
+                case "quarterActivityAttribution":
+                    // Derived structured labels belong to the hosted ledger.
+                    // The native UI continues to resolve local private rules.
+                    break
+                case "routineOccurrenceExclusion", "planRemoval":
+                    try AnchorHostedOccurrenceExclusions.apply(kind: kind, records: batch, context: context)
                 case "timerState":
                     // Logical timer facts come from the exact session rows.
                     // A private local capture prompt is not materialized here.
@@ -527,17 +536,25 @@ import SwiftData
                         try JSONDecoder().decode(DayLedgerEntry.self, from: $0)
                     }
                     if row.payload == nil {
-                        if let prior, !prior.notes.isEmpty {
-                            try retainPrivate(
-                                key: "actualEntry/" + row.id, payload: Data(prior.notes.utf8), context: context)
+                        if let prior, prior.hasPrivateContent {
+                            if prior.retainedPlanNotes?.isEmpty == false {
+                                try retainPrivate(key: "actualEntryArchive/" + row.id,
+                                                  payload: prior.privateAnnotationPayload(), context: context)
+                            } else {
+                                // Historical recovery entries are literal
+                                // UTF-8, not JSON. Keep that exact format.
+                                try retainPrivate(key: "actualEntry/" + row.id, payload: Data(prior.notes.utf8), context: context)
+                            }
                         }
                         transaction.put(nil, for: key)
                         continue
                     }
                     let f = try Fields(row)
-                    let entry = DayLedgerEntry(
+                    var entry = DayLedgerEntry(
                         id: id, title: try f.string("title"), start: try f.date("start"), end: try f.date("end"),
-                        notes: prior?.notes ?? "", sourcePlanID: try f.optionalUUID("sourcePlanID"))
+                        notes: prior?.notes ?? "", sourcePlanID: try f.optionalUUID("sourcePlanID"),
+                        sourceSessionID: f.values["sourceSessionID"] == nil ? nil : try f.uuid("sourceSessionID"))
+                    entry.retainedPlanNotes = prior?.retainedPlanNotes
                     transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
                     try persistPrivateDeletionProtection(
                         kind: kind, id: row.id, flag: f.optionalBool("privateDeletionProtected"), context: context)

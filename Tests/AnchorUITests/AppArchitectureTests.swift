@@ -115,9 +115,9 @@ struct AppArchitectureTests {
         #expect(macTarget.contains("CFBundleDisplayName: $(PRODUCT_NAME)"))
     }
 
-    @Test("Today, Schedule, Focus, Checklist, and Analysis are first-class destinations")
+    @Test("Today, Schedule, Focus, Checklist, Goals, and Analysis are first-class destinations")
     func checklistNavigation() {
-        #expect(AnchorTab.destinations == [.today, .schedule, .focus, .checklist, .history])
+        #expect(AnchorTab.destinations == [.today, .schedule, .focus, .checklist, .goals, .history])
         #expect(AnchorTab.demoValue("checklist") == .checklist)
         #expect(AnchorTab.demoValue("today") == .today)
         #expect(AnchorTab.demoValue("day") == .schedule)

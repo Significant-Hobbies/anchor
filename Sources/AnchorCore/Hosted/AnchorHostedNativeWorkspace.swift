@@ -30,6 +30,11 @@ import SwiftData
     @ObservationIgnored private var ownerFingerprint: String?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var operationTask: Task<Void, Never>?
+    @ObservationIgnored private var quarterAttributionCursor = 0
+    @ObservationIgnored private var quarterInferenceBasis: String?
+    @ObservationIgnored private var quarterSuggestions: [String: GoalLink] = [:]
+    @ObservationIgnored private var privateAnnotationsReady = false
+    @ObservationIgnored private var refreshingQuarterAttributions = false
 
     private struct IntegrationLink: Codable, Equatable {
         let blockID: UUID
@@ -44,6 +49,7 @@ import SwiftData
         let records: [AnchorHostedRecord]
         let privateRevisions: [AnchorPrivateAnnotations.Revision]
         let integrationLinks: [IntegrationLink]
+        var removalMarkers: [AnchorHostedOccurrenceExclusions.SourceMarker]?
     }
     private struct NativeTerminal: Codable { let epoch: String }
     private enum WorkspaceError: Swift.Error { case sourceNotReady, missingDraft, markerMissing, privateSyncIncomplete }
@@ -92,8 +98,10 @@ import SwiftData
         guard !actuals.hasUnreadableFiles, actuals.legacyAlternates.isEmpty, !checkIns.hasUnreadableFiles,
             checkIns.legacyAlternates.isEmpty
         else { throw WorkspaceError.sourceNotReady }
-        let projection = try AnchorHostedProjection(container: source, storeURL: sourceURL).snapshot()
-        let privateValues = try AnchorPrivateAnnotations(container: source).capture()
+        let sourceProjection = AnchorHostedProjection(container: source, storeURL: sourceURL)
+        try sourceProjection.validateMigrationSourceCoverage()
+        let projection = try sourceProjection.snapshot()
+        let privateValues = try AnchorPrivateAnnotations(container: source).capture(includeQuarterHistory: true)
         let now = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 * 1000).rounded() / 1000)
         let revisions = privateValues.map {
             AnchorPrivateAnnotations.Revision(key: $0.key, id: UUID(), modifiedAt: now, payload: $0.value)
@@ -107,7 +115,8 @@ import SwiftData
         }
         let draft = SourceDraft(
             ownerFingerprint: owner, sourceDeviceID: verifiedDeviceID, sourceURL: sourceURL, records: projection,
-            privateRevisions: revisions, integrationLinks: integrationLinks)
+            privateRevisions: revisions, integrationLinks: integrationLinks,
+            removalMarkers: try AnchorHostedOccurrenceExclusions.sourceMarkers(context: ModelContext(source)))
         guard try await Self.appleOwnerFingerprint() == owner, !source.mainContext.hasChanges else {
             throw WorkspaceError.sourceNotReady
         }
@@ -115,7 +124,8 @@ import SwiftData
         // An overlapping iCloud import between captures is a real source
         // change. Never silently stage the older observation.
         guard try AnchorHostedProjection(container: source, storeURL: sourceURL).snapshot() == projection,
-            try AnchorPrivateAnnotations(container: source).capture() == privateValues
+            try AnchorPrivateAnnotations(container: source).capture(includeQuarterHistory: true) == privateValues,
+            try AnchorHostedOccurrenceExclusions.sourceMarkers(context: ModelContext(source)) == (draft.removalMarkers ?? [])
         else { throw WorkspaceError.sourceNotReady }
         let url = Self.draftURL(owner)
         if FileManager.default.fileExists(atPath: url.path) {
@@ -163,6 +173,8 @@ import SwiftData
                 do {
                     let fixture = try AnchorStore.makeContainer(kind: .inMemory)
                     DemoData.seedIfNeeded(into: fixture.mainContext)
+                    try QuarterGoals.save([QuarterGoal(.learning, outcome: "Synthetic learning outcome", commitment: "Practice weekly")],
+                                          in: fixture)
                     try AnchorContinuityRecords(container: fixture).transaction(in: .hostedTimerState) {
                         $0.put(
                             Data(#"{"activeSessionID":null,"planBlockID":null,"capturePending":false}"#.utf8),
@@ -357,9 +369,14 @@ import SwiftData
         #endif
         guard !isBusy, status == .ready || status == .bootstrapping else { return }
         await perform { [self] in try await synchronizeActive(initial: status != .ready) }
+        await refreshQuarterAttributions()
     }
 
     public func suspend() {
+        privateAnnotationsReady = false
+        quarterAttributionCursor = 0
+        quarterInferenceBasis = nil
+        quarterSuggestions.removeAll()
         generation = UUID()
         operationTask?.cancel()
         status = .suspended
@@ -458,7 +475,7 @@ import SwiftData
                 }
                 if [
                     "delete_plan_block", "delete_time_log", "delete_actual_entry", "save_schedule_template",
-                    "archive_schedule_template", "reconcile_schedule_template",
+                    "archive_schedule_template", "reconcile_schedule_template", "delete_schedule_occurrence",
                 ].contains(action), arguments["preservePrivate"] as? Bool == true {
                     guard let privateSync else { throw WorkspaceError.missingDraft }
                     // The explicit native action is allowed to remove safe
@@ -667,6 +684,53 @@ import SwiftData
     }
     public func version(kind: String, id: String) -> String? { ledger?.version(kind: kind, id: id) }
 
+    /// Exact local replica record versions, indexed by stable item identity.
+    /// Three Things use a day/slot record key and a separate immutable item ID.
+    public func quarterGoalItem(id: UUID) throws -> (kind: String, version: String)? {
+        guard let ledger, let container else { throw HostedJournalError.nativeAccessDisabled }
+        let identity = id.uuidString.lowercased()
+        let matches = try ledger.currentRecords(kinds: ["threeThing", "checklistItem"]).filter { record in
+            if record.kind == "checklistItem" { return record.id == identity }
+            guard let payload = record.payload,
+                  let fields = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            else { throw HostedJournalError.invalidResponse }
+            return fields["thingID"] as? String == identity
+        }
+        guard matches.count <= 1 else { throw HostedJournalError.invalidResponse }
+        let privateText = try AnchorHostedQuarterGoals.privateTextItems(context: ModelContext(container)).contains(id)
+        if privateText {
+            guard matches.isEmpty else { throw HostedJournalError.invalidResponse }
+            return nil
+        }
+        if let match = matches.first { return (match.kind, match.version) }
+        // A new unsynced structured item fails closed.
+        throw HostedJournalError.nativeAccessDisabled
+    }
+
+    public func setQuarterGoalAssignment(itemID: UUID, link: GoalLink?, goals: QuarterGoals) async -> Bool {
+        guard status == .ready, !isBusy, let container else { return false }
+        do {
+            guard let target = try quarterGoalItem(id: itemID) else {
+                let expected: UUID?
+                if case .goal(let pillar) = link { expected = goals.generation(for: pillar) } else { expected = nil }
+                try QuarterGoals.assign(link, to: itemID, in: container, expectedGoalGeneration: expected)
+                return true
+            }
+            let identity = itemID.uuidString.lowercased()
+            let fields = link.map { AnchorHostedQuarterGoals.linkFields($0, goals: goals) }
+                ?? ["link": "automatic", "pillarID": NSNull(), "goalGeneration": NSNull()]
+            var args: [String: Any] = [
+                "action": "set_quarter_goal_assignment", "quarter": "2027Q1",
+                "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                "itemKind": target.kind, "itemID": identity,
+                "expectedVersion": version(kind: "quarterGoalAssignment", id: identity) as Any? ?? NSNull(),
+                "expectedItemVersion": target.version,
+            ]
+            args.merge(fields) { current, _ in current }
+            return await semantic(name: "anchor_hosted_execute", arguments: args, confirmed: true)
+        } catch { return false }
+    }
+
     public func isIntegrationProtected(blockID: UUID) -> Bool {
         guard let container else { return true }
         let key = blockID.uuidString.lowercased()
@@ -678,10 +742,100 @@ import SwiftData
         return protection != "none"
     }
 
+    /// Publish at most one bounded label batch per completed foreground pass.
+    /// No raw title, title hash, rule or note enters the request. Missing
+    /// labels remain explicitly missing until a verified native refresh.
+    private func refreshQuarterAttributions() async {
+        guard !refreshingQuarterAttributions, privateAnnotationsReady, status == .ready, !isBusy,
+            let ledger, let container, let owner = ownerFingerprint else { return }
+        refreshingQuarterAttributions = true
+        defer { refreshingQuarterAttributions = false }
+        let token = generation
+        do {
+            let basis = AnchorHostedQuarterAttributions.basis(
+                ledger.currentRecords(kinds: ["quarterGoal", "quarterGoalPreference", "goal"]))
+            if quarterInferenceBasis != basis {
+                quarterInferenceBasis = basis
+                quarterSuggestions.removeAll()
+                quarterAttributionCursor = 0
+            }
+            let sources = try AnchorHostedQuarterAttributions.sources(
+                ledger.currentRecords(kinds: AnchorHostedQuarterAttributions.sourceKinds.union(["goal"])))
+            guard !sources.isEmpty else { return }
+            let rows = try ModelContext(container).fetch(QuarterGoals.descriptor)
+            let goals = QuarterGoals(records: rows)
+            let earlier = Dictionary(uniqueKeysWithValues:
+                ledger.currentRecords(kinds: ["quarterActivityAttribution"]).map { ($0.id, $0) })
+            let expectedVersions = Dictionary(uniqueKeysWithValues: sources.compactMap { source in
+                ledger.version(kind: "quarterActivityAttribution", id: source.key).map { (source.key, $0) }
+            })
+            var selected: [AnchorHostedQuarterAttributions.Source] = []
+            var inferredOnce = false
+            var scanned = 0
+            let count = min(sources.count, 512)
+            for offset in 0..<count {
+                scanned = offset + 1
+                try Task.checkCancellation()
+                let source = sources[(quarterAttributionCursor + offset) % sources.count]
+                let needsInference = !goals.isEmpty && goals.link(source.title) == .review && !goals.isManual(source.title)
+                    && TaggingService.availability.isAvailable
+                if needsInference && quarterSuggestions[source.title] == nil {
+                    // On-device inference is not part of the ordinary
+                    // sync critical path. Bound each pass and retain its
+                    // ephemeral result for later sources with the same title.
+                    if inferredOnce { continue }
+                    inferredOnce = true
+                    let suggestion = await TaggingService().suggestPillar(title: source.title, goals: goals)
+                    guard self.generation == token, quarterInferenceBasis == basis else { return }
+                    if quarterSuggestions.count >= 4096 { quarterSuggestions.removeAll() }
+                    quarterSuggestions[source.title] = suggestion
+                }
+                let link = goals.resolved(source.title, suggestion: quarterSuggestions[source.title])
+                if try AnchorHostedQuarterAttributions.mutation(
+                    source: source, basis: basis, link: link, goals: goals, prior: earlier[source.key],
+                    expectedVersion: expectedVersions[source.key], date: .now) != nil {
+                    selected.append(source)
+                    if selected.count == 20 { break }
+                }
+                if Task.isCancelled { return }
+            }
+            quarterAttributionCursor = (quarterAttributionCursor + scanned) % sources.count
+            guard !selected.isEmpty, !Task.isCancelled, !isBusy, self.generation == token,
+                status == .ready, privateAnnotationsReady, self.container === container,
+                try await Self.appleOwnerFingerprint() == owner,
+                !Task.isCancelled, !isBusy, self.generation == token, status == .ready, self.container === container,
+                AnchorHostedQuarterAttributions.basis(ledger.currentRecords(kinds: ["quarterGoal", "quarterGoalPreference", "goal"])) == basis
+            else { return }
+            let current = QuarterGoals(records: try ModelContext(container).fetch(QuarterGoals.descriptor))
+            guard current.privateRuleFingerprint == ledger.privateQuarterRuleFingerprint else { return }
+            var mutations: [[String: Any]] = []
+            for source in selected {
+                guard ledger.version(kind: source.kind, id: source.recordID) == source.version,
+                    ledger.version(kind: "quarterActivityAttribution", id: source.key) == expectedVersions[source.key]
+                else { continue }
+                let link = current.resolved(source.title, suggestion: quarterSuggestions[source.title])
+                if let fields = try AnchorHostedQuarterAttributions.mutation(
+                    source: source, basis: basis, link: link, goals: current, prior: earlier[source.key],
+                    expectedVersion: expectedVersions[source.key], date: .now) {
+                    mutations.append(fields)
+                }
+            }
+            guard !mutations.isEmpty else { return }
+            _ = await semantic(name: "anchor_hosted_execute", arguments: [
+                "action": "set_quarter_activity_attributions", "quarter": "2027Q1",
+                "requestId": UUID().uuidString.lowercased(), "confirm": true, "items": mutations,
+            ], confirmed: true)
+        } catch {
+            // Normal journal access remains available; a stale or interrupted
+            // derived-label refresh is retried only after the next verified sync.
+        }
+    }
+
     private func synchronizeActive(initial: Bool) async throws {
         guard let replication, let ledger, let applier, let privateSync, let ownerFingerprint,
             try await Self.appleOwnerFingerprint() == ownerFingerprint
         else { throw HostedJournalError.accountMismatch }
+        privateAnnotationsReady = false
         let current = try await replication.recover()
         guard current.state == .active else { throw HostedJournalError.nativeAccessDisabled }
         authority = current
@@ -715,6 +869,17 @@ import SwiftData
             try Task.checkCancellation()
             let expectedLocal =
                 ledger.bootstrapComplete && ledger.pendingPage == nil ? try projection.snapshot(migrating: false) : nil
+            if let expectedLocal {
+                // A local edit can finish during the earlier awaited commit
+                // or immediately after a page. Flush it against the exact
+                // ledger versions before reserving another incoming page.
+                let lateMutations = try ledger.nativeMutations(snapshot: expectedLocal)
+                if !lateMutations.isEmpty {
+                    _ = try await replication.commit(lateMutations)
+                    more = true
+                    continue
+                }
+            }
             more = try await replication.pullNext(
                 validateBeforeReservation: {
                     if let expectedLocal, try projection.snapshot(migrating: false) != expectedLocal {
@@ -756,12 +921,84 @@ import SwiftData
         guard try await Self.appleOwnerFingerprint() == ownerFingerprint, ledger.bootstrapComplete else {
             throw HostedJournalError.accountMismatch
         }
+        var pendingLocalChanges = false
+        if !privatePending {
+            // Private sync may have completed a local user edit or changed
+            // its conservative private-deletion protection. Do not take
+            // that uncommitted projection as a clean feed baseline.
+            let observedLocal = try projection.snapshot(migrating: false)
+            pendingLocalChanges = try !ledger.nativeMutations(snapshot: observedLocal).isEmpty
+        }
+        if !privatePending, !pendingLocalChanges {
+            let quarterGoals = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
+            let fingerprint = quarterGoals.privateRuleFingerprint
+            if ledger.privateQuarterRuleFingerprint != fingerprint {
+                // A private correction changes the effective review basis
+                // without transmitting the title, rule or fingerprint. A
+                // concurrent preference edit rejects this exact CAS.
+                if quarterGoals.hasPrivateRules || ledger.privateQuarterRuleFingerprint != nil {
+                    do {
+                        var expectedLocal = try projection.snapshot(migrating: false)
+                        let receipt = try await replication.semantic(name: "anchor_hosted_execute", arguments: [
+                            "action": "set_quarter_goal_review", "quarter": "2027Q1", "enabled": quarterGoals.automaticReview,
+                            "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                            "expectedVersion": ledger.version(kind: "quarterGoalPreference", id: "automaticReview") as Any? ?? NSNull(),
+                        ], confirmed: true)
+                        guard try projection.snapshot(migrating: false) == expectedLocal else {
+                            throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                        }
+                        while ledger.cursor < receipt.sequence {
+                            try Task.checkCancellation()
+                            let snapshot = expectedLocal
+                            guard try ledger.nativeMutations(snapshot: snapshot).isEmpty else {
+                                throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                            }
+                            _ = try await replication.pullNext(
+                                validateBeforeReservation: {
+                                    guard try projection.snapshot(migrating: false) == snapshot else {
+                                        throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                                    }
+                                },
+                                apply: { rows in
+                                    _ = try privateAnnotations.captureEdits()
+                                    try applier.apply(rows)
+                                })
+                            expectedLocal = try projection.snapshot(migrating: false)
+                        }
+                        // The ordered receipt is durable. A crash before
+                        // recording this local marker merely repeats an
+                        // invalidation, never replays a user data change.
+                        try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint)
+                    } catch AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                        where ledger.pendingPage == nil && ledger.pendingSemantic == nil
+                    {
+                        // No incoming page has been reserved. Leave the
+                        // local draft visible for the next outbox pass;
+                        // the private basis is not yet acknowledged locally.
+                        pendingLocalChanges = true
+                    } catch let error as HostedJournalError {
+                        if case .server(let code, _) = error, code == "conflict" {
+                            privatePending = true
+                        } else { throw error }
+                    }
+                } else {
+                    try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint)
+                }
+            }
+        }
+        guard try await Self.appleOwnerFingerprint() == ownerFingerprint else { throw HostedJournalError.accountMismatch }
+        try Task.checkCancellation()
+        privateAnnotationsReady = !privatePending && !pendingLocalChanges
         container = applier.container
         status = .ready
         lastSync = Date()
-        message =
-            privatePending
-            ? "Planner and history synced. Private iCloud annotations are awaiting sync." : "Hosted journal is synced."
+        if pendingLocalChanges {
+            message = "Local edits are awaiting hosted sync."
+        } else {
+            message =
+                privatePending
+                ? "Planner and history synced. Private iCloud annotations are awaiting sync." : "Hosted journal is synced."
+        }
     }
 
     /// After closing the mirrored source world, inspect its committed local
@@ -774,8 +1011,10 @@ import SwiftData
         let configuration = ModelConfiguration(
             schema: AnchorStore.schema, url: draft.sourceURL, allowsSave: false, cloudKitDatabase: .none)
         let source = try ModelContainer(for: AnchorStore.schema, configurations: configuration)
-        let projection = try AnchorHostedProjection(container: source, storeURL: draft.sourceURL).snapshot()
-        let privateValues = try AnchorPrivateAnnotations(container: source).capture()
+        let sourceProjection = AnchorHostedProjection(container: source, storeURL: draft.sourceURL)
+        try sourceProjection.validateMigrationSourceCoverage()
+        let projection = try sourceProjection.snapshot()
+        let privateValues = try AnchorPrivateAnnotations(container: source).capture(includeQuarterHistory: true)
         let retained = Dictionary(
             uniqueKeysWithValues: draft.privateRevisions.compactMap { revision in
                 revision.payload.map { (revision.key, $0) }
@@ -788,6 +1027,7 @@ import SwiftData
                 reminderLastSyncedAt: value.reminderLastSyncedAt, externalEventKey: value.externalEventKey)
         }
         guard projection == draft.records, privateValues == retained,
+            try AnchorHostedOccurrenceExclusions.sourceMarkers(context: ModelContext(source)) == (draft.removalMarkers ?? []),
             links.sorted(by: { $0.blockID.uuidString < $1.blockID.uuidString })
                 == draft.integrationLinks.sorted(by: { $0.blockID.uuidString < $1.blockID.uuidString })
         else { throw WorkspaceError.sourceNotReady }

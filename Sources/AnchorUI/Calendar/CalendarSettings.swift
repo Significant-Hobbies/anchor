@@ -3,8 +3,6 @@ import AnchorCore
 import SwiftData
 import SwiftUI
 
-/// The calendar preference group. Accounts and calendar choices are
-/// device-local; the status line always states plainly what the last sync did.
 public struct CalendarSettings: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.modelContext) private var context
@@ -20,30 +18,58 @@ public struct CalendarSettings: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            appleSettings
+            googleSettings
             Divider()
-            Label("Google Calendar", systemImage: "calendar.badge.plus").font(AnchorTypography.sectionTitle)
+            appleSettings
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var googleSettings: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack {
+                Label("Google Calendar", systemImage: "calendar.badge.plus").font(AnchorTypography.sectionTitle)
+                Spacer()
+                if coordinator.isConfigured { connectButton }
+            }
             if let issue = coordinator.connectionIssue {
                 Label(issue, systemImage: "exclamationmark.triangle")
                     .font(.subheadline).foregroundStyle(theme.caution)
             }
-            if !coordinator.isConfigured {
-                Text("Use Apple Calendar above to import your Google events. Direct Google sign-in isn’t enabled in this build.")
-                    .foregroundStyle(theme.textSecondary)
-            } else if coordinator.accounts.isEmpty {
-                Text("Connect Google Calendar to see timed events in the day or week you open.")
-                    .foregroundStyle(theme.textSecondary)
-                connectButton
+            if coordinator.isConfigured {
+                ForEach(coordinator.accounts) { account in
+                    Card(padding: Space.xs) { accountSection(account) }
+                }
                 syncStatus
             } else {
-                syncStatus
-                ForEach(coordinator.accounts) { account in
-                    Card { accountSection(account) }
-                }
-                connectButton
+                Text("Use Google via Apple Calendar.").foregroundStyle(theme.textSecondary)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func calendarRow(_ title: String, detail: String?, selection: Binding<Bool>) -> some View {
+        HStack(spacing: Space.sm) {
+            Text(title).font(.body.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let detail {
+                Text(detail).font(.caption).foregroundStyle(theme.textSecondary)
+                    .multilineTextAlignment(.trailing)
+            }
+            Toggle(title, isOn: selection)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .fixedSize()
+                .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
+        }
+        .accessibilityElement(children: .combine)
+        .padding(.horizontal, Space.sm)
+        #if os(iOS)
+        .frame(minHeight: 44)
+        #else
+        .frame(minHeight: 36)
+        #endif
+        .padding(.vertical, 2)
     }
 
     private var appleSettings: some View {
@@ -57,9 +83,6 @@ public struct CalendarSettings: View {
                         .accessibilityLabel("Refresh Apple Calendar")
                 }
             }
-            Text("Timed events appear in Today and Schedule. Anchor never changes your calendars.")
-                .font(.subheadline).foregroundStyle(theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
             if coordinator.appleChoices.isEmpty {
                 Button {
                     Task { await coordinator.connectApple(context: context) }
@@ -74,7 +97,7 @@ public struct CalendarSettings: View {
                     VStack(spacing: 0) {
                         ForEach(coordinator.appleChoices) { choice in
                             if choice.id != coordinator.appleChoices.first?.id { Divider() }
-                            Toggle(isOn: Binding(
+                            calendarRow(choice.title, detail: choice.source, selection: Binding(
                                 get: { coordinator.appleSelection?.contains(choice.id) == true },
                                 set: { selected in
                                     var ids = coordinator.appleSelection ?? []
@@ -82,15 +105,7 @@ public struct CalendarSettings: View {
                                     coordinator.selectAppleCalendars(ids)
                                     refreshApple()
                                 }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(choice.title).font(.body.weight(.medium))
-                                    Text(choice.source).font(.caption).foregroundStyle(theme.textSecondary)
-                                }
-                                .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .toggleStyle(.switch)
-                            .padding(.horizontal, Space.md).padding(.vertical, Space.sm)
+                            ))
                         }
                     }
                 }
@@ -121,8 +136,8 @@ public struct CalendarSettings: View {
             Task { await coordinator.connect() }
         } label: {
             Label(coordinator.isConnecting ? "Connecting…" :
-                    (coordinator.accounts.isEmpty ? "Connect account" : "Add another account"),
-                  systemImage: "plus")
+                    (coordinator.accounts.isEmpty ? "Connect" : "Add account"), systemImage: "plus")
+                .fixedSize()
         }
         .buttonStyle(.borderless)
         .disabled(coordinator.isConnecting)
@@ -132,7 +147,7 @@ public struct CalendarSettings: View {
     @ViewBuilder private var syncStatus: some View {
         if let status = coordinator.status {
             if coordinator.reconnectAccounts.isEmpty {
-                Text(status).font(.subheadline).foregroundStyle(theme.textSecondary)
+                Text(status).font(.caption).foregroundStyle(theme.textSecondary)
             } else {
                 DisclosureGroup("Sync details") { Text(status).font(.caption).textSelection(.enabled) }
                     .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
@@ -146,17 +161,21 @@ public struct CalendarSettings: View {
     private func accountSection(_ account: ConnectedGoogleAccount) -> some View {
         let calendars = coordinator.availableCalendars[account.id] ?? []
         let ordered = calendars.filter(\.isPrimary) + calendars.filter { !$0.isPrimary }
-        return VStack(alignment: .leading, spacing: Space.sm) {
+        let needsLogin = coordinator.reconnectAccounts.contains(account.id)
+        return VStack(alignment: .leading, spacing: Space.xxs) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(account.displayName.isEmpty ? account.email : account.displayName)
-                        .font(.headline)
-                    if !account.displayName.isEmpty, !account.email.isEmpty,
-                       account.displayName.caseInsensitiveCompare(account.email) != .orderedSame {
-                        Text(account.email).font(.caption).foregroundStyle(theme.textSecondary)
-                    }
+                Text(account.email.isEmpty ? account.displayName : account.email)
+                    .font(.body.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if needsLogin {
+                    Button("Reconnect") { reconnect(account) }
+                        .buttonStyle(QuietButtonStyle(expands: false))
+                        .foregroundStyle(theme.caution)
+                        .fixedSize()
+                        .disabled(coordinator.isConnecting)
+                        .accessibilityLabel("Reconnect \(account.email)")
                 }
-                Spacer()
                 Menu {
                     Button("Reconnect account", systemImage: "person.crop.circle.badge.checkmark") {
                         reconnect(account)
@@ -190,38 +209,22 @@ public struct CalendarSettings: View {
                 .fixedSize()
                 .accessibilityLabel("More actions for \(account.displayName)")
             }
-            if coordinator.reconnectAccounts.contains(account.id) {
-                Label("Sign in again to refresh this account. Existing entries are saved.", systemImage: "exclamationmark.triangle")
-                    .font(AnchorTypography.detail).foregroundStyle(theme.caution)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Reconnect account") { reconnect(account) }
-                    .buttonStyle(QuietButtonStyle(expands: false))
-                    .disabled(coordinator.isConnecting)
-            } else if let issue = coordinator.calendarListIssues[account.id] {
-                Text(issue).font(.subheadline).foregroundStyle(theme.caution)
+            if !needsLogin, let issue = coordinator.calendarListIssues[account.id] {
+                Text(issue).font(.caption).foregroundStyle(theme.caution)
             }
-            if calendars.isEmpty && !coordinator.reconnectAccounts.contains(account.id) {
-                Text("Choose Refresh calendars from the account menu.")
-                    .font(.subheadline).foregroundStyle(theme.textSecondary)
+            if calendars.isEmpty && !needsLogin {
+                Button("Load calendars", systemImage: "arrow.clockwise") {
+                    Task { await coordinator.refreshCalendars(accountID: account.id) }
+                }
+                .buttonStyle(.borderless)
             } else if !calendars.isEmpty {
-                Text("Show in Today").font(.subheadline.weight(.medium)).foregroundStyle(theme.textSecondary)
                 VStack(spacing: 0) {
                     ForEach(ordered) { calendar in
                         if calendar.id != ordered.first?.id { Divider() }
-                        Toggle(isOn: selectionBinding(accountID: account.id, calendarID: calendar.id)) {
-                            HStack(spacing: Space.xs) {
-                                let usesAddress = calendar.isPrimary && calendar.title.caseInsensitiveCompare(account.email) == .orderedSame
-                                Text(usesAddress ? "Primary calendar" : calendar.title)
-                                if calendar.isPrimary && !usesAddress {
-                                    Text("Primary").font(.caption).foregroundStyle(theme.textSecondary)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .frame(minHeight: 40)
-                            .contentShape(Rectangle())
-                        }
-                        .toggleStyle(.switch)
-                        .padding(.horizontal, Space.sm)
+                        let usesAddress = calendar.isPrimary && calendar.title.caseInsensitiveCompare(account.email) == .orderedSame
+                        calendarRow(usesAddress ? "Primary calendar" : calendar.title,
+                                    detail: calendar.isPrimary && !usesAddress ? "Primary" : nil,
+                                    selection: selectionBinding(accountID: account.id, calendarID: calendar.id))
                         .accessibilityIdentifier("anchor.calendar.toggle.\(calendar.id)")
                     }
                 }

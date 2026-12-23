@@ -147,33 +147,38 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         }
     }
 
-    func syncApple(context: ModelContext, window: DateInterval = CalendarSyncPolicy.syncWindow(now: Date())) async {
+    var hasCalendarSelection: Bool {
+        appleSelection?.isEmpty == false || accounts.contains { !$0.selectedCalendarIDs.isEmpty }
+    }
+
+    @discardableResult
+    func syncApple(context: ModelContext, window: DateInterval = CalendarSyncPolicy.syncWindow(now: Date())) async -> String? {
         // Other windows can change this device's selection during a fetch.
         loadAppleSelection()
-        guard let selection = appleSelection, !Task.isCancelled else { return }
+        guard let selection = appleSelection, !Task.isCancelled else { return nil }
         let revision = appleRevision
         let batch: AppleCalendarBatch
         do {
             batch = try await appleStore.read(selection: selection, window: window)
         } catch {
-            guard appleRevision == revision, !Task.isCancelled else { return }
+            guard appleRevision == revision, !Task.isCancelled else { return nil }
             appleChoices = []
             appleStatus = (error as? AppleCalendarError) == .denied
                 ? "Allow calendar access for Anchor in Settings to continue."
                 : "Couldn’t read calendars. Previous entries were kept."
-            return
+            return selection.isEmpty ? nil : appleStatus
         }
         loadAppleSelection()
-        guard appleRevision == revision, !Task.isCancelled else { return }
+        guard appleRevision == revision, !Task.isCancelled else { return nil }
         if appleChoices != batch.choices { appleChoices = batch.choices }
         guard !batch.fetched.isEmpty else {
             appleStatus = batch.choices.isEmpty ? "No calendars available on this device." :
                 (selection.isEmpty ? "Choose a calendar to import its timed events." : "Selected calendars are unavailable. Previous entries were kept.")
-            return
+            return selection.isEmpty ? nil : appleStatus
         }
         guard !context.hasChanges else {
             appleStatus = "Save your planner changes before syncing."
-            return
+            return selection.isEmpty ? nil : appleStatus
         }
         do {
             let blocks = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.externalEventKey != nil }))
@@ -193,9 +198,11 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             appleStatus = batch.fetched == selection
                 ? "Updated \(report.syncedAt.formatted(date: .omitted, time: .shortened))"
                 : "Some calendars are unavailable. Previous entries were kept."
+            return batch.fetched == selection ? nil : appleStatus
         } catch {
             context.rollback()
             appleStatus = "Couldn’t save Apple Calendar events. Try again."
+            return appleStatus
         }
     }
 
@@ -360,8 +367,18 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     /// a rolling import or another window is already in flight.
     @discardableResult
     public func sync(context: ModelContext, window: DateInterval) async -> String? {
-        await syncApple(context: context, window: window)
-        guard isConfigured, !accounts.isEmpty, !Task.isCancelled else { return nil }
+        let appleIssue = await syncApple(context: context, window: window)
+        guard !Task.isCancelled else { return nil }
+        let googleIssue = await syncGoogle(context: context, window: window)
+        let issues = [appleIssue, googleIssue].compactMap { $0 }
+        return issues.isEmpty ? nil : issues.joined(separator: "\n")
+    }
+
+    private func syncGoogle(context: ModelContext, window: DateInterval) async -> String? {
+        guard accounts.contains(where: { !$0.selectedCalendarIDs.isEmpty }) else { return nil }
+        guard isConfigured else {
+            return "Direct Google Calendar sync is unavailable in this build. Select your Google calendars under Apple Calendar."
+        }
         if isSyncing {
             await withCheckedContinuation { syncWaiters.append($0) }
         }

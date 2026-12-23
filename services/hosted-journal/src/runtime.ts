@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { HostedJournalError, JournalCipher, authorityResult, type HostedPrincipal,
   type Owner, type ReplicaAuthorization } from 'significant-hobbies-hub/hosted-journal';
 import { AnchorHostedJournal } from './journal';
-import { kinds } from './policy';
+import { kinds, parsePayload } from './policy';
 import { verifyAnchorGrant, type TestJwks } from './auth0';
+import { quarterReadNames } from './quarter-review';
 
 export type AnchorHostedBindings = {
   HOSTED_JOURNAL_DB?: D1Database;
@@ -26,13 +27,14 @@ const stage=z.strictObject({grant,epoch,requestId:z.uuid(),records:z.array(z.str
 const activate=z.strictObject({grant,epoch,count:z.number().int().min(1).max(20_000),digest:key});
 const commit=z.strictObject({grant,epoch,requestId:z.uuid(),mutations:z.array(z.strictObject({...nativeRecord,expectedVersion:z.uuid().nullable()})).min(1).max(20)});
 const changes=z.strictObject({grant,epoch,cursor:z.number().int().safe().nonnegative(),limit:z.number().int().min(1).max(20)});
-const semantic=z.strictObject({grant,epoch,name:z.enum(['anchor_hosted_execute','anchor_hosted_timer_command','anchor_hosted_get_planner_day']),arguments:z.record(z.string(),z.unknown())});
+const semantic=z.strictObject({grant,epoch,name:z.enum(['anchor_hosted_execute','anchor_hosted_timer_command','anchor_hosted_get_planner_day',...quarterReadNames]),arguments:z.record(z.string(),z.unknown())});
 const terminal=z.strictObject({grant,epoch,confirm:z.literal(true)});
 const authorizeMcp=z.strictObject({grant,epoch,expectedConsentRevision:revision,confirm:z.literal(true)});
 const erase=z.strictObject({grant,epoch,confirm:z.literal(true),sequence:z.number().int().safe().nonnegative(),count:z.number().int().min(0).max(20_000),digest:key});
 const bearer=z.string().min(1).max(16_384);
 const tool=z.strictObject({epoch,consentRevision:revision,authorization:bearer,name:z.enum([
   'anchor_hosted_get_record','anchor_hosted_list_records','anchor_hosted_execute','anchor_hosted_timer_status','anchor_hosted_timer_command','anchor_hosted_get_planner_day','anchor_hosted_get_analytics',
+  ...quarterReadNames,
 ]),arguments:z.record(z.string(),z.unknown())});
 const messages: Record<string,string> = {
   invalid_input:'Invalid hosted Anchor request.',invalid_record:'The record does not match the approved Anchor schema.',
@@ -112,6 +114,10 @@ export class AnchorHostedRuntime {
   stage(principal:HostedPrincipal,raw:unknown) {
     return this.run(principal,false,journal=>{
       const {grant:proof,...input}=parse(stage,raw);
+      for(const record of input.records)if(record.kind==='quarterActivityAttribution'&&record.payload!==null&&
+        parsePayload({...record,kind:'quarterActivityAttribution'})!.sourceVersion!==null) {
+        throw new HostedJournalError('invalid_record',messages.invalid_record!);
+      }
       return journal.replica.stage(principal,input,this.authorization(journal,proof,input.epoch));
     });
   }
@@ -141,6 +147,7 @@ export class AnchorHostedRuntime {
       if(Object.hasOwn(input.arguments,'epoch'))throw new HostedJournalError('invalid_input',messages.invalid_input!);
       const args={...input.arguments,epoch:input.epoch};
       if(input.name==='anchor_hosted_get_planner_day') return journal.getPlannerDay(principal,args,authorize);
+      if(input.name!=='anchor_hosted_execute'&&input.name!=='anchor_hosted_timer_command')return journal.getQuarter(principal,input.name,args,authorize);
       return input.name==='anchor_hosted_timer_command'?journal.timer.execute(principal,args,authorize):journal.execute(principal,args,authorize,true);
     });
   }
@@ -209,6 +216,8 @@ export class AnchorHostedRuntime {
         case 'anchor_hosted_list_records':return journal.list(principal,args,authorize);
         case 'anchor_hosted_get_planner_day':return journal.getPlannerDay(principal,args,authorize);
         case 'anchor_hosted_get_analytics':return journal.getAnalytics(principal,args,authorize);
+        case 'anchor_hosted_get_quarter_goal_review':case 'anchor_hosted_list_quarter_review_items':case 'anchor_hosted_get_category_drift':
+          return journal.getQuarter(principal,input.name,args,authorize);
         case 'anchor_hosted_execute':return journal.execute(principal,args,authorize);
         case 'anchor_hosted_timer_status':
           if(Object.keys(input.arguments).length)throw new HostedJournalError('invalid_input',messages.invalid_input!);

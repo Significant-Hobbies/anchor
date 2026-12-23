@@ -10,12 +10,19 @@ struct CalendarEventRemoval: Identifiable {
     let title: String
 
     let mirrorKey: String?
+    let local: PlanBlockRecord?
 
     @MainActor
     init?(_ block: PlanBlock, context: ModelContext, defaults: UserDefaults = .standard) {
-        guard let key = block.externalEventKey else { return nil }
-        id = key
         title = block.title
+        guard let key = block.externalEventKey else {
+            id = block.id.uuidString
+            local = block.snapshot()
+            mirrorKey = nil
+            return
+        }
+        local = nil
+        id = key
         let start = block.plannedStart
         let query = FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.plannedStart == start && $0.externalEventKey != nil })
         let candidates = CalendarBlockVisibility.filter(
@@ -39,7 +46,19 @@ struct CalendarEventRemovalDialog: ViewModifier {
     func body(content: Content) -> some View {
         content
             .alert(item: $request) { event in
-                Alert(title: Text("Remove this event from Anchor?"),
+                if let block = event.local {
+                    let scope = block.templateID == nil ? "" : " Other dates in the series stay scheduled."
+                    let logged = block.actualStartedAt == nil ? "" : " Recorded time stays in your Review."
+                    return Alert(title: Text("Delete scheduled entry?"),
+                                 message: Text("Delete “\(event.title)” from your schedule?\(scope)\(logged) Focus sessions and separate Done entries stay in History."),
+                                 primaryButton: .destructive(Text("Delete")) {
+                                     do {
+                                         try DayPlanService(context: context).deleteScheduledEntry(block)
+                                         onRemove()
+                                     } catch { failed = true }
+                                 }, secondaryButton: .cancel())
+                }
+                return Alert(title: Text("Remove this event from Anchor?"),
                       message: Text((event.mirrorKey == nil ? "" : "Apple and Google have matching entries. ") + "Anchor will delete “\(event.title)” from your planner, including any entry details and manually logged time. Linked focus sessions stay in History. The event stays in its original calendar, and future imports will skip this occurrence."),
                       primaryButton: .destructive(Text(event.mirrorKey == nil ? "Remove from Anchor" : "Remove both copies from Anchor")) {
                           do {
@@ -51,7 +70,7 @@ struct CalendarEventRemovalDialog: ViewModifier {
             .alert("Couldn’t remove this event", isPresented: $failed) {
                 Button("OK") {}
             } message: {
-                Text("Open the event and try again.")
+                Text("The entry may have changed. Finish any active timer, then reopen the entry and try again.")
             }
     }
 }

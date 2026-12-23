@@ -60,6 +60,35 @@ struct CalendarCoordinatorTests {
         }
     }
 
+    @Test("Schedule refresh reports Apple failures and clears them on a successful retry")
+    func scheduleRefreshFeedback() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let coordinator = makeCoordinator(defaults: freshDefaults(), clientID: "")
+        let window = CalendarSyncPolicy.syncWindow(now: .now)
+        coordinator.selectAppleCalendars(["home"])
+        coordinator.appleStore = AppleFixture(allowed: false)
+        let denied = await coordinator.sync(context: container.mainContext, window: window)
+        #expect(denied?.contains("Allow") == true)
+        coordinator.appleStore = AppleFixture(available: false)
+        let missing = await coordinator.sync(context: container.mainContext, window: window)
+        #expect(missing?.contains("unavailable") == true)
+        coordinator.appleStore = AppleFixture()
+        #expect(await coordinator.sync(context: container.mainContext, window: window) == nil)
+    }
+
+    @Test("Schedule never reports full success if a connected Google calendar cannot sync")
+    func scheduleUnavailableGoogle() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let defaults = freshDefaults()
+        let account = ConnectedGoogleAccount(id: "work", email: "", displayName: "Work", selectedCalendarIDs: ["primary"])
+        try await seedAccount(account, into: defaults, store: InMemoryCredentialStore())
+        let coordinator = makeCoordinator(defaults: defaults, clientID: "")
+        coordinator.selectAppleCalendars(["home"])
+        coordinator.appleStore = AppleFixture()
+        let issue = await coordinator.sync(context: container.mainContext, window: CalendarSyncPolicy.syncWindow(now: .now))
+        #expect(issue?.contains("Google Calendar") == true)
+    }
+
     @Test("Apple access and selection are opt-in even with no Google client")
     func appleOptIn() async throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)

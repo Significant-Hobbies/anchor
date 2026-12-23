@@ -23,8 +23,8 @@ public final class AnchorContinuityRecord {
 }
 
 struct AnchorContinuityRecords {
-    enum Domain: String {
-        case checklist, actuals, checkIns, preferences, threeThings, hostedPrivateRecovery, hostedTimerState, hostedIntegrationProtection, hostedPrivateAnnotations, hostedPrivateDeletionProtection
+    enum Domain: String, CaseIterable {
+        case checklist, actuals, checkIns, preferences, threeThings, hostedPrivateRecovery, hostedTimerState, hostedIntegrationProtection, hostedPrivateAnnotations, hostedPrivateDeletionProtection, quarterGoals
     }
 
     struct Version {
@@ -50,6 +50,8 @@ struct AnchorContinuityRecords {
         var recordKeys: Set<String> { Set(latest.keys) }
 
         func containsVersion(for key: String) -> Bool { latest[key] != nil }
+
+        func version(for key: String) -> Version? { latest[key] }
 
         var legacyAlternates: [Data] {
             migrated.flatMap { key, versions -> [Data] in

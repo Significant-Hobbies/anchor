@@ -28,6 +28,7 @@ struct PlanScreen: View {
     @State private var checkingEntry: PlannerCheckIn?
     @State private var checkInLoadFailed = false
     @State private var periodSyncError: String?
+    @State private var periodUpdated: Date?
     @State private var isLoadingPeriod = false
     @State private var refreshRequest = UUID()
     @Binding private var today: Date
@@ -103,7 +104,8 @@ struct PlanScreen: View {
             block.externalEventKey != nil
                 && block.plannedStart < window.end
                 && block.plannedStart.addingTimeInterval(Double(block.plannedSeconds)) > now
-                && (block.state == .planned || block.state == .inProgress)
+                && (block.state == .planned || block.state == .inProgress
+                    || (block.state == .completed && block.plannedStart > now && block.plannedSeconds < 86_400))
         }
     }
 
@@ -144,19 +146,6 @@ struct PlanScreen: View {
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                if isLoadingPeriod {
-                    Label("Updating calendar events…", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.footnote).foregroundStyle(theme.textSecondary)
-                } else if let periodSyncError {
-                    VStack(alignment: .leading, spacing: Space.xs) {
-                        Label("Calendar sync", systemImage: "exclamationmark.triangle").font(.headline)
-                        Text(periodSyncError).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
-                        HStack {
-                            Button("Retry") { refreshRequest = UUID() }
-                            Button("Manage calendars") { showsCalendars = true }
-                        }
-                    }
-                }
                 if checkInLoadFailed {
                     Label("Some saved check-ins could not be read on this device.", systemImage: "exclamationmark.triangle")
                 }
@@ -174,7 +163,7 @@ struct PlanScreen: View {
                     : visibleBlocks.filter { $0.externalEventKey != nil && $0.plannedStart < dayInterval.end && $0.plannedEnd > dayInterval.start }
                 if showsDayCalendarEvents {
                     if calendarEvents.isEmpty {
-                        Text("No calendar events in this period.").font(.callout).foregroundStyle(theme.textSecondary).id("anchor.calendar.list")
+                        Text(calendarCoordinator?.hasCalendarSelection == true ? "No calendar events in this period." : "Choose calendars to see your events here.").font(.callout).foregroundStyle(theme.textSecondary).id("anchor.calendar.list")
                     } else {
                         upcomingCalendarSection(calendarEvents).id("anchor.calendar.list")
                     }
@@ -229,18 +218,13 @@ struct PlanScreen: View {
                 let status = agendaStatus(recorded: data.recordedIDs) { time in
                     proxy.scrollTo(DayTimetable.hourAnchor(for: time, on: today), anchor: .top)
                 }
+                let controls = calendarControls
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.md) {
                         dateNavigation
                         if Calendar.current.isDateInToday(today) { status.fixedSize(horizontal: true, vertical: false) }
                         Spacer(minLength: 0)
-                        #if os(macOS)
-                        if calendarCoordinator != nil {
-                            Button("Calendars", systemImage: "calendar.badge.clock") { showsCalendars = true }
-                                .buttonStyle(QuietButtonStyle(expands: false))
-                                .fixedSize()
-                        }
-                        #endif
+                        controls.fixedSize(horizontal: true, vertical: false)
                         calendarOptions(data)
                     }
                     VStack(alignment: .leading, spacing: Space.xxs) {
@@ -249,7 +233,21 @@ struct PlanScreen: View {
                             Spacer(minLength: 0)
                             calendarOptions(data)
                         }
-                        if Calendar.current.isDateInToday(today) { status }
+                        if Calendar.current.isDateInToday(today) {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: Space.md) {
+                                    status.fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 0)
+                                    controls.fixedSize(horizontal: true, vertical: false)
+                                }
+                                VStack(alignment: .leading, spacing: Space.xxs) {
+                                    status
+                                    controls
+                                }
+                            }
+                        } else {
+                            controls
+                        }
                     }
                 }
                 HStack(spacing: Space.xxs) {
@@ -315,6 +313,7 @@ struct PlanScreen: View {
         }
         .onChange(of: showsDayCalendarEvents) { _, showsList in
             if showsList { proxy.scrollTo("anchor.calendar.list", anchor: .top) }
+            else { recenterDay += 1 }
         }
         .onChange(of: showsDayCalendarEvents) { showsAllCalendarEvents = false }
         .onChange(of: today) { _, _ in showsAllCalendarEvents = false }
@@ -333,13 +332,8 @@ struct PlanScreen: View {
             if let calendarCoordinator {
                 NavigationStack {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: Space.sm) {
-                            Button(showsDayCalendarEvents ? "Hide event list" : "View event list") {
-                                showsCalendars = false
-                                showsDayCalendarEvents.toggle()
-                            }.accessibilityIdentifier("anchor.today.show-calendar-events")
-                            CalendarSettings(coordinator: calendarCoordinator, inSheet: true, visibleInterval: calendarImportInterval)
-                        }.padding(Space.lg)
+                        CalendarSettings(coordinator: calendarCoordinator, inSheet: true, visibleInterval: calendarImportInterval)
+                            .padding(Space.md)
                     }
                         .background(theme.canvas)
                         .navigationTitle("Calendars")
@@ -347,6 +341,12 @@ struct PlanScreen: View {
                         .navigationBarTitleDisplayMode(.inline)
                         #endif
                         .toolbar {
+                            ToolbarItem(placement: .navigation) {
+                                Button(showsDayCalendarEvents ? "Hide events" : "Events") {
+                                    showsCalendars = false
+                                    showsDayCalendarEvents.toggle()
+                                }.accessibilityIdentifier("anchor.today.show-calendar-events")
+                            }
                             ToolbarItem(placement: .confirmationAction) {
                                 Button("Done") { showsCalendars = false }
                             }
@@ -383,7 +383,8 @@ struct PlanScreen: View {
         .task(id: PeriodRequest(interval: calendarImportInterval, refresh: refreshRequest)) {
             refresh()
             periodSyncError = nil
-            guard let calendarCoordinator, calendarCoordinator.appleSelection != nil || !calendarCoordinator.accounts.isEmpty else {
+            periodUpdated = nil
+            guard let calendarCoordinator, calendarCoordinator.hasCalendarSelection else {
                 isLoadingPeriod = false
                 return
             }
@@ -391,6 +392,8 @@ struct PlanScreen: View {
             let error = await calendarCoordinator.sync(context: context, window: calendarImportInterval)
             guard !Task.isCancelled else { return }
             periodSyncError = error
+            if error == nil { periodUpdated = Date() }
+            calendarReferenceTime = Date()
             isLoadingPeriod = false
         }
         .sheet(item: $advancedDraft) { draft in
@@ -520,6 +523,16 @@ struct PlanScreen: View {
     private func blockEditor(_ block: PlanBlock) -> some View {
         PlanBlockEditor(initialDay: block.plannedStart, block: block) { refresh() }
             .anchorTheme()
+    }
+
+    @ViewBuilder private var calendarControls: some View {
+        if let calendarCoordinator {
+            ScheduleCalendarControls(
+                coordinator: calendarCoordinator, showsEvents: $showsDayCalendarEvents,
+                showsCalendars: $showsCalendars, syncing: isLoadingPeriod,
+                updated: periodUpdated, issue: periodSyncError
+            ) { refreshRequest = UUID() }
+        }
     }
 
     private func upcomingCalendarSection(_ events: [PlanBlock]) -> some View {
