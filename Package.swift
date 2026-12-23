@@ -18,7 +18,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/sass-maker/ui-library", exact: "0.1.36"),
-        .package(url: "https://github.com/Significant-Hobbies/significanthobbies", revision: "dbe7c4c77506149756ba0a1632c830cc2127c772"),
+        .package(url: "https://github.com/Significant-Hobbies/significanthobbies", revision: "7e5415e21847db92b8598aca0ee22b27757933ab"),
     ],
     targets: [
         .target(
