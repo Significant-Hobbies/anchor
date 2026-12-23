@@ -23,13 +23,17 @@ private actor WatchTimerTransportFixture: AnchorWatchHostedTransport {
     private var disabled = false
     private var revoked = false
     private var forgotten = false
+    private var rejectStatusOnly = false
 
     func localIdentityStatus() async throws -> HostedJournalIdentityStatus {
         forgotten ? .notEnrolled : disabled ? .disabled : .enrolled
     }
+    func localIdentityRetired() async throws -> Bool { revoked && disabled }
     func localDeviceID() async throws -> String? { device }
     func authority() async throws -> HostedJournalAuthority {
-        try JSONDecoder().decode(HostedJournalAuthority.self, from: JSONSerialization.data(withJSONObject: [
+        if rejectStatusOnly { rejectStatusOnly = false; throw HostedJournalError.server(code: "invalid_device", status: 403) }
+        if revoked { disabled = true }
+        return try JSONDecoder().decode(HostedJournalAuthority.self, from: JSONSerialization.data(withJSONObject: [
             "epoch": epoch, "consentRevision": 1, "state": "active", "sequence": 1,
             "mcpAllowed": true, "nativeAllowed": !revoked, "nativeRevision": 1,
         ]))
@@ -43,7 +47,8 @@ private actor WatchTimerTransportFixture: AnchorWatchHostedTransport {
         forgotten = true
     }
     func failNextRevoke() { failRevoke = true }
-    func remoteRevoke() { disabled = true; revoked = true }
+    func remoteRevoke() { revoked = true }
+    func rejectNextStatusWithoutRetirement() { rejectStatusOnly = true }
     func replaceSession() {
         sessionID = UUID().uuidString.lowercased(); sessionVersion = UUID().uuidString.lowercased()
         timerVersion = UUID().uuidString.lowercased(); sessionState = "running"; capturePending = false
@@ -247,6 +252,10 @@ private actor WatchPrivateNotesFixture {
         #expect(timer.state == .unavailable)
         #expect(try AnchorWatchTimerOutbox.retained(in: root, owner: owner).first?.pending == pending)
         #expect(await privateNotes.delivered.isEmpty)
+        await transport.rejectNextStatusWithoutRetirement()
+        await timer.restore()
+        #expect(timer.state == .unavailable)
+        #expect(try AnchorWatchTimerOutbox.retained(in: root, owner: owner).first?.pending == pending)
         // Restart-grade restore must distinguish local disable from confirmed
         // remote retirement, and not make the key forgettable prematurely.
         let restored = AnchorHostedWatchTimer(transport: transport, ownerProof: { String(repeating: "a", count: 64) },
@@ -278,6 +287,7 @@ private actor WatchPrivateNotesFixture {
         await transport.loseNextCapture()
         #expect(await !timer.capture(note: "PRIVATE_REMOTE_REVOCATION"))
         await transport.remoteRevoke()
+        #expect(try await transport.localIdentityStatus() == .enrolled)
         await timer.restore()
         #expect(timer.state == .retired)
         #expect(try AnchorWatchTimerOutbox.retained(in: root, owner: owner).first?.pending == nil)

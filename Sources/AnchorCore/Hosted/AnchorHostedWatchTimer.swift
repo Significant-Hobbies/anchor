@@ -6,6 +6,7 @@ import Observation
 /// opens the hosted planner replica or the old writable CloudKit journal.
 protocol AnchorWatchHostedTransport: Sendable {
     func localIdentityStatus() async throws -> HostedJournalIdentityStatus
+    func localIdentityRetired() async throws -> Bool
     func localDeviceID() async throws -> String?
     func authority() async throws -> HostedJournalAuthority
     func joinActiveReplica(ticket: String, beforeFinish: @escaping @Sendable (String) async throws -> Void) async throws -> HostedJournalAuthority
@@ -22,6 +23,7 @@ extension HostedJournalClient: AnchorWatchHostedTransport {
 #if DEBUG
 private actor SyntheticWatchHostedTransport: AnchorWatchHostedTransport {
     func localIdentityStatus() async throws -> HostedJournalIdentityStatus { .notEnrolled }
+    func localIdentityRetired() async throws -> Bool { false }
     func localDeviceID() async throws -> String? { nil }
     func authority() async throws -> HostedJournalAuthority { throw HostedJournalError.serviceUnavailable }
     func joinActiveReplica(ticket: String, beforeFinish: @escaping @Sendable (String) async throws -> Void) async throws -> HostedJournalAuthority {
@@ -412,35 +414,44 @@ enum AnchorWatchTimerWire {
         #endif
         await perform {
             let fingerprint = try await self.ownerProof()
-            switch try await self.transport.localIdentityStatus() {
-            case .notEnrolled: self.state = .needsEnrollment; self.message = "Add this Watch in ChatGPT."; return
-            case .disabled:
-                // The SDK disables the signer locally before submitting a
-                // revoke. Only a definitive server receipt may retire the
-                // exact pending timer request; a network failure cannot.
-                guard let id = try await self.transport.localDeviceID(), try await self.ownerProof() == fingerprint else {
-                    throw HostedJournalError.accountMismatch
-                }
-                try Task.checkCancellation()
-                self.owner = fingerprint; self.deviceID = id
-                do {
-                    let current = try await self.transport.authority()
-                    guard current.isValid else { throw HostedJournalError.invalidResponse }
-                    try await self.requireOwner()
-                    self.epoch = current.epoch
-                    if current.nativeAllowed && current.state != .cancelled {
-                        self.state = .unavailable
-                        self.message = "Watch access is disabled locally. Finish disconnecting when online."
-                        return
-                    }
-                } catch let error as HostedJournalError {
-                    guard case .server(code: "invalid_device", _) = error else { throw error }
-                }
+            let identity = try await self.transport.localIdentityStatus()
+            if identity == .notEnrolled {
+                self.state = .needsEnrollment; self.message = "Add this Watch in ChatGPT."; return
+            }
+            guard let id = try await self.transport.localDeviceID(), try await self.ownerProof() == fingerprint else {
+                throw HostedJournalError.accountMismatch
+            }
+            try Task.checkCancellation()
+            self.owner = fingerprint; self.deviceID = id
+            if try await self.transport.localIdentityRetired() {
                 try await self.finishRetirement()
                 return
-            case .enrolled, .pendingEnrollment: break
             }
-            try await self.open(try await self.transport.authority(), fingerprint: fingerprint)
+            let current: HostedJournalAuthority
+            do { current = try await self.transport.authority() }
+            catch {
+                // The SDK records terminal retirement only after an exact
+                // trusted status challenge or receipt. A signed-action
+                // invalid_device error alone cannot dispose of pending work.
+                if try await self.transport.localIdentityRetired() {
+                    try await self.finishRetirement()
+                    return
+                }
+                throw error
+            }
+            try await self.requireOwner()
+            guard current.isValid else { throw HostedJournalError.invalidResponse }
+            if try await self.transport.localIdentityRetired() {
+                try await self.finishRetirement()
+                return
+            }
+            self.epoch = current.epoch
+            if try await self.transport.localIdentityStatus() == .disabled {
+                self.state = .unavailable
+                self.message = "Watch access is disabled locally. Finish disconnecting when online."
+                return
+            }
+            try await self.open(current, fingerprint: fingerprint)
         }
     }
 
@@ -661,7 +672,10 @@ enum AnchorWatchTimerWire {
 
     private func finishRetirement() async throws {
         try await requireOwner()
-        guard let owner, let deviceID else { throw HostedJournalError.accountMismatch }
+        guard let owner, let deviceID, try await transport.localIdentityRetired() else {
+            throw HostedJournalError.enrollmentPending
+        }
+        try Task.checkCancellation()
         let boxes = try AnchorWatchTimerOutbox.retained(in: location, owner: owner)
         // A confirmed revocation makes any unresolved exact request
         // unrecoverable through this signer. Retain private text locally
