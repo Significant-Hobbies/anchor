@@ -178,9 +178,31 @@ enum AnchorHostedPrivateDeletionProtection: String, Codable {
                     try AnchorHostedRecord(kind: "plannerPreference", id: setting.rawValue, fields: ["value": value]))
             }
         }
+        if migrating {
+            // A newly introduced encrypted continuity domain must be
+            // classified explicitly before any source can be frozen.
+            let known = Set(AnchorContinuityRecords.Domain.allCases.map(\.rawValue))
+            guard try context.fetch(FetchDescriptor<AnchorContinuityRecord>()).allSatisfy({ known.contains($0.domain) }) else {
+                throw Error.invalidSource
+            }
+            rows += try AnchorHostedQuarterGoals.safeProjection(context: context, records: rows)
+            let exclusions = try AnchorHostedOccurrenceExclusions.projection(context: context)
+            let removed = Set(exclusions.filter { $0.kind == "planRemoval" }.map(\.id))
+            guard rows.filter({ $0.kind == "planBlock" }).allSatisfy({ !removed.contains($0.id) }) else {
+                throw Error.invalidSource
+            }
+            rows += exclusions
+        }
         guard rows.count <= 20_000 else { throw Error.tooManyRecords }
         guard Set(rows.map { $0.kind + "\t" + $0.id }).count == rows.count else { throw Error.duplicateIdentity }
         return rows.sorted { ($0.kind, $0.id) < ($1.kind, $1.id) }
+    }
+
+    func validateMigrationSourceCoverage() throws {
+        let permitted: Set<String> = ["checklist", "actuals", "checkIns", "preferences", "threeThings", "quarterGoals"]
+        guard try ModelContext(container).fetch(FetchDescriptor<AnchorContinuityRecord>()).allSatisfy({ permitted.contains($0.domain) }) else {
+            throw Error.invalidSource
+        }
     }
 
     static func fields(_ row: [String: Any]) throws -> [String: Any] {

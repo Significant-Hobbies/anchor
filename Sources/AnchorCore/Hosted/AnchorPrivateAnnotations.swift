@@ -68,7 +68,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
 
     /// The caller verifies source private-note recovery before snapshotting.
     /// An absent parent does not mean its private annotation was deleted.
-    func capture() throws -> [String: Data] {
+    func capture(includeQuarterHistory: Bool = false) throws -> [String: Data] {
         let context = ModelContext(container)
         var values: [String: Data] = [:]
         func add<T: Encodable>(_ key: String, _ value: T) throws {
@@ -169,6 +169,9 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                 }
             }
         }
+        for row in try AnchorHostedQuarterGoals.privateRows(context: context, includeHistory: includeQuarterHistory) {
+            try add("quarterGoals/" + row.id.uuidString, row)
+        }
         return values
     }
 
@@ -224,6 +227,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
             let value = try decoder.decode(Profile.self, from: payload)
             return value.patterns.isEmpty && value.directions.isEmpty
         case "checklist": return try decoder.decode(PrivateChecklistPayload.self, from: payload).value == nil
+        case "quarterGoals": return false
         default: throw AnchorHostedProjection.Error.invalidSource
         }
     }
@@ -421,6 +425,10 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                 title = "Personal patterns"
                 let value = try decoder.decode(Profile.self, from: bytes)
                 pieces = value.patterns + value.directions
+            case "quarterGoals":
+                title = "Private goal continuity"
+                let row = try decoder.decode(AnchorHostedQuarterGoals.PrivateRow.self, from: bytes)
+                pieces = row.originalPayload.map { [String(decoding: $0, as: UTF8.self)] } ?? []
             case "checklist":
                 title = "Private checklist entry"
                 let value = try decoder.decode(PrivateChecklistPayload.self, from: bytes).value
@@ -604,6 +612,13 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                     transaction.put(value, for: native)
                 }
             }
+            let quarterRows = try latest.compactMap { key, revision -> AnchorHostedQuarterGoals.PrivateRow? in
+                guard key.hasPrefix("quarterGoals/"), let bytes = revision.payload else { return nil }
+                let row = try decoder.decode(AnchorHostedQuarterGoals.PrivateRow.self, from: bytes)
+                guard key == "quarterGoals/" + row.id.uuidString else { throw AnchorHostedProjection.Error.invalidSource }
+                return row
+            }
+            try AnchorHostedQuarterGoals.applyPrivateRows(quarterRows, context: context)
             if context.hasChanges {
                 try context.save()
                 if latest.keys.contains(where: { $0.hasPrefix("checklist/") }) {

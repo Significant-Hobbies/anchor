@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftData
 
@@ -28,12 +29,15 @@ public struct QuarterGoal: Codable, Equatable, Sendable {
     public var title: String { name ?? (Pillar.presets.contains(pillar) ? pillar.rawValue : "") }
     public var outcome: String
     public var commitment: String
+    /// Stable identity for a goal lifecycle, independent of content revisions.
+    public var generation: UUID?
 
-    public init(_ pillar: Pillar, name: String? = nil, outcome: String = "", commitment: String = "") {
+    public init(_ pillar: Pillar, name: String? = nil, outcome: String = "", commitment: String = "", generation: UUID? = nil) {
         self.pillar = pillar
         self.name = name
         self.outcome = outcome
         self.commitment = commitment
+        self.generation = generation
     }
 }
 
@@ -52,17 +56,22 @@ public enum GoalLink: Codable, Hashable, Sendable {
 /// Activity titles stay inside encrypted payloads. A correction is a rule for
 /// the same title, never a blanket assignment for a whole calendar or category.
 public struct QuarterGoals: Sendable {
-    private enum Edit: Codable {
+    enum Edit: Codable {
         case automatic(Bool)
         case goal(QuarterGoal)
-        case rule(String, GoalLink)
-        case item(UUID, GoalLink)
+        case rule(String, GoalLink, generation: UUID? = nil)
+        case item(UUID, GoalLink, generation: UUID? = nil)
     }
 
     public private(set) var automaticReview = true
     private var goals: [Pillar: QuarterGoal] = [:]
-    private var items: [UUID: GoalLink] = [:]
-    private var rules: [String: GoalLink] = [:]
+    private struct BoundLink: Sendable {
+        let link: GoalLink
+        let generation: UUID?
+    }
+    private var generations: [Pillar: UUID] = [:]
+    private var items: [UUID: BoundLink] = [:]
+    private var rules: [String: BoundLink] = [:]
     public init() {}
 
     public static var descriptor: FetchDescriptor<AnchorContinuityRecord> {
@@ -77,17 +86,41 @@ public struct QuarterGoals: Sendable {
                                                           revision: row.revision, payload: row.payload)
             if latest[row.key]?.precedes(version) != false { latest[row.key] = version }
         }
+        var ruleCandidates: [String: [BoundLink]] = [:]
         for key in latest.keys.sorted() {
             guard let payload = latest[key]?.payload,
                   let edit = try? JSONDecoder().decode(Edit.self, from: payload) else { continue }
             switch edit {
             case .automatic(let enabled): automaticReview = enabled
-            case .goal(let goal): goals[goal.pillar] = goal
-            case .rule(let name, let link): rules[name] = link
-            case .item(let id, let link): items[id] = link
+            case .goal(let goal):
+                goals[goal.pillar] = goal
+                generations[goal.pillar] = goal.generation ?? Self.lineage(key: key, generation: latest[key]?.generation ?? 0)
+            case .rule(let name, let link, let generation): ruleCandidates[name, default: []].append(BoundLink(link: link, generation: generation))
+            case .item(let id, let link, let generation): items[id] = BoundLink(link: link, generation: generation)
             }
         }
+        for (name, candidates) in ruleCandidates {
+            // A stale generation cannot mask a current concurrent rule.
+            rules[name] = candidates.last(where: { active($0) != nil })
+        }
     }
+
+    /// Local-only fingerprint. The hosted service receives only a versioned
+    /// preference rewrite on a change, never this digest or a title/rule.
+    var privateRuleFingerprint: String {
+        let values = rules.keys.sorted().compactMap { name -> Data? in
+            guard let bound = rules[name] else { return nil }
+            return try? AnchorContinuityRecords.encode(Edit.rule(name, bound.link, generation: bound.generation))
+        }
+        var bytes = Data()
+        for value in values {
+            bytes.append(value)
+            bytes.append(0x0a)
+        }
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    var hasPrivateRules: Bool { !rules.isEmpty }
 
     public var pillars: [Pillar] {
         let custom = goals.keys.filter { !Pillar.presets.contains($0) }.sorted {
@@ -111,9 +144,9 @@ public struct QuarterGoals: Sendable {
 
     public enum EditError: Error { case changed, duplicate, invalid }
 
-    private static func key(_ pillar: Pillar) -> String { "2027Q1." + pillar.rawValue }
+    static func key(_ pillar: Pillar) -> String { "2027Q1." + pillar.rawValue }
 
-    private static func existing(_ data: Data?) throws -> QuarterGoal? {
+    static func existing(_ data: Data?) throws -> QuarterGoal? {
         guard let data else { return nil }
         guard case .goal(let goal) = try JSONDecoder().decode(Edit.self, from: data) else { throw EditError.invalid }
         return goal
@@ -135,7 +168,9 @@ public struct QuarterGoals: Sendable {
             let key = key(goal.pillar)
             guard try existing(tx.payloads[key]) == previous else { throw EditError.changed }
             try validate(goal, in: tx)
-            tx.put(try AnchorContinuityRecords.encode(Edit.goal(goal)), for: key)
+            var saved = goal
+            saved.generation = previous?.generation
+            tx.put(try AnchorContinuityRecords.encode(Edit.goal(saved)), for: key)
         }
     }
 
@@ -146,7 +181,7 @@ public struct QuarterGoals: Sendable {
             guard try existing(tx.payloads[key]) == goal else { throw EditError.changed }
             for (id, data) in tx.payloads {
                 switch try JSONDecoder().decode(Edit.self, from: data) {
-                case .rule(_, .goal(let pillar)), .item(_, .goal(let pillar)):
+                case .rule(_, .goal(let pillar), _), .item(_, .goal(let pillar), _):
                     if pillar == goal.pillar { tx.put(nil, for: id) }
                 default: break
                 }
@@ -162,7 +197,10 @@ public struct QuarterGoals: Sendable {
             }
             for goal in goals {
                 try validate(goal, in: tx)
-                tx.put(try AnchorContinuityRecords.encode(Edit.goal(goal)), for: key(goal.pillar))
+                let key = key(goal.pillar)
+                var saved = goal
+                saved.generation = try existing(tx.payloads[key])?.generation
+                tx.put(try AnchorContinuityRecords.encode(Edit.goal(saved)), for: key)
             }
         }
     }
@@ -174,28 +212,64 @@ public struct QuarterGoals: Sendable {
         return link
     }
 
+    /// Legacy links have no generation and are valid in the original iCloud
+    /// lineage. Migrated/private mirror links always carry a bound generation.
+    private func active(_ bound: BoundLink?) -> GoalLink? {
+        guard let bound else { return nil }
+        if case .goal(let pillar) = bound.link,
+           let generation = bound.generation, generations[pillar] != generation { return nil }
+        return active(bound.link)
+    }
+
+    public func generation(for pillar: Pillar) -> UUID? { generations[pillar] }
+
     public func assignment(for id: UUID) -> GoalLink? { active(items[id]) }
 
-    public static func assign(_ link: GoalLink?, to id: UUID, in container: ModelContainer) throws {
+    static func lineage(key: String, generation: Int64) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data("anchor-quarter-goal-generation-v1\n\(key)\n\(generation)".utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0f) | 0x50
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
+    private static func boundGeneration(_ link: GoalLink, in tx: AnchorContinuityRecords.Transaction) throws -> UUID? {
+        guard case .goal(let pillar) = link else { return nil }
+        let key = key(pillar)
+        guard let version = tx.version(for: key), let goal = try existing(version.payload) else { throw EditError.changed }
+        return goal.generation ?? lineage(key: key, generation: version.generation)
+    }
+
+    public static func assign(_ link: GoalLink?, to id: UUID, in container: ModelContainer, expectedGoalGeneration: UUID? = nil) throws {
         let key = "item." + id.uuidString
-        try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals, keys: [key]) { tx in
-            tx.put(try link.map { try AnchorContinuityRecords.encode(Edit.item(id, $0)) }, for: key)
+        try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals) { tx in
+            let data = try link.map { link in
+                let generation = try boundGeneration(link, in: tx)
+                if let expectedGoalGeneration, generation != expectedGoalGeneration { throw EditError.changed }
+                return try AnchorContinuityRecords.encode(Edit.item(id, link, generation: generation))
+            }
+            tx.put(data, for: key)
         }
     }
 
-    public static func correct(_ title: String, to link: GoalLink?, clearingOverride item: UUID? = nil, in container: ModelContainer) throws {
+    public static func correct(_ title: String, to link: GoalLink?, clearingOverride item: UUID? = nil, in container: ModelContainer, expectedGoalGeneration: UUID? = nil) throws {
         let name = normalize(title)
         guard !name.isEmpty else { return }
         try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals) { tx in
             if let item { tx.put(nil, for: "item." + item.uuidString) }
             var keys = tx.payloads.compactMap { key, data -> String? in
-                guard case .rule(let value, _) = try? JSONDecoder().decode(Edit.self, from: data),
+                guard case .rule(let value, _, _) = try? JSONDecoder().decode(Edit.self, from: data),
                       value == name else { return nil }
                 return key
             }.sorted()
             let key = keys.popLast() ?? UUID().uuidString
             for duplicate in keys { tx.put(nil, for: duplicate) }
-            tx.put(try link.map { try AnchorContinuityRecords.encode(Edit.rule(name, $0)) }, for: key)
+            let data = try link.map { link in
+                let generation = try boundGeneration(link, in: tx)
+                if let expectedGoalGeneration, generation != expectedGoalGeneration { throw EditError.changed }
+                return try AnchorContinuityRecords.encode(Edit.rule(name, link, generation: generation))
+            }
+            tx.put(data, for: key)
         }
     }
 

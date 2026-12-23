@@ -47,6 +47,7 @@ import UniformTypeIdentifiers
 extension EnvironmentValues {
     @Entry var goalSuggestions: GoalSuggestions?
     @Entry var quarterGoals = QuarterGoals()
+    @Entry var hostedGoalsWorkspace: AnchorHostedNativeWorkspace?
 }
 
 extension Pillar {
@@ -119,6 +120,7 @@ struct GoalBadge: View {
 }
 
 struct GoalItemMenu: View {
+    @Environment(\.hostedGoalsWorkspace) private var hosted
     @Environment(\.modelContext) private var context
     @Environment(\.quarterGoals) private var goals
     @State private var failed = false
@@ -161,14 +163,34 @@ struct GoalItemMenu: View {
     }
 
     private func remember(_ link: GoalLink?) {
-        do { try QuarterGoals.correct(title, to: link, clearingOverride: link == nil ? nil : itemID, in: context.container) }
-        catch { failed = true }
+        if let hosted {
+            // Remember the correction privately before attempting to clear
+            // a hosted override. A network rejection leaves that override
+            // in place and the user can retry without losing the rule.
+            do {
+                let generation: UUID?
+                if case .goal(let pillar) = link { generation = goals.generation(for: pillar) } else { generation = nil }
+                try QuarterGoals.correct(title, to: link, in: context.container, expectedGoalGeneration: generation)
+            } catch { failed = true; return }
+            Task {
+                if link != nil, goals.assignment(for: itemID) != nil,
+                   !(await hosted.setQuarterGoalAssignment(itemID: itemID, link: nil, goals: goals)) { failed = true }
+                await hosted.syncNow()
+            }
+        } else {
+            do { try QuarterGoals.correct(title, to: link, clearingOverride: link == nil ? nil : itemID, in: context.container) }
+            catch { failed = true }
+        }
     }
 
     private func choice(_ link: GoalLink?) -> some View {
         Button {
-            do { try QuarterGoals.assign(link, to: itemID, in: context.container) }
-            catch { failed = true }
+            if let hosted {
+                Task { if !(await hosted.setQuarterGoalAssignment(itemID: itemID, link: link, goals: goals)) { failed = true } }
+            } else {
+                do { try QuarterGoals.assign(link, to: itemID, in: context.container) }
+                catch { failed = true }
+            }
         } label: {
             let label = link.map(goals.label) ?? "Automatic"
             if goals.assignment(for: itemID) == link {
@@ -183,21 +205,28 @@ struct GoalItemMenu: View {
 private struct GoalEdit: Identifiable {
     let id = UUID()
     let original: QuarterGoal?
+    var version: String? = nil
 }
 
 struct QuarterGoalEditor: View {
+    @Environment(\.hostedGoalsWorkspace) private var hosted
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(\.anchorTheme) private var theme
     let original: QuarterGoal?
+    let expectedVersion: String?
+    @State private var pillar: Pillar
+    @State private var submitting = false
     @State private var name: String
     @State private var outcome: String
     @State private var commitment: String
     @State private var confirmingDelete = false
     @State private var message: String?
 
-    init(original: QuarterGoal?) {
+    init(original: QuarterGoal?, expectedVersion: String? = nil) {
         self.original = original
+        self.expectedVersion = expectedVersion
+        _pillar = State(initialValue: original?.pillar ?? .custom())
         _name = State(initialValue: original?.title ?? "")
         _outcome = State(initialValue: original?.outcome ?? "")
         _commitment = State(initialValue: original?.commitment ?? "")
@@ -230,6 +259,7 @@ struct QuarterGoalEditor: View {
                     .disabled(trimmed(name).isEmpty || trimmed(outcome).isEmpty)
             }
         }
+        .disabled(submitting)
         .textFieldStyle(.roundedBorder).padding(Space.lg)
         #if os(macOS)
         .frame(width: 480)
@@ -237,7 +267,13 @@ struct QuarterGoalEditor: View {
         .alert("Delete this goal?", isPresented: $confirmingDelete) {
             Button("Delete goal", role: .destructive) {
                 guard let original else { return }
-                change { try QuarterGoals.delete(original, in: context.container) }
+                if let hosted {
+                    guard let expectedVersion else { message = "Refresh this goal and try again."; return }
+                    submit(hosted, fields: ["action": "delete_quarter_goal", "pillarID": original.pillar.hostedToken,
+                                            "expectedVersion": expectedVersion])
+                } else {
+                    change { try QuarterGoals.delete(original, in: context.container) }
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -249,9 +285,28 @@ struct QuarterGoalEditor: View {
 
     private func save() {
         let title = trimmed(name)
-        let goal = QuarterGoal(original?.pillar ?? .custom(), name: title,
-                               outcome: trimmed(outcome), commitment: trimmed(commitment))
-        change { try QuarterGoals.commit(goal, replacing: original, in: context.container) }
+        let goal = QuarterGoal(pillar, name: title, outcome: trimmed(outcome), commitment: trimmed(commitment))
+        if let hosted {
+            guard original == nil || expectedVersion != nil else { message = "Refresh this goal and try again."; return }
+            submit(hosted, fields: [
+                "action": "save_quarter_goal", "pillarID": pillar.hostedToken, "name": title,
+                "outcome": goal.outcome, "commitment": goal.commitment,
+                "expectedVersion": expectedVersion as Any? ?? NSNull(),
+            ])
+        } else {
+            change { try QuarterGoals.commit(goal, replacing: original, in: context.container) }
+        }
+    }
+
+    private func submit(_ hosted: AnchorHostedNativeWorkspace, fields: [String: Any]) {
+        guard !submitting else { return }
+        submitting = true
+        let arguments = fields.merging(["quarter": "2027Q1", "requestId": UUID().uuidString.lowercased(), "confirm": true]) { a, _ in a }
+        Task {
+            let success = await hosted.semantic(name: "anchor_hosted_execute", arguments: arguments, confirmed: true)
+            submitting = false
+            if success { dismiss() } else { message = "Couldn’t save the hosted goal. Refresh and try again." }
+        }
     }
 
     private func change(_ write: () throws -> Void) {
@@ -280,6 +335,7 @@ private struct GoalActivity: Identifiable {
 }
 
 struct GoalsScreen: View {
+    @Environment(\.hostedGoalsWorkspace) private var hosted
     @Environment(\.goalSuggestions) private var suggestions
     @Environment(\.quarterGoals) private var goals
     @Environment(\.modelContext) private var context
@@ -363,7 +419,7 @@ struct GoalsScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in reload() }
         .sheet(item: $editor) { edit in
-            QuarterGoalEditor(original: edit.original)
+            QuarterGoalEditor(original: edit.original, expectedVersion: edit.version)
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
             guard case .success(let url) = result else { return }
@@ -372,7 +428,20 @@ struct GoalsScreen: View {
             do {
                 let imported = try JSONDecoder().decode([QuarterGoal].self, from: Data(contentsOf: url))
                 guard !imported.isEmpty, Set(imported.map(\.pillar)).count == imported.count else { failed = true; return }
-                try QuarterGoals.save(imported, in: context.container, onlyIfEmpty: true)
+                if let hosted {
+                    let values: [[String: Any]] = imported.map {
+                        ["pillarID": $0.pillar.hostedToken, "name": $0.name as Any? ?? NSNull(),
+                         "outcome": $0.outcome, "commitment": $0.commitment]
+                    }
+                    Task {
+                        if !(await hosted.semantic(name: "anchor_hosted_execute", arguments: [
+                            "action": "import_quarter_goals", "quarter": "2027Q1",
+                            "requestId": UUID().uuidString.lowercased(), "confirm": true, "goals": values,
+                        ], confirmed: true)) { failed = true }
+                    }
+                } else {
+                    try QuarterGoals.save(imported, in: context.container, onlyIfEmpty: true)
+                }
             } catch { failed = true }
         }
         .alert("Couldn’t update automatic review", isPresented: $settingFailed) {}
@@ -406,7 +475,7 @@ struct GoalsScreen: View {
             ForEach(goals.pillars, id: \.self) { pillar in
                 Divider()
                 Button {
-                    editor = GoalEdit(original: goals[pillar])
+                    editor = GoalEdit(original: goals[pillar], version: hosted?.version(kind: "quarterGoal", id: "2027Q1/" + pillar.hostedToken))
                 } label: {
                     goalRow(goals[pillar], wide: wide)
                 }.buttonStyle(.plain)
@@ -491,8 +560,19 @@ struct GoalsScreen: View {
             Toggle("Automatically mark unmatched items “No goal”", isOn: Binding(
                 get: { goals.automaticReview },
                 set: { enabled in
-                    do { try QuarterGoals.setAutomaticReview(enabled, in: context.container) }
-                    catch { settingFailed = true }
+                    if let hosted {
+                        let version = hosted.version(kind: "quarterGoalPreference", id: "automaticReview")
+                        Task {
+                            if !(await hosted.semantic(name: "anchor_hosted_execute", arguments: [
+                                "action": "set_quarter_goal_review", "quarter": "2027Q1", "enabled": enabled,
+                                "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                                "expectedVersion": version as Any? ?? NSNull(),
+                            ], confirmed: true)) { settingFailed = true }
+                        }
+                    } else {
+                        do { try QuarterGoals.setAutomaticReview(enabled, in: context.container) }
+                        catch { settingFailed = true }
+                    }
                 }
             )).toggleStyle(.switch).font(.callout)
             HStack {
@@ -579,8 +659,12 @@ struct GoalsScreen: View {
     }
 
     private func assign(_ title: String, _ link: GoalLink?) {
-        do { try QuarterGoals.correct(title, to: link, in: context.container) }
-        catch { failed = true }
+        do {
+            let generation: UUID?
+            if case .goal(let pillar) = link { generation = goals.generation(for: pillar) } else { generation = nil }
+            try QuarterGoals.correct(title, to: link, in: context.container, expectedGoalGeneration: generation)
+            if let hosted { Task { await hosted.syncNow() } }
+        } catch { failed = true }
     }
 
     private func activities(_ data: CalendarActualData) -> [GoalActivity] {

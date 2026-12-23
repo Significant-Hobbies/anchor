@@ -27,7 +27,8 @@ import SwiftData
             "savedTag", "project", "goal", "scheduleTemplate", "focusSession", "distraction", "planBlock",
             "habitCompletion", "dayPlanConfirmation", "preferences", "machineActivityDay", "divergenceEvent",
             "threeThing", "checklistItem", "checklistCheck", "checklistNumber", "actualEntry", "plannerCheckIn",
-            "plannerPreference", "timerState",
+            "plannerPreference", "quarterGoal", "quarterGoalAssignment", "quarterGoalPreference",
+            "quarterActivityAttribution", "routineOccurrenceExclusion", "planRemoval", "timerState",
         ]
         let latest = Dictionary(
             records.map { ($0.key, $0) },
@@ -270,6 +271,14 @@ import SwiftData
                 case "threeThing", "checklistItem", "checklistCheck", "checklistNumber", "actualEntry",
                     "plannerCheckIn", "plannerPreference":
                     try applyContinuity(kind, batch, context: context)
+                case "quarterGoal", "quarterGoalAssignment", "quarterGoalPreference":
+                    try AnchorHostedQuarterGoals.apply(kind: kind, records: batch, context: context)
+                case "quarterActivityAttribution":
+                    // Derived structured labels belong to the hosted ledger.
+                    // The native UI continues to resolve local private rules.
+                    break
+                case "routineOccurrenceExclusion", "planRemoval":
+                    try AnchorHostedOccurrenceExclusions.apply(kind: kind, records: batch, context: context)
                 case "timerState":
                     // Logical timer facts come from the exact session rows.
                     // A private local capture prompt is not materialized here.
