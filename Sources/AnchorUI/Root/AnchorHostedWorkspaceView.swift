@@ -70,9 +70,8 @@ public struct AnchorHostedWorkspaceView: View {
             Button("Revoke this device", role: .destructive) { Task { await workspace.revokeDevice(confirmed: true) } }
         } message: {
             Text("Other enrolled devices keep their access.")
-        }.confirmationDialog(
-            "Reload the current hosted journal?", isPresented: $showConflictRecovery, titleVisibility: .visible
-        ) {
+        }.alert("Reload the current hosted journal?", isPresented: $showConflictRecovery) {
+            Button("Cancel", role: .cancel) {}
             Button("Reload") { Task { await workspace.recoverRejectedLocalDraft(confirmed: true) } }
         } message: {
             Text(
@@ -312,13 +311,17 @@ private struct HostedLogicalFocus: View {
                         } else {
                             TextField("What would you like to focus on?", text: $intent)
                             Stepper(minutes == 0 ? "Open-ended" : "\(minutes) minutes", value: $minutes, in: 0...1440)
-                            Picker("Goal", selection: $goalID) {
-                                Text("None").tag(UUID?.none)
-                                ForEach(goals.filter { !$0.isArchived }) { Text($0.title).tag(Optional($0.id)) }
+                            LabeledContent("Goal") {
+                                Picker("Goal", selection: $goalID) {
+                                    Text("None").tag(UUID?.none)
+                                    ForEach(goals.filter { !$0.isArchived }) { Text($0.title).tag(Optional($0.id)) }
+                                }.labelsHidden().accessibilityLabel("Goal")
                             }
-                            Picker("Project", selection: $projectID) {
-                                Text("None").tag(UUID?.none)
-                                ForEach(projects.filter { !$0.isArchived }) { Text($0.name).tag(Optional($0.id)) }
+                            LabeledContent("Project") {
+                                Picker("Project", selection: $projectID) {
+                                    Text("None").tag(UUID?.none)
+                                    ForEach(projects.filter { !$0.isArchived }) { Text($0.name).tag(Optional($0.id)) }
+                                }.labelsHidden().accessibilityLabel("Project")
                             }
                             HostedTagChoices(tags: tags, selected: $tagIDs)
                             Button("Start focusing") { start() }.buttonStyle(.borderedProminent).disabled(
@@ -567,6 +570,10 @@ private struct HostedPlanner: View {
                             }
                         }
                     }
+                }
+                if dayBlocks.isEmpty {
+                    Text("No blocks scheduled for this day.").foregroundStyle(theme.textSecondary).frame(
+                        maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(dayBlocks) { block in
                     Card {
