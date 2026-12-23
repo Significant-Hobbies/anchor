@@ -849,8 +849,18 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     clock(Date.parse(day+'T12:00:00Z'));
     for(const id of [one,two])await expect(journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_actual_entry',id,
       expectedVersion:null,title:'Synthetic edited',start:day+'T10:00:00Z',end:day+'T11:00:00Z'},mcp)).rejects.toMatchObject({code:'protected_record'});
+    const priorData={title:'Synthetic edited',start:day+'T10:00:00Z',end:day+'T11:00:00Z',sourcePlanID:one,sourceSessionID:sessionID,privateDeletionProtected:false};
     await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:one,expectedVersion:null,
-      payload:JSON.stringify({title:'Synthetic edited',start:day+'T10:00:00Z',end:day+'T11:00:00Z',sourcePlanID:one,sourceSessionID:sessionID,privateDeletionProtected:false})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+      payload:JSON.stringify(priorData)}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    // Simulate the historical invalid state through the core ledger alone so
+    // both normal entry points are exercised without bypassing new guards.
+    const seeded=newRecord({kind:'actualEntry' as const,id:one,payload:JSON.stringify(priorData)},null,Date.parse(day+'T12:00:00Z'));
+    await journal.store.mutate(principal,authorized,'synthetic-old-link:'+one,priorData,async()=>({writes:[seeded],result:true}));
+    const expectedVersion=seeded.record.version;
+    await expect(journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_actual_entry',id:one,expectedVersion,
+      title:'Synthetic correction',start:priorData.start,end:priorData.end},mcp)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:one,expectedVersion,
+      payload:JSON.stringify({...priorData,title:'Synthetic correction'})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
   });
 
   it('keeps blocker suppression on old standalone deletion and derives drift from finished linked actual intervals',async()=>{
