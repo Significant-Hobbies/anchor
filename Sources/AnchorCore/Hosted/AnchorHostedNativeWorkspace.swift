@@ -408,7 +408,8 @@ import SwiftData
             // Preserve local-only content while the exact rejected safe draft
             // still exists. No private data enters the hosted protocol.
             if let note = ledger.appliedPrivateSemanticNote {
-                try AnchorPrivateAnnotations(container: applier.container).applySemanticNote(note)
+                try AnchorPrivateAnnotations(container: applier.container).applySemanticNote(
+                    note, reviewVersionStillCurrent: ledger.isCurrentReviewReceipt(for: note))
                 try ledger.acceptPrivateNoteApplied(requestID: note.requestID)
             }
             try AnchorPrivateAnnotations(container: applier.container).retainRejectedNotes(
@@ -729,7 +730,8 @@ import SwiftData
                 })
         } while more || ledger.cursor < current.sequence
         if let draft = ledger.appliedPrivateSemanticNote {
-            try privateAnnotations.applySemanticNote(draft)
+            try privateAnnotations.applySemanticNote(
+                draft, reviewVersionStillCurrent: ledger.isCurrentReviewReceipt(for: draft))
             try ledger.acceptPrivateNoteApplied(requestID: draft.requestID)
         }
         // Restore source device-only integration identifiers exactly once,

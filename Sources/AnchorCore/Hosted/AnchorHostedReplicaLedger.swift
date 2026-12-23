@@ -59,6 +59,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         let kind: String
         let recordID: UUID
         let note: String
+        var committedReviewVersion: String? = nil
     }
     struct SemanticRequest: Codable, Equatable {
         let name: String
@@ -100,7 +101,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         var pendingSemantic: SemanticRequest?
         var materializationContinuation: MaterializationContinuation?
         var appliedPrivateSemanticNote: PrivateSemanticNote?
-        var rejectedPrivateSemanticNotes: [PrivateSemanticNote] = []
+        var rejectedPrivateSemanticNotes: [PrivateSemanticNote]?
         var pendingPage: AnchorHostedReplicaPage?
     }
 
@@ -117,7 +118,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     var pendingSemantic: SemanticRequest? { state.pendingSemantic }
     var materializationContinuation: MaterializationContinuation? { state.materializationContinuation }
     var appliedPrivateSemanticNote: PrivateSemanticNote? { state.appliedPrivateSemanticNote }
-    var rejectedPrivateSemanticNotes: [PrivateSemanticNote] { state.rejectedPrivateSemanticNotes }
+    var rejectedPrivateSemanticNotes: [PrivateSemanticNote] { state.rejectedPrivateSemanticNotes ?? [] }
     var bootstrapComplete: Bool { state.bootstrapComplete }
     var bootstrapReady: Bool { state.bootstrapReady }
     var sourceIntegrationRestored: Bool { state.sourceIntegrationRestored }
@@ -457,12 +458,18 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
             else { throw LedgerError.inconsistentReceipt }
             next.materializationContinuation = hasMore ? .init(day: day, timeZone: timeZone) : nil
         }
-        if let draft = pending.privateSemanticNote {
+        if var draft = pending.privateSemanticNote {
             let id = draft.recordID.uuidString.lowercased()
             guard
                 receipt.records.contains(where: { $0.kind == draft.kind && $0.id == id && $0.payload != nil })
                     || (receipt.records.isEmpty && state.versions[draft.kind + "\t" + id]?.payload != nil)
             else { throw LedgerError.inconsistentReceipt }
+            if draft.kind == "planBlock" {
+                // The safe receipt specifies whether the independent Review
+                // copy also changed. Never infer that from a shared identity.
+                draft.committedReviewVersion =
+                    receipt.records.first { $0.kind == "actualEntry" && $0.id == id && $0.payload != nil }?.version
+            }
             next.appliedPrivateSemanticNote = draft
         }
         next.pendingSemantic = nil
@@ -474,7 +481,9 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
             throw LedgerError.inconsistentReceipt
         }
         var next = state
-        if let draft = state.pendingSemantic?.privateSemanticNote { next.rejectedPrivateSemanticNotes.append(draft) }
+        if let draft = state.pendingSemantic?.privateSemanticNote {
+            next.rejectedPrivateSemanticNotes = (next.rejectedPrivateSemanticNotes ?? []) + [draft]
+        }
         next.materializationContinuation = nil
         next.pendingSemantic = nil
         try persist(next)
@@ -598,6 +607,12 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     }
 
     func version(kind: String, id: String) -> String? { state.versions[kind + "\t" + id]?.version }
+    func isCurrentReviewReceipt(for note: PrivateSemanticNote) -> Bool {
+        guard let expected = note.committedReviewVersion,
+            let record = state.versions["actualEntry\t" + note.recordID.uuidString.lowercased()]
+        else { return false }
+        return record.payload != nil && record.version == expected
+    }
 
     /// No old authority is automatically restored from this state. Recovery
     /// must obtain signed authority status and reconcile the exact reservation.

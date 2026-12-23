@@ -270,7 +270,8 @@ private struct HostedLogicalFocus: View {
     @State private var projectID: UUID?
     @State private var tagIDs: Set<UUID> = []
     @State private var showEnd = false
-    @State private var captureSession: FocusSession?
+    @State private var endTarget: HostedTimerTarget?
+    @State private var captureTarget: HostedTimerTarget?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
@@ -291,7 +292,7 @@ private struct HostedLogicalFocus: View {
                             }
                             Text(session.state == .paused ? "Paused" : "Logical timer running").foregroundStyle(
                                 theme.textSecondary)
-                            Button("Capture a distraction") { captureSession = session }
+                            Button("Capture a distraction") { captureTarget = target(for: session.id) }
                             if timer.capturePending {
                                 Text("Returning from a pause")
                                 Button("Nothing — just a break") { command("dismiss_capture", session: session) }
@@ -303,9 +304,10 @@ private struct HostedLogicalFocus: View {
                                 if session.state == .running, !session.account.isOpenEnded {
                                     Button("Add 5 minutes") { command("extend_focus", session: session, minutes: 5) }
                                 }
-                                Button("End session", role: .destructive) { showEnd = true }.confirmationDialog(
-                                    "End this focus session?", isPresented: $showEnd, titleVisibility: .visible
-                                ) { Button("End", role: .destructive) { command("end_focus", session: session) } }
+                                Button("End session", role: .destructive) {
+                                    endTarget = target(for: session.id)
+                                    showEnd = endTarget != nil
+                                }
                             }
                         } else {
                             TextField("What would you like to focus on?", text: $intent)
@@ -325,8 +327,16 @@ private struct HostedLogicalFocus: View {
                     }
                 }
             }.padding(Space.lg).frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
-        }.sheet(item: $captureSession) { session in HostedDistractionEditor(workspace: workspace, sessionID: session.id)
-        }
+        }.sheet(item: $captureTarget) { target in HostedDistractionEditor(workspace: workspace, target: target) }
+            .confirmationDialog("End this focus session?", isPresented: $showEnd, titleVisibility: .visible) {
+                Button("End", role: .destructive) { if let endTarget { submit("end_focus", target: endTarget) } }
+            }
+    }
+    private func target(for sessionID: UUID) -> HostedTimerTarget? {
+        guard let timerVersion = workspace.version(kind: "timerState", id: "active"),
+            let sessionVersion = workspace.version(kind: "focusSession", id: sessionID.uuidString.lowercased())
+        else { return nil }
+        return .init(id: sessionID, sessionVersion: sessionVersion, timerVersion: timerVersion)
     }
     private func start() {
         guard let version = workspace.version(kind: "timerState", id: "active") else { return }
@@ -344,13 +354,14 @@ private struct HostedLogicalFocus: View {
         }
     }
     private func command(_ action: String, session: FocusSession, minutes: Int? = nil) {
-        guard let timer = workspace.version(kind: "timerState", id: "active"),
-            let version = workspace.version(kind: "focusSession", id: session.id.uuidString.lowercased())
-        else { return }
+        guard let target = target(for: session.id) else { return }
+        submit(action, target: target, minutes: minutes)
+    }
+    private func submit(_ action: String, target: HostedTimerTarget, minutes: Int? = nil) {
         var args: [String: Any] = [
             "requestId": UUID().uuidString.lowercased(), "confirm": true, "action": action,
-            "expectedTimerVersion": timer, "sessionID": session.id.uuidString.lowercased(),
-            "expectedSessionVersion": version,
+            "expectedTimerVersion": target.timerVersion, "sessionID": target.id.uuidString.lowercased(),
+            "expectedSessionVersion": target.sessionVersion,
         ]
         if let minutes { args["minutes"] = minutes }
         Task { await workspace.semantic(name: "anchor_hosted_timer_command", arguments: args, confirmed: true) }
@@ -385,11 +396,17 @@ private struct HostedTagChoices: View {
     }
 }
 
+private struct HostedTimerTarget: Identifiable {
+    let id: UUID
+    let sessionVersion: String
+    let timerVersion: String
+}
+
 private struct HostedDistractionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Query(sort: \SavedTag.name) private var tags: [SavedTag]
     let workspace: AnchorHostedNativeWorkspace
-    let sessionID: UUID
+    let target: HostedTimerTarget
     @State private var id = UUID()
     @State private var note = ""
     @State private var category: DistractionKind?
@@ -415,14 +432,10 @@ private struct HostedDistractionEditor: View {
         }.frame(minWidth: 320, minHeight: 400)
     }
     private func save() {
-        guard let timer = try? workspace.logicalTimerState(), timer.sessionID == sessionID,
-            let version = workspace.version(kind: "focusSession", id: sessionID.uuidString.lowercased()),
-            let timerVersion = workspace.version(kind: "timerState", id: "active")
-        else { return }
         var args: [String: Any] = [
             "action": "record_distraction", "requestId": UUID().uuidString.lowercased(), "confirm": true,
-            "sessionID": sessionID.uuidString.lowercased(), "expectedSessionVersion": version,
-            "expectedTimerVersion": timerVersion, "distractionID": id.uuidString.lowercased(),
+            "sessionID": target.id.uuidString.lowercased(), "expectedSessionVersion": target.sessionVersion,
+            "expectedTimerVersion": target.timerVersion, "distractionID": id.uuidString.lowercased(),
             "didReturnToFocus": returnToFocus, "tagIDStrings": tagIDs.map { $0.uuidString.lowercased() }.sorted(),
         ]
         if let category { args["kind"] = category.rawValue }
@@ -475,6 +488,26 @@ private struct HostedPlanner: View {
     private var dateZone: String { TimeZone.current.identifier }
     private var localHabits: [ScheduleTemplate] { templates.filter { $0.isActiveBehaviorHabit && $0.applies(to: day) } }
     private var usualTemplates: [ScheduleTemplate] { templates.filter { !$0.isArchived && !$0.isBehaviorHabit } }
+
+    private var dayBlocks: [PlanBlock] {
+        blocks.filter { Calendar.current.isDate(visibleStart($0), inSameDayAs: day) }.sorted {
+            let first = visibleStart($0)
+            let second = visibleStart($1)
+            return first == second ? $0.id.uuidString < $1.id.uuidString : first < second
+        }
+    }
+    private func visibleStart(_ block: PlanBlock) -> Date {
+        block.isUnplannedTimeLog ? block.actualStartedAt ?? block.plannedStart : block.plannedStart
+    }
+    private func blockSummary(_ block: PlanBlock) -> String {
+        let start = visibleStart(block)
+        let time = start.formatted(date: .omitted, time: .shortened)
+        if block.isUnplannedTimeLog {
+            guard let end = block.actualEndedAt else { return time + " · Still happening" }
+            return time + " · \(max(0, Int(end.timeIntervalSince(start))/60)) min"
+        }
+        return time + " · \(block.plannedSeconds/60) min"
+    }
 
     var body: some View {
         ScrollView {
@@ -535,15 +568,12 @@ private struct HostedPlanner: View {
                         }
                     }
                 }
-                ForEach(blocks.filter { Calendar.current.isDate($0.plannedStart, inSameDayAs: day) }) { block in
+                ForEach(dayBlocks) { block in
                     Card {
                         HStack {
                             VStack(alignment: .leading, spacing: Space.xs) {
                                 Text(block.title).font(.headline)
-                                Text(
-                                    block.plannedStart.formatted(date: .omitted, time: .shortened)
-                                        + " · \(block.plannedSeconds/60) min"
-                                ).foregroundStyle(theme.textSecondary)
+                                Text(blockSummary(block)).foregroundStyle(theme.textSecondary)
                             }
                             Spacer()
                             if editable(block) || manual(block) {

@@ -20,6 +20,43 @@ import Testing
                     withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self))
     }
 
+    @Test func ongoingTimeLogPrivateEditPreservesIndependentReviewNote() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "replica.store")
+        let applier = try AnchorHostedReplicaApplier(replicaURL: url)
+        let date = Date(timeIntervalSince1970: 1_000_000)
+        let block = PlanBlock(title: "Time log", plannedStart: date, plannedSeconds: 60)
+        block.isUnplannedTimeLog = true
+        block.recordManualTime(start: date, end: date.addingTimeInterval(60), updatedAt: date)
+        applier.container.mainContext.insert(block)
+        try applier.container.mainContext.save()
+        let id = block.id
+        let review = DayLedgerEntry(
+            id: id, title: "Review", start: date, end: date.addingTimeInterval(60), notes: "Independent reflection")
+        let store = DayLedgerStore(storeURL: url, container: applier.container)
+        try store.save(review, replacing: nil)
+        let annotations = AnchorPrivateAnnotations(container: applier.container)
+        let draft = AnchorHostedReplicaLedger.PrivateSemanticNote(
+            requestID: UUID().uuidString.lowercased(), kind: "planBlock", recordID: id, note: "Log note")
+        try annotations.applySemanticNote(draft)
+        #expect(try store.load().entries.first?.notes == "Independent reflection")
+        try annotations.applySemanticNote(draft, reviewVersionStillCurrent: true)
+        #expect(try store.load().entries.first?.notes == "Log note")
+        let context = ModelContext(applier.container)
+        let ongoing = try #require(context.fetch(FetchDescriptor<PlanBlock>()).first)
+        ongoing.recordManualTime(start: date, end: nil, updatedAt: date.addingTimeInterval(90))
+        try context.save()
+        let nextDraft = AnchorHostedReplicaLedger.PrivateSemanticNote(
+            requestID: UUID().uuidString.lowercased(), kind: "planBlock", recordID: id, note: "Ongoing note")
+        try annotations.applySemanticNote(nextDraft, reviewVersionStillCurrent: true)
+        #expect(try store.load().entries.first?.notes == "Log note")
+        #expect(
+            try ModelContext(applier.container).fetch(FetchDescriptor<PlanBlock>()).first?.recordedNotes
+                == "Ongoing note")
+    }
+
     @Test func appliesSafeUpdatesAndRetainsPrivateContentsOnExactTombstone() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

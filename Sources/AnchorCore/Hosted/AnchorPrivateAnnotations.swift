@@ -254,9 +254,14 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
             })
     }
 
-    func applySemanticNote(_ draft: AnchorHostedReplicaLedger.PrivateSemanticNote) throws {
+    func applySemanticNote(
+        _ draft: AnchorHostedReplicaLedger.PrivateSemanticNote, reviewVersionStillCurrent: Bool = false
+    ) throws {
         switch draft.kind {
-        case "planBlock": try applyTimeLogNote(blockID: draft.recordID, note: draft.note, requestID: draft.requestID)
+        case "planBlock":
+            try applyTimeLogNote(
+                blockID: draft.recordID, note: draft.note, requestID: draft.requestID,
+                updateReview: reviewVersionStillCurrent)
         case "distraction":
             guard let requestID = UUID(uuidString: draft.requestID) else {
                 throw AnchorHostedProjection.Error.invalidSource
@@ -282,7 +287,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
     /// The safe hosted manual-time mutation has a confirmed receipt and its
     /// PlanBlock is already materialized. Persist the native private note and
     /// any exact linked Review copy locally, then capture private revisions.
-    func applyTimeLogNote(blockID: UUID, note: String, requestID: String) throws {
+    func applyTimeLogNote(blockID: UUID, note: String, requestID: String, updateReview: Bool) throws {
         let context = ModelContext(container)
         let blocks = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == blockID }))
         guard blocks.count <= 1 else { throw AnchorHostedProjection.Error.duplicateIdentity }
@@ -303,14 +308,16 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
             return
         }
         block.recordedNotes = note
-        let key = blockID.uuidString
-        let continuity = AnchorContinuityRecords(container: container)
-        try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { transaction in
-            if let bytes = transaction.payloads[key] {
-                var entry = try JSONDecoder().decode(DayLedgerEntry.self, from: bytes)
-                if entry.id == blockID {
-                    entry.notes = note
-                    transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
+        if updateReview, block.actualEndedAt != nil {
+            let key = blockID.uuidString
+            let continuity = AnchorContinuityRecords(container: container)
+            try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { transaction in
+                if let bytes = transaction.payloads[key] {
+                    var entry = try JSONDecoder().decode(DayLedgerEntry.self, from: bytes)
+                    if entry.id == blockID {
+                        entry.notes = note
+                        transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
+                    }
                 }
             }
         }

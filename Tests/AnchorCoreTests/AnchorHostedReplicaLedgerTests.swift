@@ -13,6 +13,67 @@ import Testing
         FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "replica.json")
     }
 
+    @Test func opensPreRecoveryLedgerWithExactPendingCommit() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        let mutation = AnchorHostedReplicaMutation(
+            kind: "savedTag", id: uuid(), expectedVersion: nil, payload: #"{"name":"Pending"}"#)
+        let pending = try ledger.reserveCommit([mutation])
+        var oldState = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for key in [
+            "rejectedPrivateSemanticNotes", "appliedPrivateSemanticNote", "rejectedCommitCode",
+            "materializationContinuation",
+        ] { oldState.removeValue(forKey: key) }
+        try JSONSerialization.data(withJSONObject: oldState).write(to: url, options: .atomic)
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(ledger.rejectedPrivateSemanticNotes.isEmpty)
+        #expect(ledger.pendingCommit == pending)
+        #expect(try ledger.reserveCommit([mutation]) == pending)
+    }
+
+    @Test func reviewPrivateNoteRequiresExactReturnedLiveReviewVersion() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let ledger = try AnchorHostedReplicaLedger(
+            url: url, ownerFingerprint: owner, epoch: uuid(), frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        let id = uuid()
+        _ = try ledger.reserveSemantic(
+            name: "anchor_hosted_execute",
+            arguments: ["action": "save_time_log", "requestId": uuid(), "confirm": true, "id": id],
+            privateNote: "Private draft")
+        let block = row(kind: "planBlock", id: id, payload: "{}", modifiedAt: 1)
+        let review = row(kind: "actualEntry", id: id, payload: "{}", modifiedAt: 2)
+        try ledger.acceptSemantic(
+            .init(
+                state: "applied", records: [block, review], sequence: 2, logicalTimer: nil, deviceEffectsConfirmed: nil)
+        )
+        let draft = try #require(ledger.appliedPrivateSemanticNote)
+        #expect(draft.committedReviewVersion == review.version)
+        #expect(!ledger.isCurrentReviewReceipt(for: draft))
+        let page = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 1, record: block), .init(sequence: 2, record: review)], nextCursor: 2,
+            hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptAppliedPage(page)
+        #expect(ledger.isCurrentReviewReceipt(for: draft))
+        let newer = row(kind: "actualEntry", id: id, payload: "{}", modifiedAt: 3)
+        let changed = AnchorHostedReplicaPage(
+            changes: [.init(sequence: 3, record: newer)], nextCursor: 3, hasMore: false)
+        try ledger.reservePage(changed)
+        try ledger.acceptAppliedPage(changed)
+        #expect(!ledger.isCurrentReviewReceipt(for: draft))
+    }
+
     @Test func exactStageAndActivationRecoverWithSameReservation() throws {
         let url = fixtureURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
