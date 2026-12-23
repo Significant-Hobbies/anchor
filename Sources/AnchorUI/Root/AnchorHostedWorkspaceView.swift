@@ -199,6 +199,13 @@ private struct HostedJournalContent: View {
         _remindersList = AppStorage(wrappedValue: "", RemindersSyncCoordinator.listIDKey, store: defaults)
         _remindersCoordinator = StateObject(wrappedValue: RemindersSyncCoordinator.hostedOverlay(defaults: defaults))
         _calendar = StateObject(wrappedValue: CalendarSyncCoordinator(hosted: workspace))
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if environment["ANCHOR_HOSTED_FIXTURE"] == "1", environment["ANCHOR_HOSTED_CALENDAR_FIXTURE"] == "1",
+           environment["ANCHOR_HOSTED_CALENDAR_SETTINGS_FIXTURE"] == "1" {
+            _showCalendars = State(initialValue: true)
+        }
+        #endif
     }
 
     enum Tab: String, CaseIterable {
