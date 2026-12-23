@@ -67,6 +67,32 @@ struct AnchorScheduledRemovalHistoryTests {
         let restored = try #require(replicaStore.load().entries.first)
         #expect(restored == actual)
         #expect(try privateStore.recoveryItems().contains { $0.text.contains("PRIVATE_SOURCE_PLAN_NOTE") })
+        try replica.apply([.init(kind: "actualEntry", id: entry.id, payload: nil,
+            version: UUID().uuidString.lowercased(), modifiedAt: 1)])
+        #expect(try privateStore.recoveryItems().contains {
+            $0.title == "Recovered review note and source plan" && $0.text.contains("PRIVATE_SOURCE_PLAN_NOTE")
+        })
+    }
+
+    @Test func literalLegacyReviewRecoveryTextRetainsJSONPunctuation() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "replica.store")
+        let replica = try AnchorHostedReplicaApplier(replicaURL: url)
+        let store = DayLedgerStore(storeURL: url, container: replica.container)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let notes = [#"{"notes":""}"#, #""literal quotation""#]
+        for note in notes {
+            let entry = DayLedgerEntry(title: "Synthetic actual", start: date, end: date.addingTimeInterval(60), notes: note)
+            try store.save(entry, replacing: nil)
+            try replica.apply([.init(kind: "actualEntry", id: entry.id.uuidString.lowercased(), payload: nil,
+                version: UUID().uuidString.lowercased(), modifiedAt: 1)])
+        }
+        let recovery = try AnchorPrivateAnnotations(container: replica.container).recoveryItems()
+        for note in notes {
+            #expect(recovery.contains { $0.title == "Recovered review note" && $0.text == note })
+        }
     }
 
     @Test func completedUnlinkedBlockRetainsRecordedIntervalAndOmitsOptionalSessionID() throws {

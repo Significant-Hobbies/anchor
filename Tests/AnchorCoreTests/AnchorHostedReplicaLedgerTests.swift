@@ -74,6 +74,37 @@ import Testing
         #expect(!ledger.isCurrentReviewReceipt(for: draft))
     }
 
+    @Test func localEditAfterPrivateInvalidationStillRequiresExactOutboxVersion() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: uuid(), frozenSnapshot: nil)
+        let id = uuid()
+        let original = try AnchorHostedRecord(kind: "savedTag", id: id, fields: ["name": "Before"])
+        let before = row(id: id, payload: original.payload, modifiedAt: 1)
+        let initial = AnchorHostedReplicaPage(changes: [.init(sequence: 1, record: before)], nextCursor: 1, hasMore: false)
+        try ledger.reservePage(initial)
+        try ledger.acceptBootstrapPage(initial)
+        try ledger.acceptBootstrapApplied()
+        #expect(try ledger.nativeMutations(snapshot: [original]).isEmpty)
+        _ = try ledger.reserveSemantic(name: "anchor_hosted_execute", arguments: [
+            "action": "set_quarter_goal_review", "requestId": uuid(), "confirm": true,
+            "quarter": "2027Q1", "enabled": true, "expectedVersion": NSNull(),
+        ])
+        let preference = row(kind: "quarterGoalPreference", id: "automaticReview", payload: #"{"enabled":true}"#, modifiedAt: 2)
+        try ledger.acceptSemantic(.init(state: "applied", records: [preference], sequence: 2,
+                                        logicalTimer: nil, deviceEffectsConfirmed: nil))
+        // A local edit that completed during private synchronization is
+        // still uncommitted despite the successful preference receipt.
+        let changed = try AnchorHostedRecord(kind: "savedTag", id: id, fields: ["name": "Local edit"])
+        let outstanding = try ledger.nativeMutations(snapshot: [changed])
+        #expect(outstanding.count == 1)
+        #expect(outstanding.first?.expectedVersion == before.version)
+        #expect(outstanding.first?.payload == changed.payload)
+        let pending = try ledger.reserveCommit(outstanding)
+        #expect(pending.mutations == outstanding)
+        #expect(ledger.cursor == 1)
+    }
+
     @Test func exactStageAndActivationRecoverWithSameReservation() throws {
         let url = fixtureURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

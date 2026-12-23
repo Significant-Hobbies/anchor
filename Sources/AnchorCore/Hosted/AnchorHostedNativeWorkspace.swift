@@ -869,6 +869,17 @@ import SwiftData
             try Task.checkCancellation()
             let expectedLocal =
                 ledger.bootstrapComplete && ledger.pendingPage == nil ? try projection.snapshot(migrating: false) : nil
+            if let expectedLocal {
+                // A local edit can finish during the earlier awaited commit
+                // or immediately after a page. Flush it against the exact
+                // ledger versions before reserving another incoming page.
+                let lateMutations = try ledger.nativeMutations(snapshot: expectedLocal)
+                if !lateMutations.isEmpty {
+                    _ = try await replication.commit(lateMutations)
+                    more = true
+                    continue
+                }
+            }
             more = try await replication.pullNext(
                 validateBeforeReservation: {
                     if let expectedLocal, try projection.snapshot(migrating: false) != expectedLocal {
@@ -910,7 +921,15 @@ import SwiftData
         guard try await Self.appleOwnerFingerprint() == ownerFingerprint, ledger.bootstrapComplete else {
             throw HostedJournalError.accountMismatch
         }
+        var pendingLocalChanges = false
         if !privatePending {
+            // Private sync may have completed a local user edit or changed
+            // its conservative private-deletion protection. Do not take
+            // that uncommitted projection as a clean feed baseline.
+            let observedLocal = try projection.snapshot(migrating: false)
+            pendingLocalChanges = try !ledger.nativeMutations(snapshot: observedLocal).isEmpty
+        }
+        if !privatePending, !pendingLocalChanges {
             let quarterGoals = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
             let fingerprint = quarterGoals.privateRuleFingerprint
             if ledger.privateQuarterRuleFingerprint != fingerprint {
@@ -931,6 +950,9 @@ import SwiftData
                         while ledger.cursor < receipt.sequence {
                             try Task.checkCancellation()
                             let snapshot = expectedLocal
+                            guard try ledger.nativeMutations(snapshot: snapshot).isEmpty else {
+                                throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                            }
                             _ = try await replication.pullNext(
                                 validateBeforeReservation: {
                                     guard try projection.snapshot(migrating: false) == snapshot else {
@@ -947,6 +969,13 @@ import SwiftData
                         // recording this local marker merely repeats an
                         // invalidation, never replays a user data change.
                         try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint)
+                    } catch AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                        where ledger.pendingPage == nil && ledger.pendingSemantic == nil
+                    {
+                        // No incoming page has been reserved. Leave the
+                        // local draft visible for the next outbox pass;
+                        // the private basis is not yet acknowledged locally.
+                        pendingLocalChanges = true
                     } catch let error as HostedJournalError {
                         if case .server(let code, _) = error, code == "conflict" {
                             privatePending = true
@@ -959,13 +988,17 @@ import SwiftData
         }
         guard try await Self.appleOwnerFingerprint() == ownerFingerprint else { throw HostedJournalError.accountMismatch }
         try Task.checkCancellation()
-        privateAnnotationsReady = !privatePending
+        privateAnnotationsReady = !privatePending && !pendingLocalChanges
         container = applier.container
         status = .ready
         lastSync = Date()
-        message =
-            privatePending
-            ? "Planner and history synced. Private iCloud annotations are awaiting sync." : "Hosted journal is synced."
+        if pendingLocalChanges {
+            message = "Local edits are awaiting hosted sync."
+        } else {
+            message =
+                privatePending
+                ? "Planner and history synced. Private iCloud annotations are awaiting sync." : "Hosted journal is synced."
+        }
     }
 
     /// After closing the mirrored source world, inspect its committed local

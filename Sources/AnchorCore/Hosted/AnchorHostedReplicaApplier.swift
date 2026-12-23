@@ -537,9 +537,14 @@ import SwiftData
                     }
                     if row.payload == nil {
                         if let prior, prior.hasPrivateContent {
-                            let payload = prior.retainedPlanNotes?.isEmpty == false
-                                ? try prior.privateAnnotationPayload() : Data(prior.notes.utf8)
-                            try retainPrivate(key: "actualEntry/" + row.id, payload: payload, context: context)
+                            if prior.retainedPlanNotes?.isEmpty == false {
+                                try retainPrivate(key: "actualEntryArchive/" + row.id,
+                                                  payload: prior.privateAnnotationPayload(), context: context)
+                            } else {
+                                // Historical recovery entries are literal
+                                // UTF-8, not JSON. Keep that exact format.
+                                try retainPrivate(key: "actualEntry/" + row.id, payload: Data(prior.notes.utf8), context: context)
+                            }
                         }
                         transaction.put(nil, for: key)
                         continue

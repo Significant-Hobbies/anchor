@@ -468,7 +468,10 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
                 pieces = try blockPieces(bytes)
             case "actualEntry":
                 title = "Recovered review note"
-                pieces = (try? DayLedgerEntry.PrivateNote.decode(bytes).pieces) ?? [String(decoding: bytes, as: UTF8.self)]
+                pieces = [String(decoding: bytes, as: UTF8.self)]
+            case "actualEntryArchive":
+                title = "Recovered review note and source plan"
+                pieces = try DayLedgerEntry.PrivateNote.decode(bytes).pieces
             case "plannerCheckIn":
                 title = "Recovered check-in note"
                 pieces = [String(decoding: bytes, as: UTF8.self)]
