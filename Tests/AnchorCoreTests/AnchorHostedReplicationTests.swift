@@ -144,14 +144,24 @@ import Testing
             "action": "set_quarter_activity_attributions", "requestId": UUID().uuidString.lowercased(),
             "confirm": true, "quarter": "2027Q1", "items": [],
         ]
+        let fingerprint = String(repeating: "c", count: 64)
         do {
-            _ = try await engine.automaticSemantic(.quarterAttribution, arguments: arguments)
+            _ = try await engine.automaticSemantic(.quarterAttribution, arguments: arguments, privateRuleFingerprint: fingerprint)
             Issue.record("Expected interrupted background request")
         } catch { #expect(ledger.pendingSemantic?.isAutomatic == true) }
         ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
         engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        #expect(ledger.pendingSemantic?.privateRuleFingerprint == fingerprint)
+        #expect(ledger.pendingSemantic.map { !String(decoding: $0.bytes, as: UTF8.self).contains(fingerprint) } == true)
+        try ledger.requirePrivateRuleInvalidation()
         #expect(try await engine.retryPendingSemantic() == nil)
         #expect(ledger.pendingSemantic == nil)
+        #expect(ledger.privateRuleInvalidationPending)
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        #expect(ledger.privateRuleInvalidationPending)
+        try ledger.acceptPrivateQuarterRuleFingerprint(String(repeating: "d", count: 64))
+        #expect(!ledger.privateRuleInvalidationPending)
         let retry = await transport.requests()
         #expect(retry.count == 2 && retry.first == retry.last)
         #expect(ledger.rejectedPrivateSemanticNotes.isEmpty)

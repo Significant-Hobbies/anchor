@@ -82,6 +82,8 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         // Device-local only: never encoded into bytes sent to the service.
         let privateSemanticNote: PrivateSemanticNote?
         var automatic: AutomaticSemantic? = nil
+        // Local provenance only; never included in the signed request bytes.
+        var privateRuleFingerprint: String? = nil
 
         /// Older builds reserved the native-only attribution action without
         /// a provenance field. Its signed bytes still identify that action.
@@ -115,6 +117,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         var versions: [String: AnchorHostedVersionedRecord] = [:]
         var cursor: Int64 = 0
         var privateQuarterRuleFingerprint: String? = nil
+        var privateRuleInvalidationPending: Bool? = nil
         var bootstrapReady = false
         var bootstrapComplete = false
         var sourceIntegrationRestored = false
@@ -412,7 +415,8 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     /// Semantic native UI actions use the same server-owned rules as MCP.
     /// Persist their exact canonical signed payload before sending anything.
     func reserveSemantic(
-        name: String, arguments: [String: Any], privateNote: String? = nil, automatic: AutomaticSemantic? = nil
+        name: String, arguments: [String: Any], privateNote: String? = nil, automatic: AutomaticSemantic? = nil,
+        privateRuleFingerprint: String? = nil
     ) throws -> SemanticRequest {
         guard state.phase == .active, state.bootstrapComplete, state.pendingPage == nil, state.pendingCommit == nil
         else { throw LedgerError.invalidState }
@@ -424,6 +428,12 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         if let automatic {
             guard name == "anchor_hosted_execute", arguments["action"] as? String == automatic.rawValue,
                 privateNote == nil else { throw LedgerError.inconsistentReceipt }
+        }
+        if let privateRuleFingerprint {
+            guard automatic == .quarterAttribution,
+                privateRuleFingerprint.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
+                throw LedgerError.inconsistentReceipt
+            }
         }
         let bytes = try JSONSerialization.data(
             withJSONObject: ["epoch": epoch, "name": name, "arguments": arguments],
@@ -456,7 +466,8 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
                 arguments["timeZone"] as? String == continuation.timeZone
             else { throw LedgerError.pendingRequest }
         }
-        let reservation = SemanticRequest(name: name, requestId: requestID, bytes: bytes, privateSemanticNote: draft, automatic: automatic)
+        let reservation = SemanticRequest(name: name, requestId: requestID, bytes: bytes, privateSemanticNote: draft,
+            automatic: automatic, privateRuleFingerprint: privateRuleFingerprint)
         if let pending = state.pendingSemantic {
             guard pending == reservation else { throw LedgerError.pendingRequest }
             return pending
@@ -655,9 +666,17 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
 
     func version(kind: String, id: String) -> String? { state.versions[kind + "\t" + id]?.version }
     var privateQuarterRuleFingerprint: String? { state.privateQuarterRuleFingerprint }
+    var privateRuleInvalidationPending: Bool { state.privateRuleInvalidationPending == true }
+    func requirePrivateRuleInvalidation() throws {
+        guard !privateRuleInvalidationPending else { return }
+        var next = state
+        next.privateRuleInvalidationPending = true
+        try persist(next)
+    }
     func acceptPrivateQuarterRuleFingerprint(_ fingerprint: String) throws {
         var next = state
         next.privateQuarterRuleFingerprint = fingerprint
+        next.privateRuleInvalidationPending = false
         try persist(next)
     }
     func currentRecords(kinds: Set<String>) -> [AnchorHostedVersionedRecord] {

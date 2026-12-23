@@ -1016,7 +1016,8 @@ struct AnchorHostedForegroundRetry {
                         return
                     }
                 }
-                let receipt = try await replication.automaticSemantic(.quarterAttribution, arguments: arguments)
+                let receipt = try await replication.automaticSemantic(.quarterAttribution, arguments: arguments,
+                    privateRuleFingerprint: current.privateRuleFingerprint)
                 // A competing replica's definitive CAS is a normal fresh-feed
                 // check, not a user's conflicting edit or a retry of that ID.
                 try await synchronizeActive(initial: false, through: receipt?.sequence ?? 0)
@@ -1054,6 +1055,17 @@ struct AnchorHostedForegroundRetry {
         }
         if let pending = ledger.pendingSemantic {
             if !pending.isAutomatic { showsSyncProgress = true }
+            if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
+                let reservedFingerprint = pending.privateRuleFingerprint ?? ledger.privateQuarterRuleFingerprint
+                // A possibly committed label reservation cannot be discarded
+                // or regenerated. Reverify the private rules independently,
+                // then durably require a new hosted basis if they changed.
+                privateAnnotationsReady = false
+                try await privateSync.sync(captureLocalEdits: true)
+                let rules = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
+                if rules.privateRuleFingerprint != reservedFingerprint { try ledger.requirePrivateRuleInvalidation() }
+                guard try await client.localDeviceID() == replicaDeviceID else { throw HostedJournalError.nativeAccessDisabled }
+            }
             do {
                 if let receipt = try await replication.retryPendingSemantic() {
                     targetSequence = max(targetSequence, receipt.sequence)
@@ -1192,11 +1204,11 @@ struct AnchorHostedForegroundRetry {
         if !privatePending, !pendingLocalChanges {
             let quarterGoals = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
             let fingerprint = quarterGoals.privateRuleFingerprint
-            if ledger.privateQuarterRuleFingerprint != fingerprint {
+            if ledger.privateRuleInvalidationPending || ledger.privateQuarterRuleFingerprint != fingerprint {
                 // A private correction changes the effective review basis
                 // without transmitting the title, rule or fingerprint. A
                 // concurrent preference edit rejects this exact CAS.
-                if quarterGoals.hasPrivateRules || ledger.privateQuarterRuleFingerprint != nil {
+                if ledger.privateRuleInvalidationPending || quarterGoals.hasPrivateRules || ledger.privateQuarterRuleFingerprint != nil {
                     do {
                         var expectedLocal = try projection.snapshot(migrating: false)
                         let receipt = try await replication.automaticSemantic(.privateBasisInvalidation, arguments: [
@@ -1256,7 +1268,7 @@ struct AnchorHostedForegroundRetry {
         }
         guard try await Self.appleOwnerFingerprint() == ownerFingerprint else { throw HostedJournalError.accountMismatch }
         try Task.checkCancellation()
-        privateAnnotationsReady = !privatePending && !pendingLocalChanges
+        privateAnnotationsReady = !privatePending && !pendingLocalChanges && !ledger.privateRuleInvalidationPending
         if container !== applier.container { container = applier.container }
         status = .ready
         foregroundRetry.reset()

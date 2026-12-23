@@ -93,11 +93,12 @@ extension HostedJournalClient: AnchorHostedTransport {}
     /// Only a definitive stale CAS may be quietly retired; interrupted
     /// requests retain the exact durable bytes and must replay first.
     func automaticSemantic(
-        _ automatic: AnchorHostedReplicaLedger.AutomaticSemantic, arguments: [String: Any]
+        _ automatic: AnchorHostedReplicaLedger.AutomaticSemantic, arguments: [String: Any], privateRuleFingerprint: String? = nil
     ) async throws -> AnchorHostedReplicaLedger.SemanticReceipt? {
         try begin()
         defer { busy = false }
-        let reservation = try ledger.reserveSemantic(name: "anchor_hosted_execute", arguments: arguments, automatic: automatic)
+        let reservation = try ledger.reserveSemantic(name: "anchor_hosted_execute", arguments: arguments,
+            automatic: automatic, privateRuleFingerprint: privateRuleFingerprint)
         return try await sendSemantic(reservation)
     }
 
