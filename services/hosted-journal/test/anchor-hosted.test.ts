@@ -158,6 +158,82 @@ describe('Anchor server logical timer',()=>{
     const applied=await journal.timer.execute(principal,end,mcp);expect(parsePayload({...applied.records[0]!,kind:'focusSession'})).toMatchObject({endReasonRaw:'endedEarly',bankedSeconds:60});
     expect(await journal.timer.execute(principal,end,mcp)).toEqual(applied);
   });
+  it('records structured distraction capture with exact timer receipt and atomically surrenders without uploading private text',async()=>{
+    const {journal,principal,epoch,clock}=await qualify(),sessionID=requestId(),blockID=requestId();
+    const block=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_plan_block',id:blockID,expectedVersion:null,...plan},mcp);
+    const before=await journal.timer.status(principal,epoch,mcp);
+    await journal.timer.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'start_focus',sessionID,intent:plan.title,minutes:25,
+      expectedTimerVersion:before.timer.version,planBlockID:blockID,expectedPlanVersion:block.records[0]!.version},mcp);
+    clock(1_100_000);
+    const running=await journal.timer.status(principal,epoch,mcp);
+    const park={epoch,requestId:requestId(),confirm:true,action:'record_distraction',sessionID,expectedTimerVersion:running.timer.version,
+      expectedSessionVersion:running.session!.version,distractionID:requestId(),kind:'message',didReturnToFocus:true};
+    await expect(journal.timer.execute(principal,{...park,note:'Private note must remain native'},mcp)).rejects.toMatchObject({code:'invalid_input'});
+    const parked=await journal.timer.execute(principal,park,mcp);
+    expect(await journal.timer.execute(principal,park,mcp)).toEqual(parked);
+    expect(parsePayload({...parked.records[0]!,kind:'distraction'})).toMatchObject({sessionID,kindRaw:'message',kindIsUserSet:true,offsetSeconds:100,didReturnToFocus:true});
+    await expect(journal.timer.execute(principal,{...park,requestId:requestId(),distractionID:requestId()},mcp)).rejects.toMatchObject({code:'conflict'});
+    clock(1_160_000);
+    const stillRunning=await journal.timer.status(principal,epoch,mcp);
+    const abandoned=await journal.timer.execute(principal,{...park,requestId:requestId(),distractionID:requestId(),kind:'otherWork',didReturnToFocus:false,
+      expectedTimerVersion:stillRunning.timer.version,expectedSessionVersion:stillRunning.session!.version},mcp);
+    expect(abandoned.records.map(row=>row.kind)).toEqual(['distraction','focusSession','timerState','planBlock']);
+    expect(parsePayload({...abandoned.records[0]!,kind:'distraction'})).toMatchObject({offsetSeconds:160,didReturnToFocus:false});
+    expect(parsePayload({...abandoned.records[1]!,kind:'focusSession'})).toMatchObject({stateRaw:'finished',endReasonRaw:'abandoned',bankedSeconds:160});
+    expect((await journal.timer.status(principal,epoch,mcp)).session).toBeNull();
+  });
+});
+
+describe('Anchor device-independent analytics and settings',()=>{
+  it('reproduces all ten native aggregate shapes from safe records, including DST repeated-hour and dense days',async()=>{
+    const session1=requestId(),session2=requestId(),project=requestId(),goal=requestId(),tag=requestId();
+    const first={startedAt:'2026-11-01T04:30:00Z',endedAt:'2026-11-01T05:15:00Z',plannedSeconds:2700,bankedSeconds:2700,
+      runningSince:null,stateRaw:'finished',endReasonRaw:'completed',pausedAt:null,intent:'First fixture',computerActiveSeconds:0,computerAwaySeconds:0,
+      projectID:project,goalID:goal,tagIDStrings:[tag,tag]};
+    const second={...first,startedAt:'2026-11-02T12:00:00Z',endedAt:'2026-11-02T12:20:00Z',plannedSeconds:1500,bankedSeconds:1200,endReasonRaw:'endedEarly',projectID:null,tagIDStrings:[]};
+    const interruption={capturedAt:'2026-11-01T04:40:00Z',kindRaw:'message',kindConfidence:1,kindIsUserSet:true,offsetSeconds:600,didReturnToFocus:true,handledAt:null,sessionID:session1,tagIDStrings:[]};
+    const {journal,principal,epoch,clock}=await qualify([
+      fixtureRecord('project',project,{name:'Synthetic project',createdAt:sourceDate,archivedAt:null,tintIndex:0,symbolName:'star'}),
+      fixtureRecord('goal',goal,{title:'Synthetic goal',createdAt:sourceDate,archivedAt:null,tintIndex:0,symbolName:'star',themeRaw:'learning'}),
+      fixtureRecord('savedTag',tag,{name:'Synthetic tag',createdAt:sourceDate,archivedAt:null,tintIndex:0}),
+      fixtureRecord('focusSession',session1,first),fixtureRecord('focusSession',session2,second),
+      fixtureRecord('distraction',requestId(),interruption),fixtureRecord('distraction',requestId(),{...interruption,capturedAt:'2026-11-01T05:00:00Z',kindRaw:null,kindConfidence:0,kindIsUserSet:false,offsetSeconds:1800,didReturnToFocus:false}),
+      fixtureRecord('machineActivityDay',requestId(),{day:'2026-11-01T04:00:00Z',activeSeconds:400,trackedSeconds:600,createdAt:sourceDate}),
+      fixtureRecord('machineActivityDay',requestId(),{day:'2026-11-02T05:00:00Z',activeSeconds:600,trackedSeconds:100,createdAt:sourceDate}),
+    ]);
+    clock(Date.parse('2026-11-02T18:00:00Z'));
+    const query={epoch,from:'2026-11-01T00:00:00Z',to:'2026-11-03T00:00:00Z',timeZone:'America/Havana',limit:20};
+    const read=(metric:string)=>journal.getAnalytics(principal,{...query,metric},mcp);
+    expect((await read('overview')).rows).toEqual([{sessionCount:2,completedCount:1,abandonedCount:0,focusedSeconds:3900,
+      distractionCount:2,parkedAndReturnedCount:1,medianSessionSeconds:1950,longestSessionSeconds:2700,uninterruptedSessionCount:1,deepSessionCount:1,
+      currentStreakDays:2,bestStreakDays:2,completionRate:0.5,recoveryRate:0.5,interruptionsPerHour:2/(3900/3600),uninterruptedRate:0.5}]);
+    expect((await read('project')).rows).toEqual([{label:'Synthetic project',sessionCount:1,focusedSeconds:2700,completedCount:1,distractionCount:2},
+      {label:'No project',sessionCount:1,focusedSeconds:1200,completedCount:0,distractionCount:0}]);
+    expect((await read('tag')).rows).toEqual([{label:'Synthetic tag',sessionCount:1,focusedSeconds:2700,completedCount:1,distractionCount:2}]);
+    expect((await read('goal')).rows).toEqual([{title:'Synthetic goal',theme:'learning',sessionCount:2,focusedSeconds:3900,completedCount:1,distractionCount:2}]);
+    expect((await read('machinePresence')).rows).toEqual([{activeSeconds:1000,trackedSeconds:700,untrackedSeconds:300,trackedRate:0.7}]);
+    expect((await read('distraction')).rows).toEqual([{kind:'other',count:1,brokeSessionCount:1,medianOffsetSeconds:1800},
+      {kind:'message',count:1,brokeSessionCount:0,medianOffsetSeconds:600}]);
+    expect((await read('distractionTiming')).rows).toEqual([{phase:'early',count:1,brokeSessionCount:0},{phase:'middle',count:0,brokeSessionCount:0},{phase:'late',count:1,brokeSessionCount:1}]);
+    expect((await read('hour')).rows[0]).toEqual({hour:0,focusedSeconds:2700,distractionCount:2});
+    expect((await read('weekday')).rows.slice(0,2)).toEqual([{weekday:1,focusedSeconds:2700,sessionCount:1,distractionCount:2},{weekday:2,focusedSeconds:1200,sessionCount:1,distractionCount:0}]);
+    expect((await read('day')).rows).toEqual([{day:'2026-10-31T04:00:00.000Z',focusedSeconds:0,sessionCount:0,distractionCount:0},
+      {day:'2026-11-01T04:00:00.000Z',focusedSeconds:2700,sessionCount:1,distractionCount:2},{day:'2026-11-02T05:00:00.000Z',focusedSeconds:1200,sessionCount:1,distractionCount:0}]);
+    expect(await journal.getAnalytics(principal,{...query,metric:'hour',offset:20,limit:3},mcp)).toMatchObject({rows:[{hour:20},{hour:21},{hour:22}],nextOffset:23});
+    await expect(journal.getAnalytics(owner(),{...query,metric:'overview'},mcp)).rejects.toMatchObject({code:'not_found'});
+  });
+  it('updates only the latest synced preferences and validates independent planner controls',async()=>{
+    const {journal,principal,epoch}=await qualify();
+    const id=requestId(),input={epoch,requestId:requestId(),confirm:true,action:'save_preferences',id,expectedVersion:null,appearanceRaw:'dark',
+      timetableStartHour:7,timetableEndHour:22,timetableShowsLivedTrace:true,timetableDimsFinished:true};
+    const created=await journal.execute(principal,input,mcp);
+    await expect(journal.execute(principal,{...input,requestId:requestId(),id:requestId()},mcp)).rejects.toMatchObject({code:'conflict'});
+    const updated=await journal.execute(principal,{...input,requestId:requestId(),expectedVersion:created.records[0]!.version,appearanceRaw:'system'},mcp);
+    expect(parsePayload({...updated.records[0]!,kind:'preferences'})?.appearanceRaw).toBe('system');
+    const grid={epoch,requestId:requestId(),confirm:true,action:'set_planner_preference',id:'timetableGridMinutes',expectedVersion:null,value:15};
+    const result=await journal.execute(principal,grid,mcp);expect(parsePayload({...result.records[0]!,kind:'plannerPreference'})).toEqual({value:15});
+    await expect(journal.execute(principal,{...grid,requestId:requestId(),expectedVersion:result.records[0]!.version,value:7},mcp)).rejects.toMatchObject({code:'invalid_input'});
+  });
 });
 
 describe('Anchor planner day and manual time parity',()=>{
@@ -486,11 +562,14 @@ describe('qualified private Anchor product service',()=>{
     expect(await runtime.tool(principal,list)).toMatchObject({ok:true,data:{records:[{kind:'planBlock',id:command.arguments.id}]}});
     const dayQuery={epoch,consentRevision,name:'anchor_hosted_get_planner_day',authorization:readToken,arguments:{day:'2026-12-23',timeZone:'UTC'}};
     expect(await runtime.tool(principal,dayQuery)).toMatchObject({ok:true,data:{kind:'confirmation',day:'2026-12-23',confirmation:null}});
+    const analytics={epoch,consentRevision,name:'anchor_hosted_get_analytics',authorization:readToken,arguments:{metric:'overview',from:'2026-12-22T00:00:00Z',to:'2026-12-24T00:00:00Z',timeZone:'UTC'}};
+    expect(await runtime.tool(principal,analytics)).toMatchObject({ok:true,data:{metric:'overview',rows:[{sessionCount:0,focusedSeconds:0}]}});
     expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision,authorization:writeToken})).toMatchObject({ok:true,data:{mcpAllowed:false}});
     expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision,authorization:writeToken})).toMatchObject({ok:true,data:{mcpAllowed:false}});
     expect(await runtime.revokeMcp(principal,{epoch,expectedConsentRevision:consentRevision+1,authorization:writeToken})).toMatchObject({ok:false,error:{code:'conflict'}});
     expect(await runtime.tool(principal,list)).toMatchObject({ok:false,error:{code:'consent_changed'}});
     expect(await runtime.tool(principal,dayQuery)).toMatchObject({ok:false,error:{code:'consent_changed'}});
+    expect(await runtime.tool(principal,analytics)).toMatchObject({ok:false,error:{code:'consent_changed'}});
     expect(await runtime.authority(principal,{deviceId})).toMatchObject({ok:true,data:{nativeAllowed:true,mcpAllowed:false}});
     const nativeArgs={...command.arguments,id:requestId(),requestId:requestId()};
     const native={epoch,grant,name:'anchor_hosted_execute',arguments:nativeArgs};
