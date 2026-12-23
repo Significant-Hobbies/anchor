@@ -53,14 +53,14 @@ struct MacAppShell<Detail: View>: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding private var selection: AnchorTab
-    private let controller: FocusController
+    private let controller: FocusController?
     private let isSettingsSelected: Bool
     private let onSettings: () -> Void
     private let detail: Detail
 
     init(
         selection: Binding<AnchorTab>,
-        controller: FocusController,
+        controller: FocusController?,
         isSettingsSelected: Bool,
         onSettings: @escaping () -> Void,
         @ViewBuilder detail: () -> Detail
@@ -104,7 +104,7 @@ struct MacAppShell<Detail: View>: View {
 private struct AnchorNavigationRail: View {
     @Environment(\.anchorTheme) private var theme
     @Binding var selection: AnchorTab
-    let controller: FocusController
+    let controller: FocusController?
     let metrics: MacShellMetrics
     let isSettingsSelected: Bool
     let onSettings: () -> Void
@@ -120,7 +120,7 @@ private struct AnchorNavigationRail: View {
                         item: item,
                         presentation: metrics.presentation,
                         isSelected: !isSettingsSelected && selection == item,
-                        carriesLiveSession: item == .focus && controller.hasSession
+                        carriesLiveSession: item == .focus && controller?.hasSession == true
                     ) {
                         selection = item
                     }
@@ -129,8 +129,8 @@ private struct AnchorNavigationRail: View {
 
             Spacer(minLength: Space.md)
 
-            if controller.hasSession {
-                sessionStatus
+            if let controller, controller.hasSession {
+                sessionStatus(controller)
                     .padding(.bottom, Space.xs)
             }
 
@@ -178,8 +178,9 @@ private struct AnchorNavigationRail: View {
         }
     }
 
-    private var sessionStatus: some View {
-        Button { selection = .focus } label: {
+    private func sessionStatus(_ controller: FocusController) -> some View {
+        let sessionClock = Format.clock(controller.session?.account.isOpenEnded == true ? controller.elapsed : controller.remaining)
+        return Button { selection = .focus } label: {
             if metrics.showsSessionClock {
                 HStack(spacing: Space.xs) {
                     Circle()
@@ -215,14 +216,6 @@ private struct AnchorNavigationRail: View {
         .buttonStyle(MacRailSurfaceButtonStyle())
         .help("\(controller.isRunning ? "In focus" : "Paused") · \(sessionClock)")
         .accessibilityLabel("\(controller.isRunning ? "In focus" : "Paused"), \(sessionClock)")
-    }
-
-    private var sessionClock: String {
-        Format.clock(
-            controller.session?.account.isOpenEnded == true
-                ? controller.elapsed
-                : controller.remaining
-        )
     }
 }
 
