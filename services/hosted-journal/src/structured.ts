@@ -207,8 +207,10 @@ export class AnchorHostedStructured {
     const writes:RecordWrite<AnchorKind>[]=[this.write('planBlock',input.id,next,prior.record,now)];
     if(prior.data&&linked?.payload&&input.end!==null) {
       const previous=parsePayload({...linked,kind:'actualEntry'})!;
+      // A native private note draft can be copied to an ended Review entry.
+      // Protect that entry in the same commit before the device applies it.
       writes.push(this.write('actualEntry',input.id,{...previous,title:prior.data.title===input.title?previous.title:input.title,
-        start:input.start,end:input.end},linked,now));
+        start:input.start,end:input.end,privateDeletionProtected:input.privateDeletionProtected===true||previous.privateDeletionProtected!==false},linked,now));
     }
     return writes;
   }

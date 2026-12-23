@@ -292,6 +292,14 @@ describe('Anchor planner day and manual time parity',()=>{
     await expect(journal.execute(principal,{...deletion,requestId:requestId(),action:'delete_actual_entry',expectedVersion:review.records[0]!.version},mcp)).rejects.toMatchObject({code:'conflict'});
     const deleted=await journal.execute(principal,{...deletion,requestId:requestId(),action:'delete_actual_entry',expectedVersion:closed.records[1]!.version},mcp);
     expect(deleted.records[0]?.payload).toBeNull();
+    const privateLogID=requestId();
+    const privateLog=await journal.execute(principal,{...command,id:privateLogID,requestId:requestId()},mcp);
+    const privateReview=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_actual_entry',id:privateLogID,expectedVersion:null,title:'Synthetic review',start,end},mcp);
+    const bothProtected=await journal.execute(principal,{...command,id:privateLogID,requestId:requestId(),expectedVersion:privateLog.records[0]!.version,
+      expectedReviewVersion:privateReview.records[0]!.version,end,privateDeletionProtected:true},authorized,true);
+    expect(bothProtected.records.map(row=>JSON.parse(row.payload!).privateDeletionProtected)).toEqual([true,true]);
+    for(const row of bothProtected.records) await expect(journal.execute(principal,{...deletion,id:row.id,requestId:requestId(),
+      action:row.kind==='planBlock'?'delete_time_log':'delete_actual_entry',expectedVersion:row.version},mcp)).rejects.toMatchObject({code:'protected_record'});
   });
   it('protects private-bearing or legacy unknown deletions from MCP and denies forged native consent',async()=>{
     const id=requestId(),legacyBlockID=requestId(),{journal,principal,epoch,clock,staged}=await qualify([
@@ -316,10 +324,18 @@ describe('Anchor planner day and manual time parity',()=>{
     const row=created.records[0]!;
     await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:row.id,expectedVersion:row.version,
       payload:JSON.stringify({...JSON.parse(row.payload!),privateDeletionProtected:false})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    const {privateDeletionProtected:_protected,...omitted}=JSON.parse(row.payload!);
+    await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:row.id,expectedVersion:row.version,
+      payload:JSON.stringify(omitted)}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    const clear=await journal.execute(principal,{...deletion,action:'save_actual_entry',requestId:requestId(),id:requestId(),expectedVersion:null,title:'Unprotected fixture',start:'2026-11-01T17:00:00Z',end:'2026-11-01T18:00:00Z'},mcp);
+    const clearRow=clear.records[0]!;
+    const rawDelete=await journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'actualEntry',id:clearRow.id,expectedVersion:clearRow.version,payload:null}]},authorized);
+    expect(rawDelete.records[0]?.payload).toBeNull();
     const block=await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'save_plan_block',id:requestId(),expectedVersion:null,
       ...plan,privateDeletionProtected:true},mcp);
     const protectedBlock=block.records[0]!;
     await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:protectedBlock.id,expectedVersion:protectedBlock.version,payload:null}]},authorized)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'delete_plan_block',id:protectedBlock.id,expectedVersion:protectedBlock.version},mcp)).rejects.toMatchObject({code:'protected_record'});
     expect((await journal.execute(principal,{epoch,requestId:requestId(),confirm:true,action:'delete_plan_block',id:protectedBlock.id,expectedVersion:protectedBlock.version,preservePrivate:true},authorized,true)).records[0]?.payload).toBeNull();
   });
   it('creates and reconciles recurring schedule templates, copies authored clock time across DST and archives derivatives only',async()=>{
