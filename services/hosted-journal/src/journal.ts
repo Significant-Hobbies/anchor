@@ -8,6 +8,8 @@ import { AnchorReplicaGrants } from './replicas';
 import { AnchorHostedStructured } from './structured';
 import { AnchorHostedPlannerDay, plannerDayAction, plannerDayRead } from './planner-day';
 import { HostedAnchorAnalytics, analyticsQuery } from './analytics';
+import { AnchorHostedQuarterGoals, quarterAction } from './quarter-goals';
+import { AnchorHostedQuarterReview, quarterReviewQuery, quarterItemsQuery, categoryDriftQuery, type QuarterReadName } from './quarter-review';
 
 const uuid = z.string().refine(value => validUUID(value) && value === value.toLowerCase());
 const version = uuid;
@@ -54,6 +56,8 @@ export class AnchorHostedJournal {
   readonly structured: AnchorHostedStructured;
   readonly plannerDay: AnchorHostedPlannerDay;
   readonly analytics: HostedAnchorAnalytics;
+  readonly quarterGoals: AnchorHostedQuarterGoals;
+  readonly quarterReview: AnchorHostedQuarterReview;
 
   constructor(db: D1Database, cipher: JournalCipher, private readonly clock: () => number = Date.now) {
     this.store = new HostedStore(db,cipher,'anchor',anchorPolicy);
@@ -63,6 +67,8 @@ export class AnchorHostedJournal {
     this.structured = new AnchorHostedStructured(this.store,clock);
     this.plannerDay = new AnchorHostedPlannerDay(this.store);
     this.analytics = new HostedAnchorAnalytics(this.store);
+    this.quarterGoals = new AnchorHostedQuarterGoals(this.store);
+    this.quarterReview = new AnchorHostedQuarterReview(this.store,this.quarterGoals);
   }
 
   async authority(principal: HostedPrincipal, authorize: ReplicaAuthorization) {
@@ -83,8 +89,11 @@ export class AnchorHostedJournal {
     const owner = await this.store.authority(principal);
     requireActive(owner,requestedEpoch); await authorize(owner);
     const record = await this.store.read(owner,kind,id);
+    const removedAssignment=record?.payload!=null&&kind==='quarterGoalAssignment'&&
+      !await this.quarterGoals.assignmentCurrent(owner,record,await this.quarterGoals.goals(owner));
     await this.store.assertUnchanged(owner);
-    return {record:record?.payload == null ? null : record,tombstoneVersion:record?.payload===null?record.version:null,sequence:owner.sequence};
+    return {record:record?.payload == null || removedAssignment ? null : record,
+      tombstoneVersion:record&&(record.payload===null||removedAssignment)?record.version:null,sequence:owner.sequence};
   }
 
   async list(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization) {
@@ -97,13 +106,29 @@ export class AnchorHostedJournal {
     requireActive(owner,requestedEpoch); await authorize(owner);
     const page = await this.store.recordPage(owner,{kind,id:afterID},[kind],limit+1);
     const rows = page.slice(0,limit);
+    let visible=rows.filter(row=>row.payload!==null);
+    if(kind==='quarterGoalAssignment') {
+      const goals=await this.quarterGoals.goals(owner);
+      const current:Row[]=[];
+      for(const row of visible)if(await this.quarterGoals.assignmentCurrent(owner,row,goals))current.push(row);
+      visible=current;
+    }
     await this.store.assertUnchanged(owner);
-    return {records:rows.filter(row=>row.payload!==null), nextAfterID:page.length>limit ? rows.at(-1)!.id : null, sequence:owner.sequence};
+    return {records:visible, nextAfterID:page.length>limit ? rows.at(-1)!.id : null, sequence:owner.sequence};
   }
 
   async execute(principal: HostedPrincipal, raw: unknown, authorize: ReplicaAuthorization,allowPrivatePreservation=false):Promise<ExecutionReceipt> {
     const parsed = journalAction.safeParse(raw);
     if (!parsed.success) {
+      const quarter=quarterAction.safeParse(raw);
+      if(quarter.success) {
+        const input=quarter.data,now=this.clock();
+        return this.store.mutate(principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
+          `anchor:request:${input.requestId}`,raw,async owner=>{
+            const writes=await this.quarterGoals.plan(owner,input,now,allowPrivatePreservation);
+            return {writes,result:{state:'applied' as const,records:writes.map(write=>write.record),sequence:owner.sequence+writes.length}};
+          });
+      }
       const dayAction=plannerDayAction.safeParse(raw);
       if (!dayAction.success) return this.structured.execute(principal,raw,authorize,allowPrivatePreservation);
       const input=dayAction.data,now=this.clock();
@@ -146,6 +171,21 @@ export class AnchorHostedJournal {
     const owner=await this.store.authority(principal);
     requireActive(owner,input.epoch);await authorize(owner);
     const result=await this.analytics.read(owner,input,this.clock());
+    await this.store.assertUnchanged(owner);
+    return result;
+  }
+
+  async getQuarter(principal:HostedPrincipal,name:QuarterReadName,raw:unknown,authorize:ReplicaAuthorization) {
+    const parsed=(name==='anchor_hosted_get_quarter_goal_review'?quarterReviewQuery:
+      name==='anchor_hosted_list_quarter_review_items'?quarterItemsQuery:categoryDriftQuery).safeParse(raw);
+    if(!parsed.success)throw new HostedJournalError('invalid_input','Invalid Anchor quarter review request.');
+    await this.timer.status(principal,parsed.data.epoch,authorize);
+    const owner=await this.store.authority(principal);
+    requireActive(owner,parsed.data.epoch);await authorize(owner);
+    const now=this.clock();
+    const result=name==='anchor_hosted_get_quarter_goal_review'?await this.quarterReview.review(owner,quarterReviewQuery.parse(raw),now):
+      name==='anchor_hosted_list_quarter_review_items'?await this.quarterReview.items(owner,quarterItemsQuery.parse(raw),now):
+        await this.quarterReview.drift(owner,categoryDriftQuery.parse(raw),now);
     await this.store.assertUnchanged(owner);
     return result;
   }
@@ -208,7 +248,8 @@ export class AnchorHostedJournal {
         }
         after={kind:page.at(-1)!.kind,id:page.at(-1)!.id};
       } while (true);
-      return [this.write('planBlock',input.id,null,prior,now)];
+      const marker=await this.store.read(owner,'planRemoval',input.id);
+      return [this.write('planBlock',input.id,null,prior,now),this.write('planRemoval',input.id,{blockID:input.id},marker,now)];
     }
     if (input.projectID) {
       const project=await this.store.read(owner,'project',input.projectID);

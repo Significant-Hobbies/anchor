@@ -3,6 +3,7 @@ import {
   HostedJournalError, type JournalRecordPolicy, type NativeRecord, type HostedRecord,
   type HostedStore, type Owner, type JournalGraphValidation,
 } from 'significant-hobbies-hub/hosted-journal';
+import { quarterSchemas, quarterKey, quarterIdentity, normalizedGoalName, type QuarterKind } from './quarter-policy';
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u);
 const date = z.iso.datetime({ offset: true });
@@ -61,6 +62,7 @@ export const schemas = {
   actualEntry: z.strictObject({ title, ...timed, sourcePlanID: uuid.nullable(), privateDeletionProtected: z.boolean().optional() }),
   plannerCheckIn: z.strictObject({ title, plannedStart: date, outcome: z.enum(['Successful','Unsuccessful','Blocked']) }),
   timerState: z.strictObject({ activeSessionID: uuid.nullable(), planBlockID: uuid.nullable(), capturePending: z.boolean() }),
+  ...quarterSchemas,
 } as const;
 export type AnchorKind = keyof typeof schemas;
 export const kinds = Object.keys(schemas) as AnchorKind[];
@@ -71,7 +73,32 @@ function invalid(): never {
   throw new HostedJournalError('invalid_record', 'The record does not match an approved Anchor journal projection.');
 }
 
+/** JSON.parse discards repeated keys. The raw record is encrypted and used
+ * in the native manifest, so reject that ambiguity before any persistence.
+ * Syntax is checked by JSON.parse first; this scan also detects escaped key
+ * spellings that decode to the same string. */
+function uniqueObjectKeys(raw:string) {
+  const stack:(Set<string>|null)[]=[];
+  for(let i=0;i<raw.length;i++) {
+    const char=raw[i];
+    if(char==='{')stack.push(new Set());
+    else if(char==='[')stack.push(null);
+    else if(char==='}'||char===']')stack.pop();
+    else if(char==='"') {
+      const start=i;
+      while(++i<raw.length){if(raw[i]==='\\')i++;else if(raw[i]==='"')break;}
+      let next=i+1;while(/\s/u.test(raw[next]??''))next++;
+      if(raw[next]!==':')continue;
+      const keys=stack.at(-1),key=JSON.parse(raw.slice(start,i+1)) as string;
+      if(!keys||keys.has(key))return false;
+      keys.add(key);
+    }
+  }
+  return true;
+}
+
 function canonicalKey(kind: AnchorKind, id: string) {
+  if (Object.hasOwn(quarterSchemas,kind)) return quarterKey(kind as QuarterKind,id);
   if (kind === 'timerState') return id === TIMER_ID;
   if (kind === 'plannerPreference') return ['timetableHourHeight','timetableGridMinutes','plannerReminderLeadMinutes'].includes(id);
   if (kind === 'threeThing') {
@@ -90,6 +117,7 @@ export function parsePayload<K extends AnchorKind>(record: {kind: K; id: string;
   if (record.payload === null) return null;
   let raw: unknown;
   try { raw = JSON.parse(record.payload); } catch { invalid(); }
+  if(!uniqueObjectKeys(record.payload))invalid();
   const parsed = schemas[record.kind].safeParse(raw);
   if (!parsed.success) invalid();
   const data = parsed.data as Payload<K>;
@@ -98,6 +126,7 @@ export function parsePayload<K extends AnchorKind>(record: {kind: K; id: string;
 }
 
 function validateIdentity(record: NativeRecord<AnchorKind>, data: Payload<AnchorKind>) {
+  if (Object.hasOwn(quarterSchemas,record.kind)&&!quarterIdentity(record.kind as QuarterKind,record.id,data)) invalid();
   switch (record.kind) {
     case 'threeThing': {
       const value = data as Payload<'threeThing'>;
@@ -131,7 +160,7 @@ function validateIdentity(record: NativeRecord<AnchorKind>, data: Payload<Anchor
 export const anchorPolicy: JournalRecordPolicy<AnchorKind> = {
   validate(record) { parsePayload(record); },
   requiredRecords: [{kind: 'timerState', id: TIMER_ID}],
-  canDelete(kind) { return !["timerState", "focusSession", "distraction", "savedTag", "project", "goal", "scheduleTemplate", "checklistItem"].includes(kind); },
+  canDelete(kind) { return !["timerState", "focusSession", "distraction", "savedTag", "project", "goal", "scheduleTemplate", "checklistItem", "planRemoval", "routineOccurrenceExclusion"].includes(kind); },
 };
 
 async function live<K extends AnchorKind>(owner: Owner, store: HostedStore<AnchorKind>, kind: K, id: string) {
@@ -144,6 +173,7 @@ async function live<K extends AnchorKind>(owner: Owner, store: HostedStore<Ancho
  * records for the same normalized day or materialized template occurrence. */
 function logicalIdentity(record:NativeRecord<AnchorKind>):string|null {
   if(record.payload===null) return null;
+  if(record.kind==='threeThing') return `thing/${parsePayload({...record,kind:'threeThing'})!.thingID}`;
   if(record.kind==='habitCompletion') {
     const value=parsePayload({...record,kind:'habitCompletion'})!;
     return `habitCompletion/${value.habitID}/${Date.parse(value.day)}`;
@@ -196,6 +226,11 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
     let after = {kind: '', id: ''};
     const liveKeys = new Set<string>();
     const checklistKinds = new Map<string, string>();
+    const threeThingIDs = new Set<string>();
+    const quarterGoals = new Map<string,string>();
+    const quarterGoalNames = new Set<string>();
+    const quarterAssignments:Payload<'quarterGoalAssignment'>[] = [];
+    const removedPlanIDs = new Set<string>();
     const requiredEdges: [AnchorKind, string][] = [];
     const readings: {itemID:string; kind:string}[] = [];
     do {
@@ -222,6 +257,29 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
             break;
           }
           case 'checklistItem': checklistKinds.set(row.id, parsePayload({...row, kind:'checklistItem'})!.kind); break;
+          case 'threeThing': {
+            const value=parsePayload({...row,kind:'threeThing'})!;
+            if(threeThingIDs.has(value.thingID)) invalid();
+            threeThingIDs.add(value.thingID); break;
+          }
+          case 'quarterGoal': {
+            const value=parsePayload({...row,kind:'quarterGoal'})!,name=normalizedGoalName(value.pillarID,value.name);
+            if(quarterGoalNames.has(name)) invalid();
+            quarterGoalNames.add(name); quarterGoals.set(value.pillarID,value.generation); break;
+          }
+          case 'quarterGoalAssignment': quarterAssignments.push(parsePayload({...row,kind:'quarterGoalAssignment'})!); break;
+          case 'quarterActivityAttribution': {
+            // Hosted record versions are assigned during migration. A native
+            // classification becomes authoritative only after a signed refresh
+            // against those exact versions and the current basis.
+            if(parsePayload({...row,kind:'quarterActivityAttribution'})!.sourceVersion!==null) invalid();
+            break;
+          }
+          case 'planRemoval': removedPlanIDs.add(row.id); break;
+          case 'routineOccurrenceExclusion': {
+            for(const id of parsePayload({...row,kind:'routineOccurrenceExclusion'})!.removedBlockIDs)removedPlanIDs.add(id);
+            break;
+          }
           case 'checklistCheck': case 'checklistNumber': {
             const value = parsePayload({...row, kind:row.kind})!;
             readings.push({itemID:value.itemID, kind:row.kind === 'checklistCheck' ? 'checkbox' : 'number'});
@@ -233,6 +291,11 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
     } while (true);
     if (requiredEdges.some(([kind,id]) => !liveKeys.has(`${kind}/${id}`)) ||
         readings.some(reading => checklistKinds.get(reading.itemID) !== reading.kind)) invalid();
+    for(const assignment of quarterAssignments) {
+      if(assignment.itemKind==='threeThing'?!threeThingIDs.has(assignment.itemID):!checklistKinds.has(assignment.itemID)) invalid();
+      if(assignment.link==='goal'&&quarterGoals.get(assignment.pillarID!)!==assignment.goalGeneration) invalid();
+    }
+    if([...removedPlanIDs].some(id=>liveKeys.has(`planBlock/${id}`)))invalid();
   },
   async mutation(owner, store, records) {
     await validateLogicalIdentities(owner,store,records);
@@ -240,6 +303,9 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
     const timer = await live(owner, store, 'timerState', TIMER_ID);
     if (!timer) invalid();
     for (const record of records) {
+      if(Object.hasOwn(quarterSchemas,record.kind)) {
+        throw new HostedJournalError('protected_record','Use the confirmed quarterly goal or planner occurrence operation.');
+      }
       if (record.kind === 'timerState') throw new HostedJournalError('protected_record', 'Use the logical timer operation.');
       if(record.kind==='habitCompletion'||record.kind==='dayPlanConfirmation') {
         const prior=await live(owner,store,record.kind,record.id),next=parsePayload({...record,kind:record.kind});
@@ -269,6 +335,9 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
       if (record.kind === 'planBlock') {
         const prior = await live(owner, store, 'planBlock', record.id);
         const next = parsePayload({...record, kind:'planBlock'});
+        if(next&&(await store.read(owner,'planRemoval',record.id))?.payload!=null) {
+          throw new HostedJournalError('protected_record','A removed planner entry cannot be recreated.');
+        }
         if(prior&&next===null&&prior.data.privateDeletionProtected!==false) {
           throw new HostedJournalError('protected_record','Use the confirmed native operation to preserve private annotations.');
         }
