@@ -696,18 +696,26 @@ public struct DayPlanService {
               block.state != .inProgress, block.snapshot() == expected else {
             throw CocoaError(.validationMissingMandatoryProperty)
         }
-        if let session = block.sessionID {
-            let query = FetchDescriptor<FocusSession>(predicate: #Predicate { $0.id == session })
-            guard try !removal.fetch(query).contains(where: { $0.isActive }) else {
+        let endedSession: FocusSession?
+        if let sessionID = block.sessionID {
+            let sessions = try removal.fetch(FetchDescriptor<FocusSession>(predicate: #Predicate { $0.id == sessionID }))
+            let linkedBlocks = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.sessionID == sessionID }))
+            guard sessions.count == 1, let session = sessions.first, !session.isActive,
+                  session.state == .finished, session.endedAt != nil, linkedBlocks.count == 1 else {
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
-        }
+            endedSession = session
+        } else { endedSession = nil }
+        guard let configuration = removal.container.configurations.first else { throw CocoaError(.validationMissingMandatoryProperty) }
+        try DayLedgerStore(storeURL: configuration.url, container: removal.container)
+            .stageScheduledRemoval(block, session: endedSession, context: removal, readLegacy: !configuration.isStoredInMemoryOnly)
         let key = block.templateID.map {
             Self.occurrenceKey($0, day: block.templateOccurrenceDay ?? block.plannedStart, calendar: calendar)
         } ?? "plan:\(id.uuidString)"
         removal.insert(RemovedCalendarOccurrence(eventKey: key, blockIDs: [id]))
         removal.delete(block)
         try removal.save()
+        NotificationCenter.default.post(name: .actualEntriesChanged, object: nil)
     }
 
     /// Atomically remove all local copies of one occurrence and remember the decision.

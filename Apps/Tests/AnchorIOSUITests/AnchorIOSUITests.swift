@@ -14,10 +14,13 @@ final class AnchorIOSUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Hosted journal is synced."].waitForExistence(timeout: 10))
         let tabs = app.segmentedControls["anchor.hosted.tabs"]
-        XCTAssertTrue(tabs.waitForExistence(timeout: 5))
         for tab in ["Today", "Focus", "Schedule", "Checklist", "Analysis", "Goals"] {
-            let button = tabs.buttons[tab]
+            let compact = app.buttons["anchor.hosted.tab." + tab.lowercased()]
+            let button = compact.exists ? compact : tabs.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 4))
+            if !button.isHittable {
+                app.scrollViews["anchor.hosted.tabs"].swipeLeft()
+            }
             button.tap()
             if tab == "Focus" { XCTAssertTrue(app.buttons["Start focusing"].waitForExistence(timeout: 4)) }
             if tab == "Schedule" { XCTAssertTrue(app.buttons["Add block"].waitForExistence(timeout: 4)) }

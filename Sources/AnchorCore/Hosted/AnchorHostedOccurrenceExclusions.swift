@@ -5,7 +5,7 @@ import SwiftData
 /// The hosted ledger can preserve a native user's decision to remove a row
 /// without transmitting a provider event key or calendar identity.
 @MainActor enum AnchorHostedOccurrenceExclusions {
-    struct SourceMarker: Codable, Equatable {
+    struct SourceMarker: Codable, Hashable {
         let eventKey: String
         let blockIDs: [String]
     }
@@ -15,6 +15,37 @@ import SwiftData
             SourceMarker(eventKey: $0.eventKey, blockIDs: $0.removedBlockIDs.sorted())
         }.sorted {
             ($0.eventKey, $0.blockIDs.joined(separator: ",")) < ($1.eventKey, $1.blockIDs.joined(separator: ","))
+        }
+    }
+
+    static func privateProviderMarkers(context: ModelContext) throws -> [SourceMarker] {
+        try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).compactMap { marker in
+            guard !marker.eventKey.hasPrefix("routine:"), !marker.eventKey.hasPrefix("plan:") else { return nil }
+            guard !marker.eventKey.isEmpty, marker.removedBlockIDs.allSatisfy({ UUID(uuidString: $0) != nil }) else {
+                throw AnchorHostedProjection.Error.invalidSource
+            }
+            // Keep exact native array bytes/order in the private annotation.
+            return SourceMarker(eventKey: marker.eventKey, blockIDs: marker.removedBlockIDs)
+        }
+    }
+
+    static func markerKey(_ marker: SourceMarker) throws -> String {
+        // This key exists only inside the encrypted annotation envelope.
+        "calendarRemoval/" + AnchorHostedProjection.digest(try AnchorContinuityRecords.encode(marker))
+    }
+
+    static func applyPrivateProviderMarkers(_ markers: [SourceMarker], context: ModelContext) throws {
+        var known = Set(try privateProviderMarkers(context: context))
+        for marker in markers {
+            guard !marker.eventKey.isEmpty, !marker.eventKey.hasPrefix("routine:"), !marker.eventKey.hasPrefix("plan:"),
+                  marker.blockIDs.allSatisfy({ UUID(uuidString: $0) != nil }) else {
+                throw AnchorHostedProjection.Error.invalidSource
+            }
+            if known.insert(marker).inserted {
+                let row = RemovedCalendarOccurrence(eventKey: marker.eventKey)
+                row.removedBlockIDs = marker.blockIDs
+                context.insert(row)
+            }
         }
     }
 

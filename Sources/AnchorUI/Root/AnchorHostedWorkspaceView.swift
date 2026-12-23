@@ -148,6 +148,9 @@ public struct AnchorHostedWorkspaceView: View {
 
 private struct HostedJournalContent: View {
     @Environment(\.anchorTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     let workspace: AnchorHostedNativeWorkspace
     let onRevoke: () -> Void
     @Query(QuarterGoals.descriptor) private var quarterRecords: [AnchorContinuityRecord]
@@ -188,9 +191,7 @@ private struct HostedJournalContent: View {
                     Image(systemName: "ellipsis.circle").accessibilityLabel("Hosted journal settings")
                 }
             }.padding(.horizontal, Space.md).padding(.top, Space.sm)
-            Picker("Journal", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(
-                .segmented
-            ).accessibilityIdentifier("anchor.hosted.tabs").padding(.horizontal, Space.md)
+            journalTabs.padding(.horizontal, Space.md)
             Group {
                 switch tab {
                 case .today: TodayScreen(onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
@@ -209,6 +210,43 @@ private struct HostedJournalContent: View {
         ) { BehaviorProfileEditor().anchorTheme() }.sheet(isPresented: $showPrivateHistory) {
             HostedPrivateHistory(workspace: workspace).anchorTheme()
         }
+    }
+
+    @ViewBuilder private var journalTabs: some View {
+        #if os(iOS)
+        if horizontalSizeClass == .compact {
+            ViewThatFits(in: .horizontal) {
+                compactTabs
+                ScrollView(.horizontal, showsIndicators: false) { compactTabs }
+            }
+            .accessibilityIdentifier("anchor.hosted.tabs")
+        } else {
+            segmentedTabs
+        }
+        #else
+        segmentedTabs
+        #endif
+    }
+
+    private var segmentedTabs: some View {
+        Picker("Journal", selection: $tab) {
+            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
+        }.pickerStyle(.segmented).accessibilityIdentifier("anchor.hosted.tabs")
+    }
+
+    private var compactTabs: some View {
+        HStack(spacing: 2) {
+            ForEach(Tab.allCases, id: \.self) { item in
+                Button { tab = item } label: {
+                    Text(item.rawValue).font(.caption.weight(.semibold)).fixedSize()
+                        .padding(.horizontal, 4).frame(minWidth: 44, minHeight: 44)
+                        .background(tab == item ? theme.surfaceRaised : .clear, in: Capsule())
+                        .foregroundStyle(tab == item ? theme.textPrimary : theme.textSecondary)
+                }.buttonStyle(.plain)
+                    .accessibilityAddTraits(tab == item ? .isSelected : [])
+                    .accessibilityIdentifier("anchor.hosted.tab." + item.rawValue.lowercased())
+            }
+        }.padding(.horizontal, 2).background(theme.surface, in: Capsule()).fixedSize(horizontal: true, vertical: false)
     }
 }
 

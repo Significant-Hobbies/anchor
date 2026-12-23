@@ -214,7 +214,7 @@ enum AnchorHostedPrivateDeletionProtection: String, Codable {
         guard let id = row["id"] as? String, let uuid = UUID(uuidString: id) else { throw Error.invalidSource }
         var fields = try fields(row)
         for name in [
-            "projectID", "goalID", "sessionID", "templateID", "habitID", "blockID", "distractionID", "sourcePlanID",
+            "projectID", "goalID", "sessionID", "templateID", "habitID", "blockID", "distractionID", "sourcePlanID", "sourceSessionID",
         ] {
             if let value = fields[name] as? String {
                 guard let uuid = UUID(uuidString: value) else { throw Error.invalidSource }

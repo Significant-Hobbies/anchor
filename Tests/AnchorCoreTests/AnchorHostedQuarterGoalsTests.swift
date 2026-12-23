@@ -95,7 +95,7 @@ import Testing
         let goal = QuarterGoal(.pay, outcome: "Find meaningful work")
         let goalKey = QuarterGoals.key(.pay)
         let ruleID = UUID()
-        let raw = try AnchorContinuityRecords.encode(QuarterGoals.Edit.rule("PRIVATE_LEGACY_TITLE", .goal(.pay)))
+        let raw = try AnchorContinuityRecords.encode(QuarterGoals.Edit.rule("private_legacy_title", .goal(.pay)))
         context.insert(
             AnchorContinuityRecord(
                 id: UUID(), domain: "quarterGoals", key: goalKey, generation: 2, revision: 4,
@@ -109,6 +109,12 @@ import Testing
         let rule = try #require(privateRows.first { $0.id == ruleID })
         #expect(rule.originalPayload == raw)
         #expect(rule.effectivePayload != raw)
+        #expect(try !read(container).isManual("PRIVATE_LEGACY_TITLE"))
+        if let effective = rule.effectivePayload,
+            case .rule(_, _, let generation) = try JSONDecoder().decode(QuarterGoals.Edit.self, from: effective)
+        {
+            #expect(generation != QuarterGoals.lineage(key: goalKey, generation: 2))
+        } else { Issue.record("Expected a retained inactive legacy rule") }
         #expect(try read(container).generation(for: .pay) == QuarterGoals.lineage(key: goalKey, generation: 2))
         #expect(try ModelContext(container).fetch(QuarterGoals.descriptor).first { $0.id == ruleID }?.payload == raw)
     }
@@ -136,6 +142,19 @@ import Testing
         let materialized = try ModelContext(replica.container).fetch(FetchDescriptor<RemovedCalendarOccurrence>())
         #expect(materialized.contains { $0.eventKey == "routine:\(template.uuidString):2027-1-5" })
         #expect(!materialized.contains { $0.eventKey == "PRIVATE_PROVIDER_EVENT" })
+        let privateValues = try AnchorPrivateAnnotations(container: source).capture()
+        let privateMarkers = privateValues.filter { $0.key.hasPrefix("calendarRemoval/") }
+        #expect(privateMarkers.count == 1)
+        let annotations = AnchorPrivateAnnotations(container: replica.container)
+        try annotations.retain(privateMarkers.map {
+            .init(key: $0.key, id: UUID(), modifiedAt: .now, payload: $0.value)
+        })
+        try annotations.applyLatest()
+        let afterPrivate = try ModelContext(replica.container).fetch(FetchDescriptor<RemovedCalendarOccurrence>())
+        #expect(afterPrivate.contains { $0.eventKey == "PRIVATE_PROVIDER_EVENT" })
+        let revisionCount = try annotations.revisions().count
+        _ = try annotations.captureEdits()
+        #expect(try annotations.revisions().count == revisionCount)
 
         context.insert(
             AnchorContinuityRecord(
@@ -145,6 +164,43 @@ import Testing
         #expect(throws: AnchorHostedProjection.Error.invalidSource) {
             try sourceProjection.validateMigrationSourceCoverage()
         }
+    }
+
+    @Test func privateTextIdentityCollisionCannotBecomeHostedAssignment() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let url = root.appending(path: "source.store")
+        let source = try AnchorStore.makeContainer(kind: .inMemory)
+        let item = try DailyChecklistStore(storeURL: url, container: source).add("PRIVATE_TEXT_TITLE", kind: .text).items.last!
+        let safe = try AnchorHostedRecord(kind: "threeThing", id: "2027-01-01/0",
+            fields: ["day": "2027-01-01", "slot": 0, "thingID": item.id.uuidString.lowercased(), "title": "Safe", "isDone": false])
+        #expect(throws: AnchorHostedProjection.Error.duplicateIdentity) {
+            try AnchorHostedQuarterGoals.safeProjection(context: ModelContext(source), records: [safe])
+        }
+    }
+
+    @Test func replayedLegacyRuleDoesNotPublishSyntheticPrivateRevision() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = source.mainContext
+        let goal = QuarterGoal(.pay, outcome: "Find meaningful work")
+        context.insert(AnchorContinuityRecord(id: UUID(), domain: "quarterGoals", key: QuarterGoals.key(.pay),
+            revision: 1, payload: try AnchorContinuityRecords.encode(QuarterGoals.Edit.goal(goal))))
+        context.insert(AnchorContinuityRecord(id: UUID(), domain: "quarterGoals", key: UUID().uuidString,
+            revision: 1, payload: try AnchorContinuityRecords.encode(QuarterGoals.Edit.rule("private_title", .goal(.pay)))))
+        try context.save()
+        let projected = try AnchorHostedQuarterGoals.safeProjection(context: ModelContext(source), records: [])
+        let replica = try AnchorHostedReplicaApplier(replicaURL: root.appending(path: "replica.store"))
+        try replica.apply(projected.map(row))
+        let annotations = AnchorPrivateAnnotations(container: replica.container)
+        let captured = try AnchorPrivateAnnotations(container: source).capture(includeQuarterHistory: true)
+        try annotations.retain(captured.map { .init(key: $0.key, id: UUID(), modifiedAt: .now, payload: $0.value) })
+        try annotations.applyLatest()
+        #expect(try read(replica.container).isManual("PRIVATE_TITLE"))
+        let count = try annotations.revisions().count
+        _ = try annotations.captureEdits()
+        #expect(try annotations.revisions().count == count)
     }
 
     @Test func exactAttributionBasisAndPayloadNeverTransmitTitle() throws {

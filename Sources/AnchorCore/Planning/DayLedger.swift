@@ -9,11 +9,77 @@ public struct DayLedgerEntry: Identifiable, Codable, Equatable, Sendable {
     public var start: Date
     public var end: Date
     public let sourcePlanID: UUID?
+    /// A retained Review copy suppresses the same finished focus interval
+    /// even after the original scheduled block has been removed.
+    public let sourceSessionID: UUID?
     public var notes: String
 
-    public init(id: UUID = UUID(), title: String, start: Date, end: Date, notes: String = "", sourcePlanID: UUID? = nil) {
+    struct RetainedPlanNote: Codable, Equatable, Sendable {
+        let details: String
+        let loggedTimeNotes: Data?
+        let behaviorPatternRaw: String?
+        let lifeDirectionRaw: String?
+
+        init?(_ block: PlanBlock) {
+            details = block.details
+            loggedTimeNotes = block.loggedTimeNotes
+            behaviorPatternRaw = block.behaviorPatternRaw
+            lifeDirectionRaw = block.lifeDirectionRaw
+            guard !details.isEmpty || loggedTimeNotes != nil || behaviorPatternRaw != nil || lifeDirectionRaw != nil else {
+                return nil
+            }
+        }
+
+        var recoveryPieces: [String] {
+            [details, loggedTimeNotes.map { String(decoding: $0, as: UTF8.self) } ?? "",
+             behaviorPatternRaw ?? "", lifeDirectionRaw ?? ""]
+        }
+    }
+    // This private continuity content is intentionally absent from every
+    // hosted structured record and native MCP response.
+    var retainedPlanNotes: [RetainedPlanNote]?
+
+    struct PrivateNote: Codable, Equatable {
+        let notes: String
+        let retainedPlanNotes: [RetainedPlanNote]?
+
+        static func decode(_ bytes: Data) throws -> Self {
+            let decoder = JSONDecoder()
+            if let notes = try? decoder.decode(String.self, from: bytes) {
+                return Self(notes: notes, retainedPlanNotes: nil)
+            }
+            return try decoder.decode(Self.self, from: bytes)
+        }
+
+        var pieces: [String] { [notes] + (retainedPlanNotes ?? []).flatMap(\.recoveryPieces) }
+        var hasContent: Bool { !notes.isEmpty || retainedPlanNotes?.isEmpty == false }
+    }
+    var hasPrivateContent: Bool { !notes.isEmpty || retainedPlanNotes?.isEmpty == false }
+
+    public var retainedPlanNoteText: [String] {
+        (retainedPlanNotes ?? []).flatMap(\.recoveryPieces).filter { !$0.isEmpty && $0 != notes }
+    }
+
+    func privateAnnotationPayload() throws -> Data {
+        if let retainedPlanNotes, !retainedPlanNotes.isEmpty {
+            return try AnchorContinuityRecords.encode(PrivateNote(notes: notes, retainedPlanNotes: retainedPlanNotes))
+        }
+        return try AnchorContinuityRecords.encode(notes)
+    }
+
+    mutating func applyPrivateAnnotation(_ bytes: Data) throws {
+        let content = try PrivateNote.decode(bytes)
+        notes = content.notes
+        for retained in content.retainedPlanNotes ?? [] where !(retainedPlanNotes ?? []).contains(retained) {
+            if retainedPlanNotes == nil { retainedPlanNotes = [] }
+            retainedPlanNotes?.append(retained)
+        }
+    }
+
+    public init(id: UUID = UUID(), title: String, start: Date, end: Date, notes: String = "", sourcePlanID: UUID? = nil, sourceSessionID: UUID? = nil) {
         self.id = id
         self.sourcePlanID = sourcePlanID
+        self.sourceSessionID = sourceSessionID
         self.title = title
         self.start = start
         self.end = end
@@ -32,6 +98,45 @@ public struct DayLedgerEntry: Identifiable, Codable, Equatable, Sendable {
 
     public func seconds(in period: DateInterval) -> Double {
         max(0, min(end, period.end).timeIntervalSince(max(start, period.start)))
+    }
+}
+
+/// Canonical recorded intervals shared by the native review and deletion
+/// preservation. A saved actual overrides its linked timer or block fallback.
+@MainActor public enum DayLedgerActuals {
+    static func sessionEntry(_ session: FocusSession, linkedBlockID: UUID?) -> DayLedgerEntry? {
+        guard let end = session.endedAt, end > session.startedAt else { return nil }
+        let title = session.intent.isEmpty ? session.goal?.title ?? "Focus session" : session.intent
+        return DayLedgerEntry(id: linkedBlockID ?? session.id, title: title, start: session.startedAt, end: end,
+                              sourcePlanID: linkedBlockID, sourceSessionID: linkedBlockID == nil ? nil : session.id)
+    }
+
+    static func blockEntry(_ block: PlanBlock) -> DayLedgerEntry? {
+        guard let start = block.actualStartedAt, let end = block.actualEndedAt, end > start else { return nil }
+        return DayLedgerEntry(id: block.id, title: block.title, start: start, end: end, notes: block.recordedNotes,
+                              sourcePlanID: block.isUnplannedTimeLog ? nil : block.id)
+    }
+
+    public static func materialize(saved: [DayLedgerEntry], blocks: [PlanBlock], sessions: [FocusSession],
+                                   allBlocks: [PlanBlock]) -> [DayLedgerEntry] {
+        var entries = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for block in blocks where block.isUnplannedTimeLog && block.state == .inProgress && block.actualEndedAt == nil {
+            entries.removeValue(forKey: block.id)
+        }
+        let linked = Dictionary(allBlocks.filter { !$0.isUnplannedTimeLog }.compactMap {
+            block in block.sessionID.map { ($0, block.id) }
+        }, uniquingKeysWith: { first, _ in first })
+        let savedSessionIDs = Set(entries.values.compactMap(\.sourceSessionID))
+        for session in sessions where !savedSessionIDs.contains(session.id) {
+            let id = linked[session.id] ?? session.id
+            if entries[id] == nil, let entry = sessionEntry(session, linkedBlockID: linked[session.id]) {
+                entries[id] = entry
+            }
+        }
+        for block in blocks where entries[block.id] == nil {
+            if let entry = blockEntry(block) { entries[block.id] = entry }
+        }
+        return Array(entries.values)
     }
 }
 
@@ -215,7 +320,7 @@ public struct DayLedgerStore {
             if command.action == .deleteActualEntry {
                 // Deleting an unseen reflection from ChatGPT would discard
                 // private content the safe projection cannot describe.
-                guard current.notes.isEmpty else { throw AnchorCommandError.protected }
+                guard !current.hasPrivateContent else { throw AnchorCommandError.protected }
                 transaction.put(nil, for: key)
                 return [id]
             }
@@ -237,6 +342,37 @@ public struct DayLedgerStore {
         return try continuity.inspect(in: .actuals, keys: [key]) { transaction in
             transaction.importLegacy(try legacyPayloads(legacy.entries.filter { $0.id == id }), retainConflicts: true)
             return transaction.containsVersion(for: key)
+        }
+    }
+
+    /// Preserve the exact recorded history before a scheduled row disappears.
+    /// The caller saves this continuity edit and the removal marker atomically.
+    @MainActor func stageScheduledRemoval(_ block: PlanBlock, session: FocusSession?, context: ModelContext,
+                                         readLegacy: Bool) throws {
+        guard let continuity else { throw CocoaError(.validationMissingMandatoryProperty) }
+        let legacy = readLegacy ? availableLegacy() : (entries: [], hasUnreadableFiles: false)
+        guard !legacy.hasUnreadableFiles else { throw CocoaError(.fileReadCorruptFile) }
+        let id = block.id
+        let key = id.uuidString
+        try continuity.transaction(in: .actuals, keys: [key], context: context, save: false) { tx in
+            tx.importLegacy(try legacyPayloads(legacy.entries.filter { $0.id == id }), retainConflicts: true)
+            guard tx.legacyAlternates.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            let prior = try tx.payloads[key].map { try JSONDecoder().decode(DayLedgerEntry.self, from: $0) }
+            guard prior?.sourcePlanID == nil || prior?.sourcePlanID == id,
+                  session == nil || prior?.sourceSessionID == nil || prior?.sourceSessionID == session?.id else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            guard let actual = prior ?? session.flatMap({ DayLedgerActuals.sessionEntry($0, linkedBlockID: id) })
+                ?? DayLedgerActuals.blockEntry(block) else { return }
+            var saved = DayLedgerEntry(id: id, title: actual.title, start: actual.start, end: actual.end,
+                                       notes: actual.notes, sourcePlanID: id,
+                                       sourceSessionID: session?.id ?? actual.sourceSessionID)
+            saved.retainedPlanNotes = actual.retainedPlanNotes
+            if let note = DayLedgerEntry.RetainedPlanNote(block), !(saved.retainedPlanNotes ?? []).contains(note) {
+                if saved.retainedPlanNotes == nil { saved.retainedPlanNotes = [] }
+                saved.retainedPlanNotes?.append(note)
+            }
+            tx.put(try AnchorContinuityRecords.encode(saved), for: key)
         }
     }
 
@@ -324,7 +460,8 @@ extension DayLedgerStore {
                 var row = try Self.agentRow(entry)
                 var fields = try AnchorHostedProjection.fields(row)
                 fields["privateDeletionProtected"] = try AnchorHostedPrivateDeletionProtection.projected(
-                    hasPrivateContent: !entry.notes.isEmpty, known: protection["actualEntry/" + id.uuidString.lowercased()])
+                    hasPrivateContent: entry.hasPrivateContent, known: protection["actualEntry/" + id.uuidString.lowercased()])
+                if let sourceSessionID = entry.sourceSessionID { fields["sourceSessionID"] = sourceSessionID.uuidString.lowercased() }
                 row["data"] = fields
                 return try AnchorHostedProjection.project(kind: "actualEntry", row: row, modifiedAt: entry.end)
             }

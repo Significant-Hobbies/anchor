@@ -536,17 +536,20 @@ import SwiftData
                         try JSONDecoder().decode(DayLedgerEntry.self, from: $0)
                     }
                     if row.payload == nil {
-                        if let prior, !prior.notes.isEmpty {
-                            try retainPrivate(
-                                key: "actualEntry/" + row.id, payload: Data(prior.notes.utf8), context: context)
+                        if let prior, prior.hasPrivateContent {
+                            let payload = prior.retainedPlanNotes?.isEmpty == false
+                                ? try prior.privateAnnotationPayload() : Data(prior.notes.utf8)
+                            try retainPrivate(key: "actualEntry/" + row.id, payload: payload, context: context)
                         }
                         transaction.put(nil, for: key)
                         continue
                     }
                     let f = try Fields(row)
-                    let entry = DayLedgerEntry(
+                    var entry = DayLedgerEntry(
                         id: id, title: try f.string("title"), start: try f.date("start"), end: try f.date("end"),
-                        notes: prior?.notes ?? "", sourcePlanID: try f.optionalUUID("sourcePlanID"))
+                        notes: prior?.notes ?? "", sourcePlanID: try f.optionalUUID("sourcePlanID"),
+                        sourceSessionID: f.values["sourceSessionID"] == nil ? nil : try f.uuid("sourceSessionID"))
+                    entry.retainedPlanNotes = prior?.retainedPlanNotes
                     transaction.put(try AnchorContinuityRecords.encode(entry), for: key)
                     try persistPrivateDeletionProtection(
                         kind: kind, id: row.id, flag: f.optionalBool("privateDeletionProtected"), context: context)

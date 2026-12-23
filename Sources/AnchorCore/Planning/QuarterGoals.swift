@@ -70,6 +70,7 @@ public struct QuarterGoals: Sendable {
         let generation: UUID?
     }
     private var generations: [Pillar: UUID] = [:]
+    private var legacyGenerations: [Pillar: UUID] = [:]
     private var items: [UUID: BoundLink] = [:]
     private var rules: [String: BoundLink] = [:]
     public init() {}
@@ -94,7 +95,13 @@ public struct QuarterGoals: Sendable {
             case .automatic(let enabled): automaticReview = enabled
             case .goal(let goal):
                 goals[goal.pillar] = goal
-                generations[goal.pillar] = goal.generation ?? Self.lineage(key: key, generation: latest[key]?.generation ?? 0)
+                let generation = latest[key]?.generation ?? 0
+                let resolved = goal.generation ?? Self.lineage(key: key, generation: generation)
+                generations[goal.pillar] = resolved
+                // An old generationless edit cannot prove that it targeted
+                // a recreated goal. Only the original legacy lifecycle
+                // may accept an unbound reference.
+                if goal.generation == nil, generation == 0 { legacyGenerations[goal.pillar] = resolved }
             case .rule(let name, let link, let generation): ruleCandidates[name, default: []].append(BoundLink(link: link, generation: generation))
             case .item(let id, let link, let generation): items[id] = BoundLink(link: link, generation: generation)
             }
@@ -216,12 +223,15 @@ public struct QuarterGoals: Sendable {
     /// lineage. Migrated/private mirror links always carry a bound generation.
     private func active(_ bound: BoundLink?) -> GoalLink? {
         guard let bound else { return nil }
-        if case .goal(let pillar) = bound.link,
-           let generation = bound.generation, generations[pillar] != generation { return nil }
+        if case .goal(let pillar) = bound.link {
+            let generation = bound.generation ?? legacyGenerations[pillar]
+            guard let generation, generations[pillar] == generation else { return nil }
+        }
         return active(bound.link)
     }
 
     public func generation(for pillar: Pillar) -> UUID? { generations[pillar] }
+    func legacyGeneration(for pillar: Pillar) -> UUID? { legacyGenerations[pillar] }
 
     public func assignment(for id: UUID) -> GoalLink? { active(items[id]) }
 

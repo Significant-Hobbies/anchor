@@ -675,12 +675,13 @@ struct GoalsScreen: View {
         }
         let focusIDs = Set(sessions.map(\.id))
         let linkedIDs = Set(plans.filter { $0.sessionID.map(focusIDs.contains) == true }.map(\.id))
+        let detached = Set(data.entries.filter { !linkedIDs.contains($0.id) }.compactMap(\.sourceSessionID))
         for entry in data.entries + data.ongoing where period.contains(entry.start) &&
             !focusIDs.contains(entry.id) && !linkedIDs.contains(entry.id) {
             result.append(.init(title: entry.title, source: "Recorded", date: entry.start))
         }
-        for session in sessions where period.contains(session.startedAt) {
-            let title = session.intent.isEmpty ? session.goal?.title ?? "Focus" : session.intent
+        for session in sessions where period.contains(session.startedAt) && !detached.contains(session.id) {
+            let title = session.intent.isEmpty ? session.goal?.title ?? "Focus session" : session.intent
             result.append(.init(title: title, source: "Focus", date: session.startedAt))
         }
         return result.filter { !needsReview || link($0) == .review }.sorted { $0.date > $1.date }

@@ -48,7 +48,7 @@ struct CalendarEventRemovalDialog: ViewModifier {
             .alert(item: $request) { event in
                 if let block = event.local {
                     let scope = block.templateID == nil ? "" : " Other dates in the series stay scheduled."
-                    let logged = block.actualStartedAt == nil ? "" : " Time logged directly on this entry will also be removed."
+                    let logged = block.actualStartedAt == nil ? "" : " Recorded time stays in your Review."
                     return Alert(title: Text("Delete scheduled entry?"),
                                  message: Text("Delete “\(event.title)” from your schedule?\(scope)\(logged) Focus sessions and separate Done entries stay in History."),
                                  primaryButton: .destructive(Text("Delete")) {

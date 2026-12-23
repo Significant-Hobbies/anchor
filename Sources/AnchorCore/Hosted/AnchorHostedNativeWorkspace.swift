@@ -697,13 +697,14 @@ import SwiftData
             return fields["thingID"] as? String == identity
         }
         guard matches.count <= 1 else { throw HostedJournalError.invalidResponse }
-        if let match = matches.first { return (match.kind, match.version) }
-        // A private text item is the only item allowed to bypass the hosted
-        // semantic path. A new unsynced structured item fails closed.
-        guard try AnchorHostedQuarterGoals.privateTextItems(context: ModelContext(container)).contains(id) else {
-            throw HostedJournalError.nativeAccessDisabled
+        let privateText = try AnchorHostedQuarterGoals.privateTextItems(context: ModelContext(container)).contains(id)
+        if privateText {
+            guard matches.isEmpty else { throw HostedJournalError.invalidResponse }
+            return nil
         }
-        return nil
+        if let match = matches.first { return (match.kind, match.version) }
+        // A new unsynced structured item fails closed.
+        throw HostedJournalError.nativeAccessDisabled
     }
 
     public func setQuarterGoalAssignment(itemID: UUID, link: GoalLink?, goals: QuarterGoals) async -> Bool {
@@ -765,6 +766,9 @@ import SwiftData
             let goals = QuarterGoals(records: rows)
             let earlier = Dictionary(uniqueKeysWithValues:
                 ledger.currentRecords(kinds: ["quarterActivityAttribution"]).map { ($0.id, $0) })
+            let expectedVersions = Dictionary(uniqueKeysWithValues: sources.compactMap { source in
+                ledger.version(kind: "quarterActivityAttribution", id: source.key).map { (source.key, $0) }
+            })
             var selected: [AnchorHostedQuarterAttributions.Source] = []
             var inferredOnce = false
             var scanned = 0
@@ -789,7 +793,7 @@ import SwiftData
                 let link = goals.resolved(source.title, suggestion: quarterSuggestions[source.title])
                 if try AnchorHostedQuarterAttributions.mutation(
                     source: source, basis: basis, link: link, goals: goals, prior: earlier[source.key],
-                    expectedVersion: ledger.version(kind: "quarterActivityAttribution", id: source.key), date: .now) != nil {
+                    expectedVersion: expectedVersions[source.key], date: .now) != nil {
                     selected.append(source)
                     if selected.count == 20 { break }
                 }
@@ -806,11 +810,13 @@ import SwiftData
             guard current.privateRuleFingerprint == ledger.privateQuarterRuleFingerprint else { return }
             var mutations: [[String: Any]] = []
             for source in selected {
-                guard ledger.version(kind: source.kind, id: source.recordID) == source.version else { continue }
+                guard ledger.version(kind: source.kind, id: source.recordID) == source.version,
+                    ledger.version(kind: "quarterActivityAttribution", id: source.key) == expectedVersions[source.key]
+                else { continue }
                 let link = current.resolved(source.title, suggestion: quarterSuggestions[source.title])
                 if let fields = try AnchorHostedQuarterAttributions.mutation(
                     source: source, basis: basis, link: link, goals: current, prior: earlier[source.key],
-                    expectedVersion: ledger.version(kind: "quarterActivityAttribution", id: source.key), date: .now) {
+                    expectedVersion: expectedVersions[source.key], date: .now) {
                     mutations.append(fields)
                 }
             }
@@ -913,17 +919,29 @@ import SwiftData
                 // concurrent preference edit rejects this exact CAS.
                 if quarterGoals.hasPrivateRules || ledger.privateQuarterRuleFingerprint != nil {
                     do {
+                        var expectedLocal = try projection.snapshot(migrating: false)
                         let receipt = try await replication.semantic(name: "anchor_hosted_execute", arguments: [
                             "action": "set_quarter_goal_review", "quarter": "2027Q1", "enabled": quarterGoals.automaticReview,
                             "requestId": UUID().uuidString.lowercased(), "confirm": true,
                             "expectedVersion": ledger.version(kind: "quarterGoalPreference", id: "automaticReview") as Any? ?? NSNull(),
                         ], confirmed: true)
+                        guard try projection.snapshot(migrating: false) == expectedLocal else {
+                            throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                        }
                         while ledger.cursor < receipt.sequence {
                             try Task.checkCancellation()
-                            _ = try await replication.pullNext(apply: { rows in
-                                _ = try privateAnnotations.captureEdits()
-                                try applier.apply(rows)
-                            })
+                            let snapshot = expectedLocal
+                            _ = try await replication.pullNext(
+                                validateBeforeReservation: {
+                                    guard try projection.snapshot(migrating: false) == snapshot else {
+                                        throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                                    }
+                                },
+                                apply: { rows in
+                                    _ = try privateAnnotations.captureEdits()
+                                    try applier.apply(rows)
+                                })
+                            expectedLocal = try projection.snapshot(migrating: false)
                         }
                         // The ordered receipt is durable. A crash before
                         // recording this local marker merely repeats an

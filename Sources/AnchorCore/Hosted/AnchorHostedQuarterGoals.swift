@@ -140,6 +140,9 @@ extension Pillar {
         let winners = try latest(rows)
         let goals = QuarterGoals(records: rows)
         let itemKinds = try itemIdentities(records)
+        guard try privateTextItems(context: context).isDisjoint(with: itemKinds.keys) else {
+            throw AnchorHostedProjection.Error.duplicateIdentity
+        }
         var projected: [AnchorHostedRecord] = []
         for row in winners.values {
             let edit = try checkedEdit(row)
@@ -211,7 +214,7 @@ extension Pillar {
             } else {
                 role = .archive
             }
-            guard includeHistory || role != .archive else { return nil }
+            guard includeHistory || (role != .archive && winners[row.key]?.id == row.id) else { return nil }
             let effective: Data?
             switch edit {
             case .rule(let title, let link, let generation):
@@ -236,8 +239,14 @@ extension Pillar {
 
     private static func boundGeneration(_ link: GoalLink, explicit: UUID?, goals: QuarterGoals, rawID: UUID) -> UUID? {
         guard case .goal(let pillar) = link else { return nil }
-        // A dangling old link cannot attach to a new lifecycle later.
-        return explicit ?? goals.generation(for: pillar) ?? rawID
+        // Only generation zero of an original legacy goal provides
+        // evidence for a generationless link. Keep ambiguous raw links
+        // encrypted, bound to an identity which cannot match the live goal.
+        if let explicit { return explicit }
+        if let legacy = goals.legacyGeneration(for: pillar) { return legacy }
+        let inactive = QuarterGoals.lineage(key: "unbound-private/" + rawID.uuidString, generation: 0)
+        return inactive == goals.generation(for: pillar)
+            ? QuarterGoals.lineage(key: "unbound-private/" + rawID.uuidString, generation: 1) : inactive
     }
 
     static func privateTextItems(context: ModelContext) throws -> Set<UUID> {
@@ -261,8 +270,39 @@ extension Pillar {
             })
     }
 
+    static func safeNativeItemIDs(context: ModelContext) throws -> Set<UUID> {
+        let thingDomain = AnchorContinuityRecords.Domain.threeThings.rawValue
+        let itemDomain = AnchorContinuityRecords.Domain.checklist.rawValue
+        let rows = try context.fetch(FetchDescriptor<AnchorContinuityRecord>(
+            predicate: #Predicate { $0.domain == thingDomain || $0.domain == itemDomain }))
+        var latest: [String: AnchorContinuityRecords.Version] = [:]
+        for row in rows {
+            guard row.domain == thingDomain || row.key.hasSuffix("/item") else { continue }
+            let key = row.domain + "/" + row.key
+            let candidate = version(row)
+            if latest[key]?.precedes(candidate) != false { latest[key] = candidate }
+        }
+        var ids = Set<UUID>()
+        for (key, current) in latest {
+            guard let payload = current.payload else { continue }
+            if key.hasPrefix(thingDomain + "/") {
+                let thing = try JSONDecoder().decode(ThreeThingsDay.Thing.self, from: payload)
+                guard ids.insert(thing.id).inserted else { throw AnchorHostedProjection.Error.duplicateIdentity }
+            } else if try DailyChecklistStore.hostedItemKind(payload) != "text" {
+                let rawID = String(key.dropFirst(itemDomain.count + 1).dropLast("/item".count))
+                guard let id = UUID(uuidString: rawID), ids.insert(id).inserted else {
+                    throw AnchorHostedProjection.Error.duplicateIdentity
+                }
+            }
+        }
+        return ids
+    }
+
     static func applyPrivateRows(_ incoming: [PrivateRow], context: ModelContext) throws {
         let textItems = try privateTextItems(context: context)
+        guard try textItems.isDisjoint(with: safeNativeItemIDs(context: context)) else {
+            throw AnchorHostedProjection.Error.duplicateIdentity
+        }
         let existing = try context.fetch(QuarterGoals.descriptor)
         var index: [UUID: AnchorContinuityRecord] = [:]
         for row in existing {
