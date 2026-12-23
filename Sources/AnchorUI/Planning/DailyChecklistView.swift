@@ -4,10 +4,6 @@ import CoreData
 import SwiftData
 import SwiftUI
 
-extension Notification.Name {
-    static let dailyChecklistChanged = Self("anchor.dailyChecklist.changed")
-}
-
 struct ChecklistEntryDraftKey: Hashable {
     let item: UUID
     let date: String
@@ -41,6 +37,7 @@ struct DailyChecklistScreen: View {
 }
 
 private struct DailyChecklistView: View {
+    @Environment(\.anchorHostedReplicaMode) private var hostedReplica
     @Environment(\.anchorTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
     let store: DailyChecklistStore
@@ -312,7 +309,7 @@ private struct DailyChecklistView: View {
 
                     Button("Remove \(item.title)", systemImage: "minus.circle") {
                         guard saveTextDrafts(for: item.id) else { return }
-                        save { try store.remove(item.id) }
+                        save { try store.remove(item.id, preserveStructuredIdentity: hostedReplica) }
                     }
                     .buttonStyle(.plain)
                     .labelStyle(.iconOnly)

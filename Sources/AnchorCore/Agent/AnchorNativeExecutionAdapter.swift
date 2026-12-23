@@ -13,7 +13,9 @@ public enum AnchorNativeExecutionResult: Equatable, Sendable {
 
 @MainActor
 struct AnchorNativeExecutionAdapter {
-    static let capabilities = ["anchor_get_native_state", "anchor_get_native_plan_block", "anchor_execute_command"]
+    static let capabilities = ["anchor_get_native_state", "anchor_get_native_plan_block", "anchor_get_native_records",
+                               "anchor_get_three_things", "anchor_get_checklist", "anchor_get_planner_day", "anchor_get_native_analytics",
+                               "anchor_execute_command"]
 
     let context: ModelContext
     let controller: FocusController
@@ -59,6 +61,76 @@ struct AnchorNativeExecutionAdapter {
             guard Set(object.keys) == ["id"], let rawID = object["id"] as? String,
                   let id = UUID(uuidString: rawID) else { return .rejected(AnchorCommandError.invalidArguments.rawValue) }
             return planBlock(id: id)
+        case "anchor_get_native_records":
+            guard canReadCommittedState else { return .rejected(AnchorCommandError.unsaved.rawValue) }
+            do {
+                let query = try JSONDecoder().decode(AnchorNativeRecords.Query.self, from: data)
+                let interval = try query.validate(keys: Set(object.keys))
+                return .read(try AnchorNativeRecords(context: ModelContext(context.container)).read(query, interval: interval))
+            } catch is DecodingError {
+                return .rejected(AnchorCommandError.invalidArguments.rawValue)
+            } catch {
+                return .rejected((error as? AnchorCommandError ?? .save).rawValue)
+            }
+        case "anchor_get_three_things":
+            guard Set(object.keys) == ["day"], let day = object["day"] as? String,
+                  let nativeDay = AnchorNativeRecords.nativeDayKey(day) else { return .rejected(AnchorCommandError.invalidArguments.rawValue) }
+            guard canReadCommittedState else { return .rejected(AnchorCommandError.unsaved.rawValue) }
+            do {
+                let snapshot = try ThreeThingsStore(container: context.container).agentRead(day: nativeDay)
+                var result = AnchorNativeRecords.threeThingsSnapshot(snapshot)
+                result["version"] = try AnchorNativeRecords.threeThingsVersion(snapshot)
+                return .read(try Self.encode(result))
+            } catch {
+                return .rejected((error as? AnchorCommandError ?? .save).rawValue)
+            }
+        case "anchor_get_checklist":
+            guard Set(object.keys).isSubset(of: ["day", "offset", "limit"]), let day = object["day"] as? String,
+                  let nativeDay = AnchorNativeRecords.nativeDayKey(day), let query = try? JSONDecoder().decode(ChecklistQuery.self, from: data),
+                  (0...10_000).contains(query.offset ?? 0), (1...20).contains(query.limit ?? 10),
+                  !object.keys.contains("offset") || query.offset != nil, !object.keys.contains("limit") || query.limit != nil else {
+                return .rejected(AnchorCommandError.invalidArguments.rawValue)
+            }
+            guard canReadCommittedState else { return .rejected(AnchorCommandError.unsaved.rawValue) }
+            guard let url = AnchorNativeRecords.plannerStoreURL(context.container) else { return .rejected(AnchorCommandError.protected.rawValue) }
+            do {
+                var snapshot = try DailyChecklistStore(storeURL: url, container: context.container).agentRead(day: nativeDay)
+                guard let items = snapshot["items"] as? [[String: Any]] else { throw AnchorCommandError.save }
+                let offset = query.offset ?? 0
+                let available = items.dropFirst(offset)
+                var count = min(available.count, query.limit ?? 10)
+                repeat {
+                    snapshot["items"] = Array(available.prefix(count))
+                    snapshot["nextOffset"] = available.count > count ? offset + count : NSNull() as Any
+                    let bytes = try AnchorNativeRecords.bytes(snapshot)
+                    if bytes.count <= 12_000 { return .read(String(decoding: bytes, as: UTF8.self)) }
+                    count -= 1
+                } while count > 0
+                throw AnchorCommandError.protected
+            } catch {
+                return .rejected((error as? AnchorCommandError ?? .save).rawValue)
+            }
+        case "anchor_get_planner_day":
+            guard Set(object.keys).isSubset(of: ["day", "timeZone", "habitID"]), let day = object["day"] as? String,
+                  let zone = object["timeZone"] as? String, let query = try? JSONDecoder().decode(PlannerDayQuery.self, from: data),
+                  !object.keys.contains("habitID") || query.habitID != nil else { return .rejected(AnchorCommandError.invalidArguments.rawValue) }
+            guard canReadCommittedState else { return .rejected(AnchorCommandError.unsaved.rawValue) }
+            do {
+                let commands = try AnchorPlannerDayCommands.make(context: ModelContext(context.container), dayKey: day, timeZone: zone)
+                return .read(try Self.encode(commands.read(habitID: query.habitID)))
+            } catch {
+                return .rejected((error as? AnchorCommandError ?? .save).rawValue)
+            }
+        case "anchor_get_native_analytics":
+            guard canReadCommittedState else { return .rejected(AnchorCommandError.unsaved.rawValue) }
+            do {
+                let query = try JSONDecoder().decode(AnchorNativeAnalytics.Query.self, from: data)
+                return .read(try AnchorNativeAnalytics(context: ModelContext(context.container)).read(query, keys: Set(object.keys)))
+            } catch is DecodingError {
+                return .rejected(AnchorCommandError.invalidArguments.rawValue)
+            } catch {
+                return .rejected((error as? AnchorCommandError ?? .save).rawValue)
+            }
         case "anchor_execute_command":
             let command: AnchorDeviceCommand
             do {
@@ -71,6 +143,15 @@ struct AnchorNativeExecutionAdapter {
         default:
             return .rejected(AnchorCommandError.invalidArguments.rawValue)
         }
+    }
+
+    private struct PlannerDayQuery: Decodable {
+        let habitID: UUID?
+    }
+
+    private struct ChecklistQuery: Decodable {
+        let offset: Int?
+        let limit: Int?
     }
 
     private struct CommandEnvelope: Decodable {

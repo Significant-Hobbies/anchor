@@ -318,7 +318,8 @@ public struct HabitDayService {
         at start: Date,
         plannedSeconds: Int,
         title: String? = nil,
-        details: String? = nil
+        details: String? = nil,
+        id: UUID = UUID()
     ) throws -> PlanBlock {
         guard habit.isActiveBehaviorHabit else { throw HabitDayError.notBehaviorHabit }
         guard habit.applies(to: day, calendar: calendar) else { throw HabitDayError.unavailableOnDay }
@@ -332,6 +333,7 @@ public struct HabitDayService {
         }
 
         let block = PlanBlock(
+            id: id,
             templateID: habit.id,
             templateOccurrenceDay: normalized,
             isTemplateOverride: true,

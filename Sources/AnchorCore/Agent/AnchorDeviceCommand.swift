@@ -20,11 +20,40 @@ struct AnchorDeviceCommand: Equatable {
         case createTemplate = "create_template"
         case updateTemplate = "update_template"
         case archiveTemplate = "archive_template"
+        case setThreeThingTitle = "set_three_thing_title"
+        case setThreeThingDone = "set_three_thing_done"
+        case updateSessionMetadata = "update_session_metadata"
+        case updateDistractionMetadata = "update_distraction_metadata"
+        case addChecklistItem = "add_checklist_item"
+        case renameChecklistItem = "rename_checklist_item"
+        case removeChecklistItem = "remove_checklist_item"
+        case setChecklistChecked = "set_checklist_checked"
+        case setChecklistNumber = "set_checklist_number"
+        case createActualEntry = "create_actual_entry"
+        case updateActualEntry = "update_actual_entry"
+        case deleteActualEntry = "delete_actual_entry"
+        case createTimeLog = "create_time_log"
+        case updateTimeLog = "update_time_log"
+        case deleteTimeLog = "delete_time_log"
+        case setHabitCompleted = "set_habit_completed"
+        case placeHabit = "place_habit"
+        case recordDayConfirmation = "record_day_confirmation"
+        case savePlannerCheckIn = "save_planner_check_in"
 
         var isPlanner: Bool {
             switch self {
             case .start, .pause, .resume, .extend, .end, .capture, .dismissCapture: false
             default: true
+            }
+        }
+
+        var plannerNotification: Notification.Name? {
+            switch self {
+            case .setThreeThingTitle, .setThreeThingDone: .threeThingsChanged
+            case .addChecklistItem, .renameChecklistItem, .removeChecklistItem, .setChecklistChecked, .setChecklistNumber: .dailyChecklistChanged
+            case .createActualEntry, .updateActualEntry, .deleteActualEntry, .createTimeLog, .updateTimeLog, .deleteTimeLog: .actualEntriesChanged
+            case .savePlannerCheckIn: .plannerCheckInsChanged
+            default: nil
             }
         }
 
@@ -45,6 +74,25 @@ struct AnchorDeviceCommand: Equatable {
             case .createTemplate: return template.union(["day"])
             case .updateTemplate: return template.union(["expectedUpdatedAt"])
             case .archiveTemplate: return ["templateID", "expectedUpdatedAt", "timeZone"]
+            case .setThreeThingTitle: return ["dayKey", "slot", "title", "expectedVersion"]
+            case .setThreeThingDone: return ["dayKey", "slot", "checked", "expectedVersion"]
+            case .updateSessionMetadata: return ["sessionID", "intent", "projectID", "tagIDStrings", "expectedVersion"]
+            case .updateDistractionMetadata: return ["distractionID", "tagIDStrings", "distractionKind", "handled", "expectedVersion"]
+            case .addChecklistItem: return ["itemID", "dayKey", "title", "checklistKind", "expectedVersion"]
+            case .renameChecklistItem: return ["itemID", "dayKey", "title", "expectedVersion"]
+            case .removeChecklistItem: return ["itemID", "dayKey", "expectedVersion"]
+            case .setChecklistChecked: return ["itemID", "dayKey", "checked", "expectedVersion"]
+            case .setChecklistNumber: return ["itemID", "dayKey", "number", "expectedVersion"]
+            case .createActualEntry: return ["entryID", "title", "startedAt", "endedAt"]
+            case .updateActualEntry: return ["entryID", "title", "startedAt", "endedAt", "expectedVersion"]
+            case .deleteActualEntry: return ["entryID", "expectedVersion"]
+            case .createTimeLog: return ["blockID", "title", "startedAt", "endedAt", "kind", "projectID"]
+            case .updateTimeLog: return ["blockID", "title", "startedAt", "endedAt", "kind", "projectID", "expectedUpdatedAt"]
+            case .deleteTimeLog: return ["blockID", "expectedUpdatedAt"]
+            case .setHabitCompleted: return ["habitID", "dayKey", "timeZone", "checked", "expectedVersion"]
+            case .placeHabit: return ["habitID", "blockID", "dayKey", "timeZone", "plannedStart", "plannedSeconds", "expectedVersion"]
+            case .recordDayConfirmation: return ["dayKey", "timeZone", "decision", "expectedVersion"]
+            case .savePlannerCheckIn: return ["blockID", "outcome", "expectedUpdatedAt", "expectedVersion"]
             }
         }
     }
@@ -73,12 +121,34 @@ struct AnchorDeviceCommand: Equatable {
         var flexibility: ScheduleFlexibility?
         var startMinutesFromMidnight: Int?
         var weekdayMask: Int?
+        var dayKey: String?
+        var slot: Int?
+        var checked: Bool?
+        var expectedVersion: String?
+        var sessionID: UUID?
+        var distractionID: UUID?
+        var distractionKind: DistractionKind?
+        var handled: Bool?
+        var itemID: UUID?
+        var checklistKind: DailyChecklist.Item.Kind?
+        var number: Double?
+        var entryID: UUID?
+        var startedAt: Date?
+        var endedAt: Date?
+        var habitID: UUID?
+        var decision: DayPlanConfirmationDecision?
+        var outcome: PlannerOutcome?
 
         static func decode(_ json: String, action: Action) throws -> Self {
             guard json.utf8.count <= 12_000,
                   let data = json.data(using: .utf8),
                   let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   Set(object.keys).isSubset(of: action.allowedKeys) else { throw AnchorCommandError.invalidArguments }
+            if action == .setChecklistNumber, !object.keys.contains("number") { throw AnchorCommandError.invalidArguments }
+            if action == .savePlannerCheckIn, !object.keys.contains("expectedVersion") { throw AnchorCommandError.invalidArguments }
+            if action == .createTimeLog || action == .updateTimeLog {
+                guard object.keys.contains("endedAt") else { throw AnchorCommandError.invalidArguments }
+            }
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .custom { decoder in
                 let container = try decoder.singleValueContainer()
@@ -109,6 +179,14 @@ struct AnchorDeviceCommand: Equatable {
             func validZone() -> Bool {
                 timeZone.flatMap(TimeZone.init(identifier:)) != nil
             }
+            func validVersion() -> Bool {
+                guard let expectedVersion else { return false }
+                return expectedVersion.utf8.count == 64 && expectedVersion.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            }
+            func validTags() -> Bool {
+                guard let tagIDStrings else { return false }
+                return tagIDStrings.count <= 50 && Set(tagIDStrings.compactMap(UUID.init(uuidString:))).count == tagIDStrings.count
+            }
             switch action {
             case .start:
                 guard validText(intent), let minutes, (0...1440).contains(minutes),
@@ -136,6 +214,58 @@ struct AnchorDeviceCommand: Equatable {
                 guard templateID != nil, expectedUpdatedAt != nil, validZone() else { throw AnchorCommandError.invalidArguments }
             case .end:
                 guard reason == nil || reason == .endedEarly else { throw AnchorCommandError.invalidArguments }
+            case .setThreeThingTitle, .setThreeThingDone:
+                guard validVersion(), let dayKey, AnchorNativeRecords.nativeDayKey(dayKey) != nil,
+                      let slot, ThreeThingsDay.slots.contains(slot),
+                      action == .setThreeThingTitle ? (title.map { $0.count <= 240 } ?? false) : checked != nil else {
+                    throw AnchorCommandError.invalidArguments
+                }
+            case .updateSessionMetadata:
+                guard validVersion(), sessionID != nil, intent.map({ $0.count <= 240 }) == true, validTags() else { throw AnchorCommandError.invalidArguments }
+            case .updateDistractionMetadata:
+                guard validVersion(), distractionID != nil, validTags(), handled != nil else { throw AnchorCommandError.invalidArguments }
+            case .addChecklistItem, .renameChecklistItem, .removeChecklistItem, .setChecklistChecked, .setChecklistNumber:
+                guard validVersion(), itemID != nil, let dayKey, AnchorNativeRecords.nativeDayKey(dayKey) != nil else {
+                    throw AnchorCommandError.invalidArguments
+                }
+                switch action {
+                case .addChecklistItem:
+                    guard validText(title), checklistKind == .checkbox || checklistKind == .number else { throw AnchorCommandError.invalidArguments }
+                case .renameChecklistItem:
+                    guard validText(title) else { throw AnchorCommandError.invalidArguments }
+                case .setChecklistChecked:
+                    guard checked != nil else { throw AnchorCommandError.invalidArguments }
+                case .setChecklistNumber:
+                    guard number?.isFinite != false else { throw AnchorCommandError.invalidArguments }
+                default: break
+                }
+            case .createActualEntry, .updateActualEntry:
+                guard entryID != nil, validText(title), let startedAt, let endedAt, endedAt > startedAt,
+                      action == .createActualEntry || validVersion() else { throw AnchorCommandError.invalidArguments }
+            case .deleteActualEntry:
+                guard entryID != nil, validVersion() else { throw AnchorCommandError.invalidArguments }
+            case .createTimeLog, .updateTimeLog:
+                guard blockID != nil, validText(title), let startedAt,
+                      endedAt.map({ $0 > startedAt }) != false, kind != nil,
+                      action == .createTimeLog || expectedUpdatedAt != nil else { throw AnchorCommandError.invalidArguments }
+            case .deleteTimeLog:
+                guard blockID != nil, expectedUpdatedAt != nil else { throw AnchorCommandError.invalidArguments }
+            case .setHabitCompleted, .placeHabit, .recordDayConfirmation:
+                guard validVersion(), let dayKey, AnchorNativeRecords.nativeDayKey(dayKey) != nil, validZone() else {
+                    throw AnchorCommandError.invalidArguments
+                }
+                switch action {
+                case .setHabitCompleted:
+                    guard habitID != nil, checked != nil else { throw AnchorCommandError.invalidArguments }
+                case .placeHabit:
+                    guard habitID != nil, blockID != nil, plannedStart != nil, validDuration() else { throw AnchorCommandError.invalidArguments }
+                case .recordDayConfirmation:
+                    guard decision != nil else { throw AnchorCommandError.invalidArguments }
+                default: break
+                }
+            case .savePlannerCheckIn:
+                guard blockID != nil, expectedUpdatedAt != nil, outcome == .successful || outcome == .unsuccessful,
+                      expectedVersion == nil || validVersion() else { throw AnchorCommandError.invalidArguments }
             case .pause, .resume, .capture, .dismissCapture: break
             }
         }
@@ -228,6 +358,9 @@ struct AnchorDeviceCommandExecutor {
                 do {
                     let ids = try executePlanner(command, now: now)
                     receipt.result = .init(affectedRecordIDs: Array(ids.prefix(500)), affectedRecordCount: ids.count)
+                    if !ids.isEmpty, let notification = command.action.plannerNotification {
+                        NotificationCenter.default.post(name: notification, object: nil)
+                    }
                 } catch {
                     if context.hasChanges { context.rollback() }
                     throw error
@@ -346,6 +479,41 @@ struct AnchorDeviceCommandExecutor {
         case .createTemplate, .updateTemplate, .archiveTemplate, .reconcileTemplate:
             _ = try activeProject(args.projectID)
             return try service.applyAgentTemplate(command, now: now)
+        case .setThreeThingTitle, .setThreeThingDone:
+            let day = AnchorNativeRecords.nativeDayKey(args.dayKey!)!
+            let today = DailyChecklist.dateKey(for: now, timeZone: calendar.timeZone)
+            let tomorrow = calendar.date(byAdding: .day, value: 1, to: now).map {
+                DailyChecklist.dateKey(for: $0, timeZone: calendar.timeZone)
+            }
+            guard day == today || (command.action == .setThreeThingTitle && day == tomorrow) else {
+                throw AnchorCommandError.protected
+            }
+            let store = ThreeThingsStore(container: context.container)
+            if command.action == .setThreeThingTitle {
+                return try store.applyAgentTitle(args.title!, slot: args.slot!, day: day, expectedVersion: args.expectedVersion!)
+            }
+            return try store.applyAgentDone(args.checked!, slot: args.slot!, day: day, expectedVersion: args.expectedVersion!)
+        case .updateSessionMetadata, .updateDistractionMetadata:
+            return try AnchorNativeMetadataEditor(context: ModelContext(context.container)).apply(command, now: now)
+        case .addChecklistItem, .renameChecklistItem, .removeChecklistItem, .setChecklistChecked, .setChecklistNumber:
+            guard let url = AnchorNativeRecords.plannerStoreURL(context.container) else { throw AnchorCommandError.protected }
+            let store = DailyChecklistStore(storeURL: url, container: context.container)
+            return try store.applyAgent(command, day: AnchorNativeRecords.nativeDayKey(args.dayKey!)!, now: now, timeZone: calendar.timeZone)
+        case .createActualEntry, .updateActualEntry, .deleteActualEntry:
+            guard let url = AnchorNativeRecords.plannerStoreURL(context.container) else { throw AnchorCommandError.protected }
+            return try DayLedgerStore(storeURL: url, container: context.container).applyAgent(command)
+        case .createTimeLog, .updateTimeLog, .deleteTimeLog:
+            guard let url = AnchorNativeRecords.plannerStoreURL(context.container) else { throw AnchorCommandError.protected }
+            _ = try activeProject(args.projectID)
+            return try service.applyAgentTimeLog(command, now: now, ledger: DayLedgerStore(storeURL: url, container: context.container))
+        case .setHabitCompleted, .placeHabit, .recordDayConfirmation:
+            return try AnchorPlannerDayCommands.make(context: context, dayKey: args.dayKey!, timeZone: args.timeZone!).apply(command, now: now)
+        case .savePlannerCheckIn:
+            guard let url = AnchorNativeRecords.plannerStoreURL(context.container), let id = args.blockID else { throw AnchorCommandError.protected }
+            let matches = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+            guard matches.count == 1, let block = matches.first else { throw AnchorCommandError.reference }
+            guard abs(block.updatedAt.timeIntervalSince(args.expectedUpdatedAt!)) < 0.001 else { throw AnchorCommandError.stale }
+            return try PlannerCheckInStore(storeURL: url, container: context.container).applyAgent(command, block: block)
         default: throw AnchorCommandError.invalidArguments
         }
     }

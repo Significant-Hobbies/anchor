@@ -16,6 +16,7 @@ final class AnchorICloudSyncStatus {
     private var accountCheckFailed = false
     private var running: Set<UUID> = []
     private var lastTransfer: Date?
+    private var lastImport: Date?
     private var failedOperations: Set<NSPersistentCloudKitContainer.EventType> = []
     @ObservationIgnored private var accountRequest = UUID()
 
@@ -30,6 +31,8 @@ final class AnchorICloudSyncStatus {
                 Task { await self?.refreshAccount(resetTransfers: true) }
             }
     }
+
+    var canPrepareHostedMigration: Bool { account == .available && running.isEmpty && failedOperations.isEmpty && lastImport != nil }
 
     var message: String {
         switch account {
@@ -63,6 +66,7 @@ final class AnchorICloudSyncStatus {
             accountCheckFailed = false
             running.removeAll()
             lastTransfer = nil
+            lastImport = nil
             failedOperations.removeAll()
         }
         let request = UUID()
@@ -85,6 +89,7 @@ final class AnchorICloudSyncStatus {
             failedOperations.remove(event.type)
             if event.type == .import || event.type == .export {
                 lastTransfer = max(lastTransfer ?? end, end)
+                if event.type == .import { lastImport = max(lastImport ?? end, end) }
             }
         } else {
             failedOperations.insert(event.type)

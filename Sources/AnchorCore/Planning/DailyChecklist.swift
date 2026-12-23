@@ -10,7 +10,7 @@ public struct DailyChecklist: Codable, Equatable {
         fileprivate var numbers: [String: Double]?
         fileprivate var texts: [String: String]?
 
-        public enum Kind: String, CaseIterable, Identifiable {
+        public enum Kind: String, Codable, CaseIterable, Identifiable {
             case checkbox, number, text
             public var id: Self { self }
         }
@@ -310,57 +310,61 @@ public struct DailyChecklistStore {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return try load() }
         return try update(allowUnavailableText: kind != .text) {
-            $0.items.append(.init(
-                id: UUID(), title: title, numbers: kind == .number ? [:] : nil, texts: kind == .text ? [:] : nil
-            ))
+            Self.appendItem(id: UUID(), title: title, kind: kind, to: &$0)
         }
     }
 
-    public func remove(_ id: UUID) throws -> DailyChecklist {
-        try update(structuredItem: id, requiresNotes: { $0.loggedDates.isEmpty }) { checklist in
-            guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { return }
-            let item = checklist.items.remove(at: index)
-            if !item.loggedDates.isEmpty || checklist.notes?[id]?.isEmpty == false {
-                checklist.archivedItems = (checklist.archivedItems ?? []) + [item]
-            }
+    private static func appendItem(id: UUID, title: String, kind: DailyChecklist.Item.Kind, to checklist: inout DailyChecklist) {
+        checklist.items.append(.init(id: id, title: title, numbers: kind == .number ? [:] : nil, texts: kind == .text ? [:] : nil))
+    }
+
+    public func remove(_ id: UUID, preserveStructuredIdentity: Bool = false) throws -> DailyChecklist {
+        try update(structuredItem: id, requiresNotes: { $0.loggedDates.isEmpty }) {
+            Self.removeItem(id, from: &$0, preserveStructuredIdentity: preserveStructuredIdentity)
+        }
+    }
+
+    private static func removeItem(_ id: UUID, from checklist: inout DailyChecklist, preserveStructuredIdentity: Bool = false) {
+        guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { return }
+        let item = checklist.items.remove(at: index)
+        if !item.loggedDates.isEmpty || checklist.notes?[id]?.isEmpty == false || (preserveStructuredIdentity && item.kind != .text) {
+            checklist.archivedItems = (checklist.archivedItems ?? []) + [item]
         }
     }
 
     public func rename(_ id: UUID, to title: String) throws -> DailyChecklist {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw EditError.emptyTitle }
-        return try update(structuredItem: id) { checklist in
-            guard let index = checklist.items.firstIndex(where: { $0.id == id }) else {
-                throw EditError.itemRemoved
-            }
-            let item = checklist.items[index]
-            if item.kind == .text {
-                checklist.items[index].title = title
-                return
-            }
-            let key = title.lowercased()
-            let oldKey = item.title.lowercased()
-            func matches(_ candidate: DailyChecklist.Item, key: String) -> Bool {
-                candidate.kind == item.kind && candidate.title.lowercased() == key
-            }
-            if key != oldKey {
-                guard !checklist.items.contains(where: { matches($0, key: key) }) else {
-                    throw EditError.titleAlreadyUsed
-                }
-                guard checklist.archivedItems?.contains(where: { matches($0, key: key) }) != true else {
-                    throw EditError.archivedTitleAlreadyUsed
-                }
-            }
+        return try update(structuredItem: id) {
+            try Self.renameItem(id, to: title, in: &$0)
+        }
+    }
+
+    private static func renameItem(_ id: UUID, to title: String, in checklist: inout DailyChecklist) throws {
+        guard let index = checklist.items.firstIndex(where: { $0.id == id }) else { throw EditError.itemRemoved }
+        let item = checklist.items[index]
+        if item.kind == .text {
             checklist.items[index].title = title
-            let anotherItemKeepsOldName = checklist.items.contains {
-                $0.id != id && matches($0, key: oldKey)
+            return
+        }
+        let key = title.lowercased()
+        let oldKey = item.title.lowercased()
+        func matches(_ candidate: DailyChecklist.Item, key: String) -> Bool {
+            candidate.kind == item.kind && candidate.title.lowercased() == key
+        }
+        if key != oldKey {
+            guard !checklist.items.contains(where: { matches($0, key: key) }) else { throw EditError.titleAlreadyUsed }
+            guard checklist.archivedItems?.contains(where: { matches($0, key: key) }) != true else {
+                throw EditError.archivedTitleAlreadyUsed
             }
-            if !anotherItemKeepsOldName, var archive = checklist.archivedItems {
-                for index in archive.indices where matches(archive[index], key: oldKey) {
-                    archive[index].title = title
-                }
-                checklist.archivedItems = archive
-            }
+        }
+        checklist.items[index].title = title
+        let anotherItemKeepsOldName = checklist.items.contains {
+            $0.id != id && matches($0, key: oldKey)
+        }
+        if !anotherItemKeepsOldName, var archive = checklist.archivedItems {
+            for index in archive.indices where matches(archive[index], key: oldKey) { archive[index].title = title }
+            checklist.archivedItems = archive
         }
     }
 
@@ -381,12 +385,12 @@ public struct DailyChecklistStore {
         try update(structuredItem: itemID) { checklist in
             let index = try self.itemIndex(itemID, in: checklist, on: day, now: now, timeZone: timeZone)
             guard checklist.items[index].kind != .number else { throw EditError.wrongItemKind }
-            if checked {
-                checklist.items[index].checkedDates.insert(day)
-            } else {
-                checklist.items[index].checkedDates.remove(day)
-            }
+            Self.setCheckValue(checked, on: day, item: &checklist.items[index])
         }
+    }
+
+    private static func setCheckValue(_ checked: Bool, on day: String, item: inout DailyChecklist.Item) {
+        if checked { item.checkedDates.insert(day) } else { item.checkedDates.remove(day) }
     }
 
     public func setNumber(_ value: Double?, itemID: UUID, on day: String,
@@ -440,6 +444,89 @@ public struct DailyChecklistStore {
         else { throw EditError.itemRemoved }
         return index
     }
+
+    #if !os(watchOS)
+    /// Project only structured checklist metadata and this day's checkbox and
+    /// numeric readings. Note-only history and text entries are not exposed.
+    @MainActor func agentRead(day: String) throws -> [String: Any] {
+        guard let continuity else { throw AnchorCommandError.protected }
+        _ = try load(from: url, default: DailyChecklist())
+        let legacy = availableLegacyForSync()
+        return try continuity.inspect(in: .checklist) { transaction in
+            transaction.importLegacy(try Self.syncPayloads(for: legacy.checklist))
+            let checklist = try Self.checklist(from: transaction.payloads)
+            var snapshot = Self.agentSnapshot(checklist, day: day)
+            snapshot["version"] = try AnchorNativeRecords.version(snapshot)
+            return snapshot
+        }
+    }
+
+    @MainActor func applyAgent(_ command: AnchorDeviceCommand, day: String, now: Date,
+                               timeZone: TimeZone) throws -> [UUID] {
+        guard continuity != nil, let id = command.args.itemID else { throw AnchorCommandError.protected }
+        let args = command.args
+        let adding = command.action == .addChecklistItem
+        let removal = command.action == .removeChecklistItem
+        var changed = false
+        do {
+            _ = try update(allowUnavailableText: adding || command.action == .setChecklistNumber,
+                structuredItem: adding ? nil : id,
+                requiresNotes: { removal && $0.loggedDates.isEmpty }, reservedNewItemID: adding ? id : nil,
+                requireReadableStructuredLegacy: true) { checklist in
+                let snapshot = Self.agentSnapshot(checklist, day: day)
+                guard try AnchorNativeRecords.version(snapshot) == args.expectedVersion else { throw AnchorCommandError.stale }
+                let previous = checklist
+                if adding {
+                    Self.appendItem(id: id, title: args.title!.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    kind: args.checklistKind!, to: &checklist)
+                } else {
+                    guard let item = checklist.items.first(where: { $0.id == id }) else { throw AnchorCommandError.reference }
+                    guard item.kind != .text else { throw AnchorCommandError.protected }
+                    switch command.action {
+                    case .renameChecklistItem:
+                        try Self.renameItem(id, to: args.title!.trimmingCharacters(in: .whitespacesAndNewlines), in: &checklist)
+                    case .removeChecklistItem:
+                        Self.removeItem(id, from: &checklist)
+                    case .setChecklistChecked, .setChecklistNumber:
+                        let index = try itemIndex(id, in: checklist, on: day, now: { now }, timeZone: { timeZone })
+                        if command.action == .setChecklistChecked {
+                            guard item.kind == .checkbox else { throw AnchorCommandError.protected }
+                            Self.setCheckValue(args.checked!, on: day, item: &checklist.items[index])
+                        } else {
+                            guard item.kind == .number else { throw AnchorCommandError.protected }
+                            checklist.items[index].numbers?[day] = args.number
+                        }
+                    default:
+                        throw AnchorCommandError.invalidArguments
+                    }
+                }
+                changed = previous != checklist
+            }
+        } catch EditError.dateClosed {
+            throw AnchorCommandError.protected
+        } catch EditError.titleAlreadyUsed, EditError.archivedTitleAlreadyUsed {
+            throw AnchorCommandError.protected
+        } catch EditError.itemRemoved {
+            throw AnchorCommandError.reference
+        }
+        return changed ? [id] : []
+    }
+
+    private static func agentSnapshot(_ checklist: DailyChecklist, day: String) -> [String: Any] {
+        func row(_ item: DailyChecklist.Item, archived: Bool) -> [String: Any] {
+            ["id": item.id.uuidString, "title": item.title, "kind": item.kind.rawValue, "isArchived": archived,
+             "checked": item.kind == .checkbox ? item.isChecked(on: day) as Any : NSNull(),
+             "number": item.number(on: day) as Any? ?? NSNull()]
+        }
+        let active = checklist.items.filter { $0.kind != .text }.map { row($0, archived: false) }
+        let archived = (checklist.archivedItems ?? []).filter {
+            $0.kind != .text && $0.isLogged(on: day)
+        }.map { row($0, archived: true) }
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        let canonical = parts.count == 3 ? String(format: "%04d-%02d-%02d", parts[0], parts[1], parts[2]) : day
+        return ["day": canonical, "items": active + archived]
+    }
+    #endif
 
     public func recover() throws -> DailyChecklist {
         let repaired = try update(recoverUnreadable: true) { _ in }
@@ -504,12 +591,19 @@ public struct DailyChecklistStore {
         recoverUnreadable: Bool = false, recoverUnreadableText: Bool = false,
         allowUnavailableText: Bool = false, structuredItem: UUID? = nil,
         requiresNotes: (DailyChecklist.Item) -> Bool = { _ in false },
+        reservedNewItemID: UUID? = nil, requireReadableStructuredLegacy: Bool = false,
         _ edit: (inout DailyChecklist) throws -> Void
     ) throws -> DailyChecklist {
         if let continuity, !recoverUnreadable && !recoverUnreadableText {
+            if requireReadableStructuredLegacy { _ = try load(from: url, default: DailyChecklist()) }
             let legacy = availableLegacyForSync()
             return try continuity.transaction(in: .checklist) { transaction in
                 transaction.importLegacy(try Self.syncPayloads(for: legacy.checklist))
+                #if !os(watchOS)
+                if let reservedNewItemID, transaction.containsVersion(for: reservedNewItemID.uuidString + "/item") {
+                    throw AnchorCommandError.stale
+                }
+                #endif
                 let prior = try Self.checklist(from: transaction.payloads)
                 if legacy.textStorage != .available {
                     let item = prior.items.first { $0.id == structuredItem }
@@ -684,3 +778,53 @@ private extension DailyChecklistStore {
         }
     }
 }
+
+#if !os(watchOS)
+extension DailyChecklistStore {
+    static func hostedItemPayload(title: String, kind: String, rank: Int) throws -> Data {
+        guard kind == "checkbox" || kind == "number" else { throw AnchorHostedProjection.Error.invalidSource }
+        return try AnchorContinuityRecords.encode(SyncedItem(title:title,kind:kind,rank:rank))
+    }
+
+    static func hostedItemKind(_ payload: Data) throws -> String {
+        try JSONDecoder().decode(SyncedItem.self,from:payload).kind
+    }
+
+    @MainActor func hostedProjection() throws -> [AnchorHostedRecord] {
+        guard let continuity else { throw AnchorHostedProjection.Error.invalidSource }
+        // Check the structured source is readable. Private text/notes remain
+        // in their existing local files and continuity records.
+        let structured = try load(from: url, default: DailyChecklist())
+        return try continuity.inspect(in: .checklist) { transaction in
+            transaction.importLegacy(try Self.syncPayloads(for: structured))
+            let values = transaction.payloads
+            let keysByItem = Dictionary(grouping: transaction.recordKeys) { $0.split(separator: "/").first.map(String.init) ?? "" }
+            var rows: [AnchorHostedRecord] = []
+            for (key, payload) in values where key.hasSuffix("/item") {
+                let parts = key.split(separator: "/")
+                guard parts.count == 2, let id = UUID(uuidString: String(parts[0])) else { throw AnchorHostedProjection.Error.invalidSource }
+                let item = try JSONDecoder().decode(SyncedItem.self, from: payload)
+                guard item.kind == DailyChecklist.Item.Kind.checkbox.rawValue || item.kind == DailyChecklist.Item.Kind.number.rawValue else { continue }
+                let nativeID = String(parts[0]); let identity = id.uuidString.lowercased()
+                rows.append(try AnchorHostedRecord(kind: "checklistItem", id: identity,
+                    fields: ["title": item.title, "kind": item.kind, "rank": item.rank,
+                             "archived": values[nativeID + "/archived"] != nil]))
+                let readingKind = item.kind == "checkbox" ? "check" : "number"
+                for reading in keysByItem[nativeID] ?? [] where reading.hasPrefix(nativeID + "/" + readingKind + "/") {
+                    let parts = reading.split(separator: "/")
+                    guard parts.count == 3 else { throw AnchorHostedProjection.Error.invalidSource }
+                    let day = try AnchorHostedProjection.day(String(parts[2]))
+                    let kind = readingKind == "check" ? "checklistCheck" : "checklistNumber"
+                    let fields: [String: Any]?
+                    if let value = values[reading] {
+                        if readingKind == "check" { fields = ["itemID": identity, "day": day, "checked": true] }
+                        else { fields = ["itemID": identity, "day": day, "value": try JSONDecoder().decode(Double.self, from: value)] }
+                    } else { fields = nil }
+                    rows.append(try AnchorHostedRecord(kind: kind, id: "\(identity)/\(day)", fields: fields))
+                }
+            }
+            return rows
+        }
+    }
+}
+#endif

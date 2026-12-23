@@ -17,6 +17,9 @@ archive_anchor() {
     set -- "$@" "GOOGLE_OAUTH_CLIENT_ID=$calendar_client_id" \
       "GOOGLE_OAUTH_URL_SCHEME=$calendar_callback_scheme"
   fi
+  if [ "${ANCHOR_HOSTED_QUALIFICATION:-0}" = "1" ]; then
+    set -- "$@" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) ANCHOR_HOSTED_QUALIFICATION'
+  fi
   xcodebuild archive "$@"
 }
 

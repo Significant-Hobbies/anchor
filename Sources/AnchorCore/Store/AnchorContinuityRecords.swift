@@ -24,7 +24,7 @@ public final class AnchorContinuityRecord {
 
 struct AnchorContinuityRecords {
     enum Domain: String {
-        case checklist, actuals, checkIns, preferences, threeThings, quarterGoals
+        case checklist, actuals, checkIns, preferences, threeThings, hostedPrivateRecovery, hostedTimerState, hostedIntegrationProtection, hostedPrivateAnnotations, hostedPrivateDeletionProtection, quarterGoals
     }
 
     struct Version {
@@ -47,6 +47,9 @@ struct AnchorContinuityRecords {
         fileprivate var pending: [String: [Version]] = [:]
 
         var payloads: [String: Data] { latest.compactMapValues(\.payload) }
+        var recordKeys: Set<String> { Set(latest.keys) }
+
+        func containsVersion(for key: String) -> Bool { latest[key] != nil }
 
         var legacyAlternates: [Data] {
             migrated.flatMap { key, versions -> [Data] in
@@ -83,8 +86,19 @@ struct AnchorContinuityRecords {
 
     let container: ModelContainer
 
-    func transaction<T>(in domain: Domain, keys: [String]? = nil, _ edit: (inout Transaction) throws -> T) throws -> T {
+    /// A committed inspection only. The caller may simulate the same legacy
+    /// import as an ordinary transaction, but no records or sidecars are saved.
+    func inspect<T>(in domain: Domain, keys: [String]? = nil, _ read: (inout Transaction) throws -> T) throws -> T {
         let context = ModelContext(container)
+        var (_, transaction) = try snapshot(in: domain, keys: keys, context: context)
+        return try read(&transaction)
+    }
+
+    func readPayloads(in domain: Domain, keys: [String]) throws -> [String: Data] {
+        try inspect(in: domain, keys: keys) { $0.payloads }
+    }
+
+    private func snapshot(in domain: Domain, keys: [String]?, context: ModelContext) throws -> ([AnchorContinuityRecord], Transaction) {
         let name = domain.rawValue
         let predicate: Predicate<AnchorContinuityRecord>
         if let keys {
@@ -105,7 +119,15 @@ struct AnchorContinuityRecords {
                 migrated[record.key, default: []].insert(payload)
             }
         }
-        var transaction = Transaction(latest: latest, migrated: migrated)
+        return (records, Transaction(latest: latest, migrated: migrated))
+    }
+
+    func transaction<T>(in domain: Domain, keys: [String]? = nil, context suppliedContext: ModelContext? = nil,
+                        save: Bool = true, _ edit: (inout Transaction) throws -> T) throws -> T {
+        let context = suppliedContext ?? ModelContext(container)
+        let (records, initial) = try snapshot(in: domain, keys: keys, context: context)
+        var transaction = initial
+        let name = domain.rawValue
         let result = try edit(&transaction)
         for (key, versions) in transaction.pending {
             for entry in versions {
@@ -120,7 +142,7 @@ struct AnchorContinuityRecords {
         for record in records where record.payload != nil && transaction.latest[record.key]?.payload == nil {
             context.delete(record)
         }
-        if context.hasChanges { try context.save() }
+        if save, context.hasChanges { try context.save() }
         return result
     }
 

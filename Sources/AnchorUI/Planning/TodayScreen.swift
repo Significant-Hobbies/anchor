@@ -14,6 +14,7 @@ public struct TodayScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.anchorHostedReplicaMode) private var hostedReplica
     @Query(sort: \PlanBlock.plannedStart) private var blocks: [PlanBlock]
 
     @State private var checklist: DailyChecklist?
@@ -77,6 +78,12 @@ public struct TodayScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .dailyChecklistChanged)) { _ in
             if scenePhase == .active { loadChecklist() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .threeThingsChanged)) { _ in
+            if scenePhase == .active { loadPriorities() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .actualEntriesChanged)) { _ in
+            if scenePhase == .active { loadRecordedSchedule() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSPersistentStoreRemoteChange).receive(on: RunLoop.main)) { _ in
             guard scenePhase == .active else { return }
@@ -477,12 +484,14 @@ public struct TodayScreen: View {
     }
 
     private func refresh() {
-        do {
-            // Use the same recurring-block materialization as Schedule and Focus.
-            try DayPlanService(context: ModelContext(context.container)).materialize(day: Date())
-            scheduleNotice = nil
-        } catch {
-            scheduleNotice = "Schedule couldn’t refresh."
+        if !hostedReplica {
+            do {
+                // Use the same recurring-block materialization as Schedule and Focus.
+                try DayPlanService(context: ModelContext(context.container)).materialize(day: Date())
+                scheduleNotice = nil
+            } catch {
+                scheduleNotice = "Schedule couldn’t refresh."
+            }
         }
         loadRecordedSchedule()
         loadChecklist()

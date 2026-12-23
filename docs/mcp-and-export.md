@@ -136,12 +136,62 @@ the device refuses remote dismissal while any such draft exists.
 | create_template | templateID, title, startMinutesFromMidnight, plannedSeconds, weekdayMask, kind, flexibility, day, timeZone | projectID |
 | update_template | templateID, title, startMinutesFromMidnight, plannedSeconds, weekdayMask, kind, flexibility, expectedUpdatedAt, timeZone | projectID |
 | archive_template | templateID, expectedUpdatedAt, timeZone | None |
+| set_three_thing_title | dayKey, slot, title, expectedVersion | None |
+| set_three_thing_done | dayKey, slot, checked, expectedVersion | None |
+| update_session_metadata | sessionID, intent, tagIDStrings, expectedVersion | projectID |
+| update_distraction_metadata | distractionID, tagIDStrings, handled, expectedVersion | distractionKind |
+| add_checklist_item | itemID, dayKey, title, checklistKind, expectedVersion | None |
+| rename_checklist_item | itemID, dayKey, title, expectedVersion | None |
+| remove_checklist_item | itemID, dayKey, expectedVersion | None |
+| set_checklist_checked | itemID, dayKey, checked, expectedVersion | None |
+| set_checklist_number | itemID, dayKey, number (number or null), expectedVersion | None |
+| create_actual_entry | entryID, title, startedAt, endedAt | None |
+| update_actual_entry | entryID, title, startedAt, endedAt, expectedVersion | None |
+| delete_actual_entry | entryID, expectedVersion | None |
+| create_time_log | blockID, title, startedAt, endedAt (timestamp or null), kind | projectID |
+| update_time_log | blockID, title, startedAt, endedAt (timestamp or null), kind, expectedUpdatedAt | projectID |
+| delete_time_log | blockID, expectedUpdatedAt | None |
+| set_habit_completed | habitID, dayKey, timeZone, checked, expectedVersion | None |
+| place_habit | habitID, blockID, dayKey, timeZone, plannedStart, plannedSeconds, expectedVersion | None |
+| record_day_confirmation | dayKey, timeZone, decision, expectedVersion | None |
+| save_planner_check_in | blockID, outcome, expectedUpdatedAt, expectedVersion (version or null) | None |
 
 The editable-field update commands take a full replacement for the listed
 fields. A missing projectID clears the project. Private details and behavior
 classification remain in the native store. The native service validates
 unstarted standalone blocks, protects linked records and execution history, and
 reconciles only eligible future ordinary recurring occurrences.
+
+The Three Things commands use the device's current day and its local tomorrow
+for titles and current day for completion, with an ISO `YYYY-MM-DD` dayKey and
+slot 0–2. An empty title removes that slot. Existing native priority identity
+and completion behavior is preserved. `expectedVersion` is the exact SHA256
+version returned by `anchor_get_three_things`, checked within the same
+continuity transaction as the write. History metadata edits require finished
+sessions and the exact safe projection version from `anchor_get_native_records`.
+Session edits change intent, project and reusable tags; distraction edits
+change tags, handled state and an explicitly chosen category. Private note
+content, learned keywords, integration identities and unexposed legacy tag
+values remain private. An omitted project clears the project. An omitted
+distractionKind preserves the current classification and its lock.
+Checklist commands accept the complete structured-day snapshot version from
+`anchor_get_checklist`, an ISO `dayKey`, and a stable item UUID. Checkbox and
+number items follow the existing native edit date window and archival rules.
+Explicit null clears a numeric reading; zero is a valid reading. Removed item
+identities cannot be reused; previous readings and private notes stay archived.
+Text checklist items and notes remain private.
+Manual actual entries are independent Review copies. Their title and time can
+be written using the safe record version, with any private reflection preserved.
+Deleting an unseen reflection requires the native editor. Timetable time logs
+use the existing wall-clock `Log time` behavior, with explicit null `endedAt`
+for an ongoing span; the edit updates the same independent Review copy if one
+already exists. Timer-, template- or integration-owned spans remain protected.
+The habit and day-confirmation actions require the day-level version from
+`anchor_get_planner_day` and use the native schedule, placement and completion
+services. Check-ins support the structured `Successful` and `Unsuccessful`
+outcomes. A new check-in uses explicit null `expectedVersion`; an existing
+check-in uses its exact safe record version. The blocked outcome and its
+explanation remain available in the private native editor.
 
 ### Device execution fallback
 
@@ -158,8 +208,8 @@ is unknown or cannot be verified, quit and reopen Anchor before enabling
 execution again.
 
 The fallback supports `anchor_get_native_state`, `anchor_get_native_plan_block`
-by exact UUID, and `anchor_execute_command` using the preceding action and
-argument contracts. A native block read returns the committed millisecond
+by exact UUID, `anchor_get_native_records`, `anchor_get_three_things`, `anchor_get_checklist`,
+`anchor_get_planner_day`, `anchor_get_native_analytics`, and `anchor_execute_command` using the preceding action and argument contracts. A native block read returns the committed millisecond
 `updatedAt` value as `expectedUpdatedAt` for later edits. It exposes the same
 planner metadata as direct iCloud, without private details or integration IDs.
 The native executor, version checks, empty-capture protection and linked
@@ -167,9 +217,40 @@ reminder handling are shared with the direct command path. A stable command
 UUID cannot execute twice on the same device across the two transports. A
 contended receipt lock reports an unconfirmed result. Large planner receipts
 return at most 250 affected UUIDs and retain the complete affected count.
-Direct iCloud remains the journal's source and ordinary cloud reads are
-unchanged; the fallback currently supports exact native block and device-state
-reads plus the listed native planner and timer commands.
+The bounded native record read accepts `kind` and an exact UUID `id`, or a
+paginated list with optional `offset` (0–10,000) and `limit` (1–20). Kinds
+`planBlock`, `focusSession`, `distraction`, `habitCompletion`,
+`dayPlanConfirmation`, `machineActivityDay`, `divergenceEvent`, `actualEntry`
+and `plannerCheckIn` require a
+half-open `from`/`to` ISO date-time interval of at most 366 days when listing.
+Manual actual entries include spans that overlap that interval.
+Kinds `savedTag`, `project`, `goal`, `scheduleTemplate` and `preferences` list
+without dates. The response contains `records` and `nextOffset`; each record
+contains `id`, a deterministic safe-projection SHA256 `version`, and allowlisted
+`data`. Exact reads reject ambiguous or missing IDs. An oversized page is
+shortened to the transport limit, with further rows available by offset. The
+Three Things read takes `day` (ISO date) and returns that day, its optimistic
+version, and the set slots. The checklist read takes `day` (ISO date), optional `offset` and `limit`, and
+returns the full structured-day snapshot version, `items` and `nextOffset`.
+Items expose ID, title, checkbox/number kind, archival state and that day's
+checked or numeric reading. Archived items appear only for days with a recorded
+structured reading. The read previews local legacy imports without committing
+changes; private text items and note contents are excluded from every result.
+The planner-day read accepts `day` (ISO calendar date), `timeZone` (IANA zone)
+and optional `habitID`. It reports the current day's confirmation when the habit
+is omitted, or the specific habit, its completion and placed occurrence when
+provided. Its composite version includes the observed schedule baseline but
+never returns the raw revision string or private notes.
+The native analytics read accepts a half-open `from`/`to` date-time interval of
+at most 366 days, `timeZone` (IANA zone), `metric`, and optional `offset` and
+`limit`. Metrics are `overview`, `project`, `tag`, `goal`, `distraction`, `hour`,
+`weekday`, `day`, `distractionTiming` and `machinePresence`. It returns rows
+and `nextOffset` using the existing `AnalyticsEngine` calculations on sanitised
+session snapshots. Private keyword and note analysis stays on-device.
+For planner edit preconditions, continue to use `data.updatedAt` or the
+`expectedUpdatedAt` from the existing exact block read rather than the new
+safe-projection hash. Direct iCloud remains the journal's source and ordinary
+cloud reads are unchanged.
 
 ## Export formats
 
