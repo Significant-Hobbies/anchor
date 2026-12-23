@@ -22,7 +22,7 @@ export const calendarApply=z.strictObject({...identity,...mapped,publisherRevisi
   operations:z.array(calendarOperation).min(1).max(10)}).refine(value=>new Set(value.operations.map(operation=>operation.id)).size===value.operations.length);
 export const calendarRemove=z.strictObject({...identity,id,expectedVersion:version});
 export const calendarRelease=z.strictObject({...identity,publisherRevision:version,mappingFingerprint:hash});
-export const calendarNames=['anchor_hosted_calendar_status','anchor_hosted_calendar_claim','anchor_hosted_calendar_apply','anchor_hosted_calendar_remove','anchor_hosted_calendar_release'] as const;
+export const calendarNames=['anchor_hosted_calendar_status','anchor_hosted_calendar_claim','anchor_hosted_calendar_apply','anchor_hosted_calendar_remove','anchor_hosted_calendar_release','anchor_hosted_calendar_resolve'] as const;
 type Claim=z.infer<typeof calendarClaim>;
 type Apply=z.infer<typeof calendarApply>;
 type Operation=z.infer<typeof calendarOperation>;
@@ -175,14 +175,19 @@ export class AnchorHostedCalendar {
     if(marker?.payload!=null)protectedRecord();
     return [this.write('planBlock',input.id,null,prior,now),this.write('planRemoval',input.id,{blockID:input.id},marker,now)];
   }
-  async apply(principal:HostedPrincipal,input:Apply,deviceId:string,authorize:ReplicaAuthorization) {
+  async apply(principal:HostedPrincipal,input:Apply,deviceId:string,authorize:ReplicaAuthorization,resolve=false) {
+    // On interrupted automatic publication the device resolves the original
+    // request, never re-dispatching potentially unselected provider data.
+    // The same exact receipt key/hash transaction either returns the prior
+    // committed result or reserves a terminal no-write cancellation.
     const now=this.clock();
-    return this.store.mutate(principal,async owner=>{
+    return this.store.mutate<{state:'applied'|'cancelled';records:Record[];sequence:number}>(principal,async owner=>{
       requireActive(owner,input.epoch);await authorize(owner);
       await this.authorizeRevision(owner,input.publisherRevision,input.mappingFingerprint,deviceId);
     },`anchor:calendar:${input.publisherRevision}:${input.requestId}`,input,async owner=>{
       const current=await this.publisher(owner);
       if(current?.device_id!==deviceId||current.revision!==input.publisherRevision||current.mapping_fingerprint!==input.mappingFingerprint)conflict();
+      if(resolve)return {writes:[],result:{state:'cancelled',records:[],sequence:owner.sequence}};
       await this.verifyMapping(owner,input);
       const writes:RecordWrite<AnchorKind>[]=[];
       for(const operation of input.operations)writes.push(...await this.operation(owner,operation,now));

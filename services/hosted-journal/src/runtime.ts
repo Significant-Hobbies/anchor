@@ -159,6 +159,7 @@ export class AnchorHostedRuntime {
       }
       if(input.name==='anchor_hosted_calendar_status')return journal.calendar.status(principal,parse(calendarStatus,args),input.grant.deviceId,authorize);
       if(input.name==='anchor_hosted_calendar_claim')return journal.calendar.claim(principal,parse(calendarClaim,args),input.grant.deviceId,authorize);
+      if(input.name==='anchor_hosted_calendar_resolve')return journal.calendar.apply(principal,parse(calendarApply,args),input.grant.deviceId,authorize,true);
       if(input.name==='anchor_hosted_calendar_apply')return journal.calendar.apply(principal,parse(calendarApply,args),input.grant.deviceId,authorize);
       if(input.name==='anchor_hosted_calendar_release')return journal.calendar.release(principal,parse(calendarRelease,args),input.grant.deviceId,authorize);
       if(input.name==='anchor_hosted_calendar_remove')return journal.calendar.remove(principal,parse(calendarRemove,args),authorize);

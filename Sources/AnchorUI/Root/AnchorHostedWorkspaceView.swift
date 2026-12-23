@@ -293,6 +293,7 @@ private struct HostedJournalContent: View {
             .anchorTheme()
         }.task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            calendar.resumeHostedPreview()
             while !Task.isCancelled {
                 if calendar.hasCalendarSelection { _ = await calendar.sync(context: context, window: CalendarSyncPolicy.syncWindow(now: Date())) }
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
@@ -319,6 +320,7 @@ private struct HostedJournalContent: View {
             if remindersAccountSuspended, workspace.status == .ready {
                 remindersAccountSuspended = false
                 remindersRefreshRevision = UUID()
+                if scenePhase == .active { calendar.resumeHostedPreview() }
             }
         }.onDisappear { remindersCoordinator.clearStatus(); calendar.clearHostedPreview() }
     }

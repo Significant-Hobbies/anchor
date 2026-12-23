@@ -49,11 +49,13 @@ struct CalendarCoordinatorTests {
         var allowed = true
         var events: [GoogleCalendarEvent] = []
         var available = true
+        var beforeRead: (@Sendable () async -> Void)? = nil
         func authorize() async throws -> Bool {
             guard available else { throw AppleCalendarError.unavailable }
             return allowed
         }
         func read(selection: Set<String>, window: DateInterval) async throws -> AppleCalendarBatch {
+            await beforeRead?()
             guard allowed else { throw AppleCalendarError.denied }
             let ids = available ? selection : []
             return AppleCalendarBatch(choices: [.init(id: "home", title: "Home", source: "iCloud")],
@@ -90,6 +92,52 @@ struct CalendarCoordinatorTests {
         #expect(await coordinator.connect())
         #expect(coordinator.accounts.count == 1)
         #expect(coordinator.accounts.first?.selectedCalendarIDs.isEmpty == true)
+    }
+
+    @Test("Hosted Google deselect and reselect cannot revive an earlier provider fetch")
+    func hostedGoogleSelectionABA() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let defaults = freshDefaults(), credentials = InMemoryCredentialStore(), source = FixtureCalendarStore()
+        try await seedAccount(.init(id: "108", email: "", displayName: "Fixture", selectedCalendarIDs: ["primary"]),
+            credentials: .init(accessToken: "synthetic", refreshToken: "synthetic", expiresAt: .now.addingTimeInterval(3600)),
+            into: defaults, store: credentials)
+        let now = Date.now, window = DateInterval(start: now.addingTimeInterval(-60), duration: 7200)
+        source.eventsByKey["primary"] = [.init(accountID: "108", calendarID: "primary", eventID: "synthetic", title: "Old fetch", start: now, end: now.addingTimeInterval(600))]
+        let gate = CalendarRequestGate();source.beforeEvents = { await gate.enter($0) }
+        let coordinator = makeCoordinator(defaults: defaults, store: source, credentials: credentials, hostedWorkspace: AnchorHostedNativeWorkspace())
+        let fetch = Task { await coordinator.sync(context: context, window: window) }
+        await gate.waitForFirstRequest()
+        coordinator.setCalendarSelected(accountID: "108", calendarID: "primary", selected: false)
+        coordinator.setCalendarSelected(accountID: "108", calendarID: "primary", selected: true)
+        await gate.release()
+        _ = await fetch.value
+        #expect(coordinator.previews.isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+    }
+
+    @Test("A backgrounded two-provider refresh cannot repopulate private previews after foreground recovery")
+    func hostedBackgroundInvalidatesBothProviders() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let defaults = freshDefaults(), credentials = InMemoryCredentialStore(), source = FixtureCalendarStore()
+        try await seedAccount(.init(id: "108", email: "", displayName: "Fixture", selectedCalendarIDs: ["primary"]),
+            credentials: .init(accessToken: "synthetic", refreshToken: "synthetic", expiresAt: .now.addingTimeInterval(3600)),
+            into: defaults, store: credentials)
+        let now = Date.now, window = DateInterval(start: now.addingTimeInterval(-60), duration: 7200)
+        source.eventsByKey["primary"] = [.init(accountID: "108", calendarID: "primary", eventID: "synthetic", title: "Google fixture", start: now, end: now.addingTimeInterval(600))]
+        let coordinator = makeCoordinator(defaults: defaults, store: source, credentials: credentials, hostedWorkspace: AnchorHostedNativeWorkspace())
+        coordinator.selectAppleCalendars(["home"])
+        let gate = CalendarRequestGate()
+        coordinator.appleStore = AppleFixture(events: [.init(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "synthetic", title: "Apple fixture", start: now, end: now.addingTimeInterval(600))], beforeRead: { await gate.enter(window) })
+        let fetch = Task { await coordinator.sync(context: context, window: window) }
+        await gate.waitForFirstRequest()
+        coordinator.clearHostedPreview()
+        coordinator.resumeHostedPreview()
+        await gate.release()
+        _ = await fetch.value
+        #expect(coordinator.previews.isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
     @Test("Schedule refresh reports Apple failures and clears them on a successful retry")

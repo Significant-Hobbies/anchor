@@ -148,11 +148,26 @@ describe('Native owner-bound calendar publication',()=>{
     await expect(journal.calendar.apply(principal,create,publisherB,authorized)).rejects.toMatchObject({code:'consent_changed'});
     const created=await journal.calendar.apply(principal,create,publisherA,authorized);
     expect(await journal.calendar.apply(principal,create,publisherA,authorized)).toEqual(created);
+    expect(await journal.calendar.apply(principal,create,publisherA,authorized,true)).toEqual(created);
     expect(parsePayload({...created.records[0]!,kind:'planBlock'})!.integrationProtection).toBe('calendar');
     const nextStatus=await journal.calendar.status(principal,{epoch},publisherA,authorized);
     expect(nextStatus.calendarBlockCount).toBe(2);
     expect(nextStatus.calendarBlockDigest).toBe(await sha256([existing,newID].sort().join('\n')));
     await expect(journal.calendar.apply(principal,{...create,requestId:requestId()},publisherA,authorized)).rejects.toMatchObject({code:'conflict'});
+    // Recovery cannot publish a previously selected but interrupted event.
+    const cancelledID=requestId(),cancelled={...create,...mapped(nextStatus),requestId:requestId(),operations:[{...create.operations[0]!,id:cancelledID}]};
+    const stopped=await journal.calendar.apply(principal,cancelled,publisherA,authorized,true);
+    expect(stopped).toMatchObject({state:'cancelled',records:[]});
+    expect(await journal.calendar.apply(principal,cancelled,publisherA,authorized)).toEqual(stopped);
+    expect((await journal.get(principal,{epoch,kind:'planBlock',id:cancelledID},mcp)).record).toBeNull();
+    // Concurrent original dispatch and resolution can commit at most once.
+    const racedID=requestId(),race={...cancelled,requestId:requestId(),operations:[{...cancelled.operations[0]!,id:racedID}]};
+    const results=await Promise.all([journal.calendar.apply(principal,race,publisherA,authorized,true),journal.calendar.apply(principal,race,publisherA,authorized)]);
+    expect(results[0]).toEqual(results[1]);
+    const observed=(await journal.get(principal,{epoch,kind:'planBlock',id:racedID},mcp)).record;
+    expect(Boolean(observed)).toBe(results[0].state==='applied');
+    if(observed)await journal.calendar.remove(principal,{epoch,requestId:requestId(),confirm:true,id:racedID,expectedVersion:observed.version},authorized);
+
     await expect(journal.replica.commit(principal,{epoch,requestId:requestId(),mutations:[{kind:'planBlock',id:existing,
       expectedVersion:original.version,payload:JSON.stringify({...calendarBlock(),title:'Bypass synthetic publisher'})}]},authorized)).rejects.toMatchObject({code:'protected_record'});
     const edit={epoch,requestId:requestId(),confirm:true as const,publisherRevision:grant.publisherRevision,...mapped(nextStatus),operations:[{action:'update' as const,id:existing,expectedVersion:original.version,title:'Updated source event',plannedStart:date(4000000),plannedSeconds:1200}]};

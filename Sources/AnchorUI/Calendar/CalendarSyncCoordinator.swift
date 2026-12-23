@@ -106,8 +106,16 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     @Published public private(set) var previews: [GoogleCalendarEvent] = []
     private var previewBySource: [String: [GoogleCalendarEvent]] = [:]
     private var hostedRefreshGeneration = UUID()
+    private var hostedPreviewActive = true
+    private static let googleSelectionRevisionKey = "anchor.calendar.selection-revision"
+    private static let appleSelectionRevisionKey = "anchor.apple-calendar.selection-revision"
+    public func resumeHostedPreview() { hostedPreviewActive = true }
+    private func isHostedRefreshCurrent(_ generation: UUID) -> Bool {
+        !isHosted || hostedPreviewActive && hostedRefreshGeneration == generation
+    }
     public func clearHostedPreview() {
         guard isHosted else { return }
+        hostedPreviewActive = false
         hostedRefreshGeneration = UUID()
         previewBySource = [:]
         previews = []
@@ -122,24 +130,34 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     }
 
     public func refreshPublisher() async {
-        guard let workspace = hostedWorkspace else { return }
-        do { publisher = try await workspace.calendarPublisherStatus(); publisherMessage = nil }
-        catch { publisherMessage = "Shared calendar access is unavailable. Local previews remain available." }
+        guard let workspace = hostedWorkspace, hostedPreviewActive else { return }
+        let generation = hostedRefreshGeneration
+        do {
+            let result = try await workspace.calendarPublisherStatus()
+            guard isHostedRefreshCurrent(generation) else { return }
+            publisher = result; publisherMessage = nil
+        } catch { if isHostedRefreshCurrent(generation) { publisherMessage = "Shared calendar access is unavailable. Local previews remain available." } }
     }
 
     public func claimPublisher(context: ModelContext) async {
-        guard let workspace = hostedWorkspace else { return }
+        guard let workspace = hostedWorkspace, hostedPreviewActive else { return }
+        let generation = hostedRefreshGeneration
         do {
-            publisher = try await workspace.claimCalendarPublisher(confirmed: true)
-            publisherMessage = nil
+            let result = try await workspace.claimCalendarPublisher(confirmed: true)
+            guard isHostedRefreshCurrent(generation) else { return }
+            publisher = result; publisherMessage = nil
             _ = await sync(context: context, window: CalendarSyncPolicy.syncWindow(now: Date()))
-        } catch { publisherMessage = error.localizedDescription }
+        } catch { if isHostedRefreshCurrent(generation) { publisherMessage = error.localizedDescription } }
     }
 
     public func releasePublisher() async {
-        guard let workspace = hostedWorkspace else { return }
-        do { publisher = try await workspace.releaseCalendarPublisher(confirmed: true); publisherMessage = nil }
-        catch { publisherMessage = error.localizedDescription }
+        guard let workspace = hostedWorkspace, hostedPreviewActive else { return }
+        let generation = hostedRefreshGeneration
+        do {
+            let result = try await workspace.releaseCalendarPublisher(confirmed: true)
+            guard isHostedRefreshCurrent(generation) else { return }
+            publisher = result; publisherMessage = nil
+        } catch { if isHostedRefreshCurrent(generation) { publisherMessage = error.localizedDescription } }
     }
 
     private func replacePreview(source: String, events: [GoogleCalendarEvent]) {
@@ -183,6 +201,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         appleRevision = UUID()
         appleSelection = ids
         defaults.set(try? JSONEncoder().encode(ids), forKey: Self.appleSelectionKey)
+        defaults.set(UUID().uuidString, forKey: Self.appleSelectionRevisionKey)
         if isHosted { replacePreview(source: "apple", events: []) }
         appleStatus = ids.isEmpty ? "Choose a calendar to import its timed events." : nil
     }
@@ -210,14 +229,15 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     func syncApple(context: ModelContext, window: DateInterval = CalendarSyncPolicy.syncWindow(now: Date())) async -> String? {
         // Other windows can change this device's selection during a fetch.
         loadAppleSelection()
-        guard let selection = appleSelection, !Task.isCancelled else { return nil }
-        let revision = appleRevision
         let hostedGeneration = hostedRefreshGeneration
+        guard let selection = appleSelection, !Task.isCancelled, isHostedRefreshCurrent(hostedGeneration) else { return nil }
+        let revision = appleRevision
+        let persistedRevision = defaults.string(forKey: Self.appleSelectionRevisionKey)
         let batch: AppleCalendarBatch
         do {
             batch = try await appleStore.read(selection: selection, window: window)
         } catch {
-            guard appleRevision == revision, !Task.isCancelled else { return nil }
+            guard appleRevision == revision, isHostedRefreshCurrent(hostedGeneration), !Task.isCancelled else { return nil }
             appleChoices = []
             appleStatus = (error as? AppleCalendarError) == .denied
                 ? "Allow calendar access for Anchor in Settings to continue."
@@ -225,7 +245,8 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             return selection.isEmpty ? nil : appleStatus
         }
         loadAppleSelection()
-        guard appleRevision == revision, hostedGeneration == hostedRefreshGeneration, !Task.isCancelled else { return nil }
+        guard appleRevision == revision, isHostedRefreshCurrent(hostedGeneration), !Task.isCancelled,
+              !isHosted || persistedRevision == defaults.string(forKey: Self.appleSelectionRevisionKey) else { return nil }
         if appleChoices != batch.choices { appleChoices = batch.choices }
         guard !batch.fetched.isEmpty else {
             appleStatus = batch.choices.isEmpty ? "No calendars available on this device." :
@@ -240,17 +261,21 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
                 return appleStatus
             }
             do {
-                publisher = try await workspace.calendarPublisherStatus()
+                let observed = try await workspace.calendarPublisherStatus()
+                guard isHostedRefreshCurrent(hostedGeneration) else { return nil }
+                publisher = observed
                 let shared = try await workspace.reconcileHostedCalendar(events: batch.events,
                     fetchedCalendars: [AppleCalendarStore.account: batch.fetched.intersection(selection)], window: window,
                     availableAppleCalendars: Set(batch.choices.map(\.id)), isCurrent: { [weak self] in
                         guard let self else { return false }
                         self.loadAppleSelection()
-                        return self.appleRevision == revision && self.hostedRefreshGeneration == hostedGeneration && !Task.isCancelled
+                        return self.appleRevision == revision && self.isHostedRefreshCurrent(hostedGeneration)
+                            && self.defaults.string(forKey: Self.appleSelectionRevisionKey) == persistedRevision && !Task.isCancelled
                     })
+                guard isHostedRefreshCurrent(hostedGeneration) else { return nil }
                 appleStatus = shared ? "Shared calendar refreshed." : "Preview on this device."
                 return nil
-            } catch { appleStatus = error.localizedDescription; return appleStatus }
+            } catch { guard isHostedRefreshCurrent(hostedGeneration) else { return nil }; appleStatus = error.localizedDescription; return appleStatus }
         }
         guard !context.hasChanges else {
             appleStatus = "Save your planner changes before syncing."
@@ -445,14 +470,19 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     /// a rolling import or another window is already in flight.
     @discardableResult
     public func sync(context: ModelContext, window: DateInterval) async -> String? {
+        let hostedGeneration = hostedRefreshGeneration
+        let googleRevision = defaults.string(forKey: Self.googleSelectionRevisionKey)
+        guard isHostedRefreshCurrent(hostedGeneration) else { return nil }
         let appleIssue = await syncApple(context: context, window: window)
-        guard !Task.isCancelled else { return nil }
-        let googleIssue = await syncGoogle(context: context, window: window)
+        guard !Task.isCancelled, isHostedRefreshCurrent(hostedGeneration),
+              !isHosted || googleRevision == defaults.string(forKey: Self.googleSelectionRevisionKey) else { return nil }
+        let googleIssue = await syncGoogle(context: context, window: window, hostedGeneration: hostedGeneration, selectionRevision: googleRevision)
         let issues = [appleIssue, googleIssue].compactMap { $0 }
         return issues.isEmpty ? nil : issues.joined(separator: "\n")
     }
 
-    private func syncGoogle(context: ModelContext, window: DateInterval) async -> String? {
+    private func syncGoogle(context: ModelContext, window: DateInterval, hostedGeneration: UUID, selectionRevision: String?) async -> String? {
+        if isHosted { accounts = Self.loadAccounts(defaults: defaults) }
         guard accounts.contains(where: { !$0.selectedCalendarIDs.isEmpty }) else { return nil }
         guard isConfigured else {
             return "Direct Google Calendar sync is unavailable in this build. Select your Google calendars under Apple Calendar."
@@ -465,10 +495,10 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             if syncWaiters.isEmpty { isSyncing = false }
             else { syncWaiters.removeFirst().resume() }
         }
-        guard !Task.isCancelled else { return nil }
-
+        guard !Task.isCancelled, isHostedRefreshCurrent(hostedGeneration),
+              !isHosted || selectionRevision == defaults.string(forKey: Self.googleSelectionRevisionKey) else { return nil }
+        if isHosted { accounts = Self.loadAccounts(defaults: defaults) }
         let requested = accounts.filter { !$0.selectedCalendarIDs.isEmpty }
-        let hostedGeneration = hostedRefreshGeneration
         var syncAccounts: [CalendarSyncAccount] = []
         var expiredAccess: Set<String> = []
         var accessFailures: [String: String] = [:]
@@ -487,7 +517,8 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         }
 
         let batch = await service.fetch(accounts: syncAccounts, window: window)
-        guard hostedGeneration == hostedRefreshGeneration, !Task.isCancelled else { return nil }
+        guard isHostedRefreshCurrent(hostedGeneration), !Task.isCancelled,
+              !isHosted || selectionRevision == defaults.string(forKey: Self.googleSelectionRevisionKey) else { return nil }
         let eligible = Set(requested.filter { accounts.contains($0) }.map(\.id))
         reconnectAccounts = expiredAccess.union(batch.reconnectAccounts).intersection(eligible)
         guard !eligible.isEmpty else { return nil }
@@ -496,16 +527,21 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             let snapshot = batch.hostedSnapshot(eligibleAccountIDs: eligible)
             replacePreview(source: "google", events: snapshot.events)
             do {
-                publisher = try await workspace.calendarPublisherStatus()
+                let observed = try await workspace.calendarPublisherStatus()
+                guard isHostedRefreshCurrent(hostedGeneration) else { return nil }
+                publisher = observed
                 let shared = try await workspace.reconcileHostedCalendar(events: snapshot.events, fetchedCalendars: snapshot.calendars,
                     window: window, isCurrent: { [weak self] in
                         guard let self else { return false }
-                        return self.hostedRefreshGeneration == hostedGeneration && requested.filter { eligible.contains($0.id) }.allSatisfy(self.accounts.contains) && !Task.isCancelled
+                        return self.isHostedRefreshCurrent(hostedGeneration)
+                            && self.defaults.string(forKey: Self.googleSelectionRevisionKey) == selectionRevision
+                            && requested.filter { eligible.contains($0.id) }.allSatisfy(Self.loadAccounts(defaults: self.defaults).contains) && !Task.isCancelled
                     })
+                guard isHostedRefreshCurrent(hostedGeneration) else { return nil }
                 status = shared ? "Shared calendars refreshed." : "Preview on this device."
                 if !accessFailures.isEmpty || !snapshot.failures.isEmpty { return syncFailure("Some calendars are unavailable. Previous shared entries were kept.") }
                 return nil
-            } catch { return syncFailure(error.localizedDescription) }
+            } catch { guard isHostedRefreshCurrent(hostedGeneration) else { return nil }; return syncFailure(error.localizedDescription) }
         }
         guard !context.hasChanges else {
             return syncFailure("Calendar import paused while planner edits are being saved. Try again.")
@@ -622,6 +658,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     private func persistAccounts() {
         guard let data = try? JSONEncoder().encode(accounts) else { return }
         defaults.set(data, forKey: Self.accountsKey)
+        defaults.set(UUID().uuidString, forKey: Self.googleSelectionRevisionKey)
     }
 
     private static func loadAccounts(defaults: UserDefaults = .standard) -> [ConnectedGoogleAccount] {
