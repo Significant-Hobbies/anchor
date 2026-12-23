@@ -64,7 +64,7 @@ public struct ScheduledFocusResolver: Sendable {
                 return (currentOnly ? inSlot : calendar.isDate(block.plannedStart, inSameDayAs: now))
                     && isOpen(block, recorded: recorded, now: now)
             }
-            .sorted { $0.plannedStart < $1.plannedStart }
+            .sorted(by: comesFirst)
 
         if let active = open.first(where: { $0.state == .inProgress }) { return active }
         if let current = open.first(where: {
@@ -75,16 +75,22 @@ public struct ScheduledFocusResolver: Sendable {
     }
 
     public func nextAppointment(from blocks: [PlanBlockRecord], recorded: Set<UUID>, now: Date) -> PlanBlockRecord? {
-        blocks.filter { $0.plannedStart > now && $0.state == .planned && isOpen($0, recorded: recorded, now: now) }
-            .min { $0.plannedStart < $1.plannedStart }
+        blocks.filter { $0.plannedStart > now && $0.state != .inProgress && isOpen($0, recorded: recorded, now: now) }
+            .min(by: comesFirst)
+    }
+
+    private func comesFirst(_ lhs: PlanBlockRecord, _ rhs: PlanBlockRecord) -> Bool {
+        if lhs.plannedStart != rhs.plannedStart { return lhs.plannedStart < rhs.plannedStart }
+        return lhs.externalEventKey != nil && rhs.externalEventKey == nil
     }
 
     private func isOpen(_ block: PlanBlockRecord, recorded: Set<UUID>, now: Date) -> Bool {
-        block.isUnplannedTimeLog != true
-            && (!recorded.contains(block.id) || (block.externalEventKey != nil && block.plannedStart > now))
-            && (block.externalEventKey == nil || block.plannedSeconds < 86_400 || block.state == .inProgress)
-            && block.state != .completed
-            && block.state != .skipped
-            && block.state != .moved
+        guard block.isUnplannedTimeLog != true, block.state != .skipped, block.state != .moved else { return false }
+        if block.externalEventKey != nil {
+            if block.plannedSeconds >= 86_400 { return block.state == .inProgress && !recorded.contains(block.id) }
+            // Checking off a reminder early does not cancel the calendar appointment.
+            if block.plannedStart > now { return true }
+        }
+        return block.state != .completed && !recorded.contains(block.id)
     }
 }

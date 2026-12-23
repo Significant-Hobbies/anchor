@@ -85,6 +85,7 @@ struct InlineEntryEditor: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("Entry actions")
+        .accessibilityIdentifier("anchor.plan.entry-actions")
     }
 
     private func actionIcon(_ name: String) -> some View {

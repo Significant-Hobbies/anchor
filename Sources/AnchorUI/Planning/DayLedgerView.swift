@@ -4,10 +4,6 @@ import CoreData
 import SwiftData
 import SwiftUI
 
-extension Notification.Name {
-    static let actualEntriesChanged = Notification.Name("anchor.actual-entries.changed")
-}
-
 struct DayLedgerView: View {
     let day: Date
     let blocks: [PlanBlock]
@@ -320,24 +316,7 @@ struct CalendarActuals<Content: View>: View {
     }
 
     private var actuals: [DayLedgerEntry] {
-        var entries = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for block in blocks where block.isUnplannedTimeLog && block.state == .inProgress && block.actualEndedAt == nil {
-            entries.removeValue(forKey: block.id)
-        }
-        let linked = Dictionary(allBlocks.filter { !$0.isUnplannedTimeLog }.compactMap { block in block.sessionID.map { ($0, block.id) } }, uniquingKeysWith: { first, _ in first })
-        for session in sessions {
-            let id = linked[session.id] ?? session.id
-            if entries[id] == nil, let end = session.endedAt, end > session.startedAt {
-                let title = session.intent.isEmpty ? session.goal?.title ?? "Focus session" : session.intent
-                entries[id] = DayLedgerEntry(id: id, title: title, start: session.startedAt, end: end, sourcePlanID: linked[session.id])
-            }
-        }
-        for block in blocks where entries[block.id] == nil {
-            if let start = block.actualStartedAt, let end = block.actualEndedAt, end > start {
-                entries[block.id] = DayLedgerEntry(id: block.id, title: block.title, start: start, end: end, notes: block.recordedNotes, sourcePlanID: block.isUnplannedTimeLog ? nil : block.id)
-            }
-        }
-        return Array(entries.values)
+        DayLedgerActuals.materialize(saved: saved, blocks: blocks, sessions: sessions, allBlocks: allBlocks)
     }
 
     private var ongoing: [DayLedgerEntry] {
@@ -483,6 +462,13 @@ private struct DayActualEditor: View {
                 DatePicker("Started", selection: $entry.start)
                 DatePicker("Ended", selection: $entry.end)
                 TextField("Notes (optional)", text: $entry.notes, axis: .vertical).lineLimit(2...6)
+                if !entry.retainedPlanNoteText.isEmpty {
+                    DisclosureGroup("Notes from removed plan") {
+                        ForEach(Array(entry.retainedPlanNoteText.enumerated()), id: \.offset) { _, note in
+                            Text(note).font(.caption).textSelection(.enabled)
+                        }
+                    }
+                }
                 if entry.end <= entry.start { Text("Choose an end after the start.").font(.caption) }
                 if let error { Text(error).font(.caption) }
                 if onRemove != nil {

@@ -58,6 +58,7 @@ public struct FocusScreen: View {
                         Card {
                             VStack(alignment: .leading, spacing: Space.md) {
                                 if let block = slot, replacingID != block.id {
+                                    GoalBadge(block.title)
                                     Button("Start focusing") { start(block) }
                                         .buttonStyle(PrimaryButtonStyle())
                                     Button("Do something else") {
@@ -85,6 +86,7 @@ public struct FocusScreen: View {
                                         }
                                         .submitLabel(.go)
                                         .onSubmit { startActivity(expectedSlot: slot?.id) }
+                                    if !trimmedActivity.isEmpty { GoalBadge(trimmedActivity) }
                                     if slot == nil {
                                         sessionOptions
                                     }
@@ -374,9 +376,9 @@ enum PlanBlockFocusStarter {
 
 /// Primary destinations shared by the Mac and iPhone shells.
 public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
-    case focus, today, schedule, checklist, history
+    case focus, today, schedule, checklist, goals, history
 
-    static let destinations: [AnchorTab] = [.today, .schedule, .focus, .checklist, .history]
+    static let destinations: [AnchorTab] = [.today, .schedule, .focus, .checklist, .goals, .history]
 
     public var id: String { rawValue }
 
@@ -386,6 +388,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
         case .today: "Today"
         case .schedule: "Schedule"
         case .checklist: "Checklist"
+        case .goals: "Goals"
         case .history: "Analysis"
         }
     }
@@ -396,6 +399,7 @@ public enum AnchorTab: String, CaseIterable, Identifiable, Sendable {
         case .today: "sun.max"
         case .schedule: "calendar"
         case .checklist: "checklist"
+        case .goals: "target"
         case .history: "chart.bar.xaxis"
         }
     }
@@ -438,13 +442,15 @@ public struct RootView: View {
     @Query(sort: \PlanBlock.plannedStart) private var planBlocks: [PlanBlock]
     @AppStorage(RemindersSyncCoordinator.enabledKey) private var remindersEnabled = false
     @AppStorage(RemindersSyncCoordinator.listIDKey) private var remindersList = ""
-    @StateObject private var remindersCoordinator = RemindersSyncCoordinator()
+    @StateObject private var remindersCoordinator: RemindersSyncCoordinator
     @StateObject private var calendarCoordinator = CalendarSyncCoordinator()
     // The product tour changed materially with the schedule/habit overhaul.
     // A versioned key ensures existing owners see this tour once as well.
     @AppStorage("anchor.product-tour.seen.v4") private var unifiedOnboardingSeen = false
     private var calendarVisibility = CalendarBlockVisibility()
     @AppStorage(PlannerStartReminder.leadKey) private var localReminderLead = PlannerStartReminder.defaultLead
+    @State private var goalSuggestions = GoalSuggestions()
+    @Query(QuarterGoals.descriptor) private var goalRecords: [AnchorContinuityRecord]
     @Query(PlannerContinuityPreferences.descriptor) private var plannerPreferences: [AnchorContinuityRecord]
     private var reminderLead: Int {
         PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: plannerPreferences).flatMap { Int(exactly: $0) } ?? localReminderLead
@@ -463,12 +469,14 @@ public struct RootView: View {
         controller: FocusController,
         storeKind: AnchorStore.StoreKind = .persistent,
         navigation: AnchorNavigationModel,
-        notifier: SystemSessionCompletionNotifier? = nil
+        notifier: SystemSessionCompletionNotifier? = nil,
+        remindersCoordinator: RemindersSyncCoordinator = RemindersSyncCoordinator()
     ) {
         self.notifier = notifier
         self.controller = controller
         self.storeKind = storeKind
         _navigation = Bindable(wrappedValue: navigation)
+        _remindersCoordinator = StateObject(wrappedValue: remindersCoordinator)
     }
 
     public var body: some View {
@@ -479,6 +487,8 @@ public struct RootView: View {
                 appShell
             }
         }
+        .environment(\.goalSuggestions, goalSuggestions)
+        .environment(\.quarterGoals, QuarterGoals(records: goalRecords))
         .safeAreaInset(edge: .top) {
             if let warning = AnchorStore.privateNoteStorageWarning {
                 Text(warning).font(.caption).padding().accessibilityIdentifier("anchor.private-notes.storage-warning")
@@ -543,7 +553,7 @@ public struct RootView: View {
 
     private var reminderUpdate: PlannerReminderUpdate {
         guard reminderLead >= 0 else { return PlannerReminderUpdate(entries: [], leadMinutes: reminderLead) }
-        let entries = PlannerStartReminder.upcoming(blocks: calendarVisibility.filter(planBlocks), templates: reminderTemplates)
+        let entries = PlannerStartReminder.upcoming(blocks: calendarVisibility.filter(planBlocks), templates: reminderTemplates, removed: calendarVisibility.removedKeys)
         return PlannerReminderUpdate(entries: entries, leadMinutes: reminderLead)
     }
 
@@ -689,6 +699,7 @@ public struct RootView: View {
                     navigation.select(.focus)
                 }
             case .checklist: DailyChecklistScreen(textDrafts: $checklistTextDrafts)
+            case .goals: GoalsScreen()
             case .history: AnalyticsScreen()
             }
         }

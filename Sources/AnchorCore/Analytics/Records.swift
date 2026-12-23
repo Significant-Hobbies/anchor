@@ -136,12 +136,12 @@ public struct DistractionRecord: Sendable, Codable, Equatable, Identifiable {
 // MARK: - Mapping
 
 public extension Distraction {
-    func snapshot(tagNamesByID: [String: String] = [:]) -> DistractionRecord {
+    func snapshot(tagNamesByID: [String: String] = [:], includePrivate: Bool = true) -> DistractionRecord {
         DistractionRecord(
             id: id,
-            note: privateNote,
+            note: includePrivate ? privateNote : "",
             kind: displayKind,
-            keywords: privateKeywords,
+            keywords: includePrivate ? privateKeywords : [],
             capturedAt: capturedAt,
             offsetSeconds: offsetSeconds,
             didReturnToFocus: didReturnToFocus,
@@ -153,7 +153,7 @@ public extension Distraction {
 }
 
 public extension FocusSession {
-    func snapshot(at now: Date = Date(), tagNamesByID: [String: String] = [:]) -> SessionRecord {
+    func snapshot(at now: Date = Date(), tagNamesByID: [String: String] = [:], includePrivate: Bool = true) -> SessionRecord {
         SessionRecord(
             id: id,
             goalTitle: goal?.title ?? "",
@@ -167,9 +167,9 @@ public extension FocusSession {
             endReason: endReason,
             distractions: (distractions ?? [])
                 .sorted { $0.capturedAt < $1.capturedAt }
-                .map { $0.snapshot(tagNamesByID: tagNamesByID) },
+                .map { $0.snapshot(tagNamesByID: tagNamesByID, includePrivate: includePrivate) },
             projectTitle: project?.name ?? "",
-            notes: notes,
+            notes: includePrivate ? notes : "",
             tags: tagIDStrings.compactMap { tagNamesByID[$0] },
             computerActiveSeconds: computerActiveSeconds,
             computerAwaySeconds: computerAwaySeconds

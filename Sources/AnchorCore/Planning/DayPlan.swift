@@ -484,6 +484,15 @@ public final class PlanBlock {
 
     public var plannedEnd: Date { plannedStart.addingTimeInterval(Double(plannedSeconds)) }
 
+    /// Records the wall-clock span chosen in Log time. The scheduled fields
+    /// remain independent from the owner-entered actual span.
+    public func recordManualTime(start: Date, end: Date?, updatedAt now: Date) {
+        actualStartedAt = start
+        actualEndedAt = end
+        state = end == nil ? .inProgress : .completed
+        updatedAt = now
+    }
+
     public func begin(at date: Date = Date()) {
         actualStartedAt = date
         actualEndedAt = nil
@@ -671,6 +680,44 @@ public struct DayPlanService {
         self.calendar = calendar
     }
 
+    /// Remember the original day even if this occurrence was moved.
+    public static func occurrenceKey(_ template: UUID, day: Date, calendar: Calendar) -> String {
+        "routine:\(template.uuidString):\(DailyChecklist.dateKey(for: day, timeZone: calendar.timeZone))"
+    }
+
+    /// Delete one confirmed planner row. Never issue a provider mutation.
+    public func deleteScheduledEntry(_ expected: PlanBlockRecord) throws {
+        let removal = ModelContext(context.container)
+        removal.autosaveEnabled = false
+        let id = expected.id
+        let matches = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        guard matches.count == 1, let block = matches.first,
+              block.externalEventKey == nil, !block.isUnplannedTimeLog,
+              block.state != .inProgress, block.snapshot() == expected else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        let endedSession: FocusSession?
+        if let sessionID = block.sessionID {
+            let sessions = try removal.fetch(FetchDescriptor<FocusSession>(predicate: #Predicate { $0.id == sessionID }))
+            let linkedBlocks = try removal.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.sessionID == sessionID }))
+            guard sessions.count == 1, let session = sessions.first, !session.isActive,
+                  session.state == .finished, session.endedAt != nil, linkedBlocks.count == 1 else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            endedSession = session
+        } else { endedSession = nil }
+        guard let configuration = removal.container.configurations.first else { throw CocoaError(.validationMissingMandatoryProperty) }
+        try DayLedgerStore(storeURL: configuration.url, container: removal.container)
+            .stageScheduledRemoval(block, session: endedSession, context: removal, readLegacy: !configuration.isStoredInMemoryOnly)
+        let key = block.templateID.map {
+            Self.occurrenceKey($0, day: block.templateOccurrenceDay ?? block.plannedStart, calendar: calendar)
+        } ?? "plan:\(id.uuidString)"
+        removal.insert(RemovedCalendarOccurrence(eventKey: key, blockIDs: [id]))
+        removal.delete(block)
+        try removal.save()
+        NotificationCenter.default.post(name: .actualEntriesChanged, object: nil)
+    }
+
     /// Atomically remove all local copies of one occurrence and remember the decision.
     /// Session and divergence history have independent records and are kept.
     public func removeImportedEvent(key: String, mirrorKey: String? = nil) throws {
@@ -717,10 +764,12 @@ public struct DayPlanService {
             return occurrenceDay >= start && occurrenceDay < end
         }.compactMap(\.templateID))
         let templates = try context.fetch(FetchDescriptor<ScheduleTemplate>())
+        let removed = Set(try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).map(\.eventKey))
         var blocks = existing
 
         for template in templates where !template.isBehaviorHabit && template.applies(to: day, calendar: calendar) {
-            guard !existingTemplateIDs.contains(template.id) else { continue }
+            guard !existingTemplateIDs.contains(template.id),
+                  !removed.contains(Self.occurrenceKey(template.id, day: day, calendar: calendar)) else { continue }
             let block = PlanBlock(template: template, day: day, calendar: calendar)
             context.insert(block)
             blocks.append(block)
@@ -800,3 +849,177 @@ public struct DayPlanService {
         if context.hasChanges { try context.save() }
     }
 }
+
+#if !os(watchOS)
+extension DayPlanService {
+    /// Compare the persisted version to the millisecond timestamp returned by
+    /// CloudKit. Never overwrite an entry that changed since the agent read it.
+    private func agentVersionMatches(_ date: Date, expected: Date?) -> Bool {
+        guard let expected else { return false }
+        return abs(date.timeIntervalSince(expected)) < 0.001
+    }
+
+    func applyAgentTimeLog(_ command: AnchorDeviceCommand, now: Date, ledger: DayLedgerStore) throws -> [UUID] {
+        let args = command.args
+        guard let id = args.blockID else { throw AnchorCommandError.invalidArguments }
+        let matches = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        let creating = command.action == .createTimeLog
+        let block: PlanBlock
+        if creating {
+            guard matches.isEmpty, try !ledger.hasActualIdentity(id) else { throw AnchorCommandError.stale }
+            let start = args.startedAt!
+            let finish = args.endedAt ?? now
+            let duration = finish.timeIntervalSince(start)
+            guard duration >= 0, duration < Double(Int.max) else { throw AnchorCommandError.invalidArguments }
+            block = PlanBlock(id: id, projectID: args.projectID, title: args.title!.trimmingCharacters(in: .whitespacesAndNewlines),
+                plannedStart: start, plannedSeconds: max(60, Int(duration)), kind: args.kind!)
+            block.isUnplannedTimeLog = true
+            context.insert(block)
+        } else {
+            guard matches.count == 1, let existing = matches.first else { throw AnchorCommandError.reference }
+            guard agentVersionMatches(existing.updatedAt, expected: args.expectedUpdatedAt) else { throw AnchorCommandError.stale }
+            guard existing.isUnplannedTimeLog, existing.sessionID == nil, existing.templateID == nil,
+                  existing.externalEventKey == nil, existing.reminderExternalIdentifier == nil else { throw AnchorCommandError.protected }
+            block = existing
+        }
+        if command.action == .deleteTimeLog {
+            // A separately authored Review copy is an independent record.
+            // Leave it intact, and don't delete unseen private reflections.
+            guard block.recordedNotes.isEmpty, block.retainedRecordedNotes.isEmpty else { throw AnchorCommandError.protected }
+            context.delete(block)
+        } else {
+            let start = args.startedAt!
+            if let end = args.endedAt {
+                guard end > start, end <= now.addingTimeInterval(60) else { throw AnchorCommandError.invalidArguments }
+            } else {
+                guard start <= now else { throw AnchorCommandError.invalidArguments }
+            }
+            let title = args.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            let changedTitle = block.title != title
+            block.title = title
+            block.projectID = args.projectID
+            block.kind = args.kind!
+            block.recordManualTime(start: start, end: args.endedAt, updatedAt: now)
+            if !creating, let end = args.endedAt {
+                try ledger.stageLinkedTimeLog(id: id, title: title, titleChanged: changedTitle, start: start, end: end, context: context)
+            }
+        }
+        try context.save()
+        return [id]
+    }
+
+    func applyAgentBlock(_ command: AnchorDeviceCommand, now: Date,
+                         linkedReminderMutation: LinkedReminderMutationHandler? = nil) throws -> [UUID] {
+        let args = command.args
+        guard let id = args.blockID else { throw AnchorCommandError.invalidArguments }
+        let matches = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        if command.action == .createBlock {
+            guard matches.isEmpty else { throw AnchorCommandError.stale }
+            let block = PlanBlock(id: id, projectID: args.projectID,
+                                  title: args.title!.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  plannedStart: args.plannedStart!, plannedSeconds: args.plannedSeconds!,
+                                  kind: args.kind!, flexibility: args.flexibility!)
+            context.insert(block)
+        } else {
+            guard matches.count == 1, let block = matches.first else { throw AnchorCommandError.reference }
+            guard agentVersionMatches(block.updatedAt, expected: args.expectedUpdatedAt) else { throw AnchorCommandError.stale }
+            guard block.stateRaw == PlanBlockState.planned.rawValue, block.sessionID == nil,
+                  block.actualStartedAt == nil, block.actualEndedAt == nil,
+                  block.templateID == nil, block.templateOccurrenceDay == nil, !block.isTemplateOverride,
+                  !block.isUnplannedTimeLog, block.externalEventKey == nil else { throw AnchorCommandError.protected }
+            if command.action == .deleteBlock {
+                let history = try context.fetch(FetchDescriptor<DivergenceEvent>(predicate: #Predicate { $0.blockID == id }))
+                guard history.isEmpty else { throw AnchorCommandError.protected }
+                try prepareLinkedReminder(block, mutation: .delete, handler: linkedReminderMutation)
+                context.delete(block)
+            } else {
+                try prepareLinkedReminder(block, mutation: .update, handler: linkedReminderMutation)
+                // CloudKit returns millisecond precision. A title-only edit
+                // must not create a replan event or round a native Date that
+                // differs only below that precision.
+                let startChanged = !agentVersionMatches(block.plannedStart, expected: args.plannedStart)
+                let scheduleChanged = startChanged || block.plannedSeconds != args.plannedSeconds
+                block.projectID = args.projectID
+                block.title = args.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+                if startChanged { block.plannedStart = args.plannedStart! }
+                block.plannedSeconds = args.plannedSeconds!
+                block.kind = args.kind!
+                block.flexibility = args.flexibility!
+                block.updatedAt = now
+                if scheduleChanged {
+                    context.insert(DivergenceEvent(blockID: id, sessionID: nil, kind: .deliberateReplan,
+                                                   evidence: .scheduleChange, note: "Block time or duration edited"))
+                }
+            }
+        }
+        try context.save()
+        return [id]
+    }
+
+    /// A stale sync timestamp is not an active external link. When there is a
+    /// link, the native export coordinator must resolve and validate it before
+    /// the local transaction changes any product state.
+    private func prepareLinkedReminder(_ block: PlanBlock, mutation: LinkedReminderMutation,
+                                       handler: LinkedReminderMutationHandler?) throws {
+        guard let link = block.reminderExternalIdentifier, !link.isEmpty else { return }
+        guard let handler else { throw AnchorCommandError.protected }
+        do { try handler(block.snapshot(), mutation) }
+        catch RemindersSyncError.busy { throw AnchorCommandError.save }
+        catch is RemindersSyncError { throw AnchorCommandError.protected }
+    }
+
+    func applyAgentTemplate(_ command: AnchorDeviceCommand, now: Date) throws -> [UUID] {
+        let args = command.args
+        guard let id = args.templateID else { throw AnchorCommandError.invalidArguments }
+        let matches = try context.fetch(FetchDescriptor<ScheduleTemplate>(predicate: #Predicate { $0.id == id }))
+        let blocks = try context.fetch(FetchDescriptor<PlanBlock>())
+        if command.action == .createTemplate {
+            guard matches.isEmpty else { throw AnchorCommandError.stale }
+            let template = ScheduleTemplate(
+                id: id, projectID: args.projectID,
+                title: args.title!.trimmingCharacters(in: .whitespacesAndNewlines),
+                createdAt: now, updatedAt: now,
+                startMinutesFromMidnight: args.startMinutesFromMidnight!, plannedSeconds: args.plannedSeconds!,
+                kind: args.kind!, flexibility: args.flexibility!, habitUsesSuggestedTime: false
+            )
+            template.weekdayMask = args.weekdayMask!
+            context.insert(template)
+            let before = Set(blocks.map(\.id))
+            let day = args.day!
+            guard calendar.startOfDay(for: day) >= calendar.startOfDay(for: now) else { throw AnchorCommandError.protected }
+            let newIDs = try materialize(day: day).map(\.id).filter { !before.contains($0) }
+            return [id] + newIDs
+        }
+        guard matches.count == 1, let template = matches.first else { throw AnchorCommandError.reference }
+        guard agentVersionMatches(template.updatedAt, expected: args.expectedUpdatedAt) else { throw AnchorCommandError.stale }
+        guard !template.isBehaviorHabit, !template.isArchived else { throw AnchorCommandError.protected }
+        let from = args.from ?? now
+        guard calendar.startOfDay(for: from) >= calendar.startOfDay(for: now) else { throw AnchorCommandError.protected }
+        let start = calendar.startOfDay(for: from)
+        let affected = blocks.filter {
+            $0.templateID == id && $0.state == .planned && !$0.isTemplateOverride
+                && ($0.templateOccurrenceDay ?? $0.plannedStart) >= start
+        }
+        // A derivative that is already linked to another service or execution
+        // must be resolved in the native editor before changing its routine.
+        guard affected.allSatisfy({ $0.stateRaw == PlanBlockState.planned.rawValue && $0.sessionID == nil
+            && $0.actualStartedAt == nil && $0.actualEndedAt == nil && !$0.isUnplannedTimeLog
+            && $0.externalEventKey == nil && $0.reminderExternalIdentifier == nil }) else { throw AnchorCommandError.protected }
+        if command.action == .archiveTemplate {
+            template.archivedAt = now
+            template.updatedAt = now
+        } else if command.action == .updateTemplate {
+            template.projectID = args.projectID
+            template.title = args.title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            template.startMinutesFromMidnight = args.startMinutesFromMidnight!
+            template.plannedSeconds = args.plannedSeconds!
+            template.weekdayMask = args.weekdayMask!
+            template.kind = args.kind!
+            template.flexibility = args.flexibility!
+            template.updatedAt = now
+        }
+        try reconcileFutureBlocks(for: template, from: from)
+        return [id] + affected.map(\.id)
+    }
+}
+#endif

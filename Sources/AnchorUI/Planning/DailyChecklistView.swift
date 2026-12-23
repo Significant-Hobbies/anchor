@@ -4,10 +4,6 @@ import CoreData
 import SwiftData
 import SwiftUI
 
-extension Notification.Name {
-    static let dailyChecklistChanged = Self("anchor.dailyChecklist.changed")
-}
-
 struct ChecklistEntryDraftKey: Hashable {
     let item: UUID
     let date: String
@@ -41,12 +37,14 @@ struct DailyChecklistScreen: View {
 }
 
 private struct DailyChecklistView: View {
+    @Environment(\.anchorHostedReplicaMode) private var hostedReplica
     @Environment(\.anchorTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
     let store: DailyChecklistStore
     @State private var checklist: DailyChecklist?
     @State private var yesterday = false
     @State private var isEditing = false
+    @State private var compactGoals = true
     @State private var isAdding = false
     @FocusState private var addingTitle: Bool
     @State private var canRecover = false
@@ -69,6 +67,7 @@ private struct DailyChecklistView: View {
                 if let checklist {
                     Card(padding: Space.md) {
                         checklistRows(checklist.items, day: day)
+                            .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { compactGoals = $0 }
                     }
                     if textStorage != .available { textStorageNotice }
                 }
@@ -299,6 +298,7 @@ private struct DailyChecklistView: View {
                     noteButton(for: item, key: key, note: note)
                 }
 
+                if !isEditing && !compactGoals { GoalItemMenu(title: item.title, itemID: item.id) }
                 if isEditing {
                     Button("Rename \(item.title)", systemImage: "pencil") {
                         itemToRename = item
@@ -309,7 +309,7 @@ private struct DailyChecklistView: View {
 
                     Button("Remove \(item.title)", systemImage: "minus.circle") {
                         guard saveTextDrafts(for: item.id) else { return }
-                        save { try store.remove(item.id) }
+                        save { try store.remove(item.id, preserveStructuredIdentity: hostedReplica) }
                     }
                     .buttonStyle(.plain)
                     .labelStyle(.iconOnly)
@@ -318,6 +318,10 @@ private struct DailyChecklistView: View {
             }
             .frame(minHeight: rowHeight)
 
+            if !isEditing && compactGoals {
+                GoalItemMenu(title: item.title, itemID: item.id)
+                    .padding(.bottom, Space.xs)
+            }
             if openNote == key {
                 ChecklistTextField(title: item.title, value: note, focus: $focusedNote, key: key,
                                    draft: Binding(get: { textDrafts[key] }, set: { textDrafts[key] = $0 })) { value in

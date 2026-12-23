@@ -125,6 +125,61 @@ public struct PlannerCheckInStore {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
+    #if !os(watchOS)
+    @MainActor func agentRows(query: AnchorNativeRecords.Query, interval: DateInterval?) throws -> [[String: Any]] {
+        guard let continuity else { throw AnchorCommandError.protected }
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorCommandError.save }
+        let entries = try continuity.inspect(in: .checkIns) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.records), retainConflicts: true)
+            return try transaction.payloads.values.map { try JSONDecoder().decode(PlannerCheckIn.self, from: $0) }
+        }
+        let matches: [PlannerCheckIn]
+        if let id = query.id {
+            matches = entries.filter { $0.id == id }
+        } else {
+            guard let interval else { throw AnchorCommandError.invalidArguments }
+            matches = entries.filter { $0.plannedStart >= interval.start && $0.plannedStart < interval.end }.sorted {
+                if $0.plannedStart != $1.plannedStart { return $0.plannedStart > $1.plannedStart }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+        }
+        return try matches.dropFirst(query.offset ?? 0).prefix(query.id == nil ? (query.limit ?? 10) + 1 : 2).map(Self.agentRow)
+    }
+
+    @MainActor private static func agentRow(_ entry: PlannerCheckIn) throws -> [String: Any] {
+        try AnchorNativeRecords.row(id: entry.id, fields: ["title": entry.title,
+            "plannedStart": AnchorNativeRecords.date(entry.plannedStart), "outcome": entry.outcome.rawValue])
+    }
+
+    /// Blocker explanations are private. Existing blocked check-ins cannot be
+    /// changed through this narrower structured surface, and creating a
+    /// blocked check-in still requires the native explanation editor.
+    @MainActor func applyAgent(_ command: AnchorDeviceCommand, block: PlanBlock) throws -> [UUID] {
+        guard let continuity else { throw AnchorCommandError.protected }
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorCommandError.save }
+        let id = block.id
+        let current = try continuity.inspect(in: .checkIns, keys: [id.uuidString]) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.records.filter { $0.key == id }), retainConflicts: true)
+            guard transaction.legacyAlternates.isEmpty else { throw AnchorCommandError.protected }
+            return try transaction.payloads[id.uuidString].map { try JSONDecoder().decode(PlannerCheckIn.self, from: $0) }
+        }
+        if let current {
+            guard current.outcome != .blocked, current.reason.isEmpty else { throw AnchorCommandError.protected }
+            guard try Self.agentRow(current)["version"] as? String == command.args.expectedVersion else { throw AnchorCommandError.stale }
+        } else {
+            guard command.args.expectedVersion == nil else { throw AnchorCommandError.stale }
+        }
+        let entry = PlannerCheckIn(id: id, title: block.title, plannedStart: block.plannedStart,
+                                   outcome: command.args.outcome!, reason: "")
+        guard entry != current else { return [] }
+        do { try save(entry, replacing: current) }
+        catch ValidationError.changedElsewhere { throw AnchorCommandError.stale }
+        return [id]
+    }
+    #endif
+
     private func legacyPayloads(_ records: [UUID: PlannerCheckIn]) throws -> [String: Data] {
         try Dictionary(uniqueKeysWithValues: records.map {
             ($0.key.uuidString, try AnchorContinuityRecords.encode($0.value))
@@ -153,3 +208,25 @@ public enum PlannerGap {
         return best
     }
 }
+
+#if !os(watchOS)
+extension PlannerCheckInStore {
+    @MainActor func hostedProjection() throws -> [AnchorHostedRecord] {
+        guard let continuity else { throw AnchorHostedProjection.Error.invalidSource }
+        let legacy = availableLegacy()
+        guard !legacy.hasUnreadableFiles else { throw AnchorHostedProjection.Error.privateRecoveryRequired }
+        return try continuity.inspect(in: .checkIns) { transaction in
+            transaction.importLegacy(try legacyPayloads(legacy.records), retainConflicts: true)
+            guard transaction.legacyAlternates.isEmpty else { throw AnchorHostedProjection.Error.privateRecoveryRequired }
+            let values = transaction.payloads
+            return try transaction.recordKeys.map { key in
+                guard let id = UUID(uuidString: key) else { throw AnchorHostedProjection.Error.invalidSource }
+                guard let value = values[key] else { return try AnchorHostedRecord(kind: "plannerCheckIn", id: id.uuidString.lowercased(), fields: nil) }
+                let entry = try JSONDecoder().decode(PlannerCheckIn.self, from: value)
+                guard entry.id == id else { throw AnchorHostedProjection.Error.invalidSource }
+                return try AnchorHostedProjection.project(kind: "plannerCheckIn", row: Self.agentRow(entry), modifiedAt: entry.plannedStart)
+            }
+        }
+    }
+}
+#endif

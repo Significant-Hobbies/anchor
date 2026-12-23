@@ -1,7 +1,10 @@
 #if !os(watchOS)
 import AnchorCore
+import CloudKit
+import Combine
 import Foundation
 import Observation
+import PersonalSyncKit
 import SwiftData
 import SwiftUI
 
@@ -25,10 +28,19 @@ public final class AnchorAppWorld {
     public let controller: FocusController
     public let storeKind: AnchorStore.StoreKind
     fileprivate let iCloudStatus: AnchorICloudSyncStatus?
+    public let deviceCommands: AnchorDeviceCommands?
+    public let iCloudRenewal: ICloudDeviceRenewalController?
+    let deviceExecution: AnchorDeviceExecutionAccess?
     public let navigation: AnchorNavigationModel
+    fileprivate let remindersCoordinator: RemindersSyncCoordinator
+    @ObservationIgnored private var renewalPhase: ScenePhase = .background
+    @ObservationIgnored private var renewalTask: Task<Void, Never>?
+    @ObservationIgnored private var renewalAccountEvents: AnyCancellable?
 
     #if os(macOS)
     private let machineActivityMonitor: MachineActivityMonitor
+    @ObservationIgnored private var deviceCommandPollTask: Task<Void, Never>?
+    @ObservationIgnored private var backgroundPlannerReminderTask: Task<Void, Never>?
     #endif
 
     public init(persistenceMode: PersistenceMode = .automatic) {
@@ -73,15 +85,32 @@ public final class AnchorAppWorld {
         )
         #endif
         controller = focusController
+        remindersCoordinator = RemindersSyncCoordinator()
+        let privateICloudAvailable = result.kind == .persistent && !CloudKitSchemaSeed.isRequested && !DemoData.isRequested
+        let commands = privateICloudAvailable
+            ? AnchorDeviceCommands(context: result.container.mainContext, controller: focusController,
+                                   linkedReminderMutation: RemindersSyncPolicy.keepChangesLocal) : nil
+        deviceCommands = commands
+        iCloudRenewal = privateICloudAvailable ? ICloudDeviceRenewalController(product: .anchor) : nil
+        deviceExecution = commands.map { AnchorDeviceExecutionAccess(commands: $0) }
 
         #if os(macOS)
         machineActivityMonitor = MachineActivityMonitor(
             context: result.container.mainContext,
             controller: focusController
         )
+        if deviceCommands != nil {
+            deviceCommandPollTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    guard let commands = self?.deviceCommands else { return }
+                    await commands.syncNow()
+                    try? await Task.sleep(for: .seconds(20))
+                }
+            }
+        }
         if storeKind != .inMemory, !CloudKitSchemaSeed.isRequested,
            PlannerStartReminder.allowsSystemScheduling() {
-            Task { [weak self] in
+            backgroundPlannerReminderTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(60))
                     guard let self else { return }
@@ -89,6 +118,88 @@ public final class AnchorAppWorld {
                 }
             }
         }
+        #endif
+        if iCloudRenewal != nil {
+            renewalAccountEvents = NotificationCenter.default.publisher(for: .CKAccountChanged)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.renewalAccountChanged() }
+        }
+    }
+
+    deinit {
+        renewalTask?.cancel()
+        #if os(macOS)
+        deviceCommandPollTask?.cancel()
+        #endif
+    }
+
+    /// The App passes its aggregate scene phase. One inactive iPad window
+    /// must not cancel an enrollment in another active window.
+    public func updateRenewalActivity(_ phase: ScenePhase) {
+        renewalPhase = phase
+        #if os(macOS)
+        deviceExecution?.updateReachability(true)
+        #else
+        deviceExecution?.updateReachability(phase == .active)
+        #endif
+        if phase == .background {
+            stopRenewal()
+        } else if phase == .active, renewalTask == nil {
+            startRenewal()
+        }
+    }
+
+    private func startRenewal() {
+        guard let renewal = iCloudRenewal else { return }
+        renewalTask = Task { @MainActor [weak self] in
+            // Let a cancelled operation finish writing its recovery state.
+            while renewal.isBusy && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            guard !Task.isCancelled else { return }
+            await renewal.refreshStatus()
+            while !Task.isCancelled, self != nil {
+                if self?.renewalPhase == .active,
+                   renewal.status.state == .enrolled || renewal.status.state == .pendingEnrollment {
+                    await renewal.renewIfNeeded(minimumInterval: 900)
+                }
+                try? await Task.sleep(for: .seconds(600))
+            }
+        }
+    }
+
+    private func stopRenewal() {
+        renewalTask?.cancel()
+        renewalTask = nil
+        iCloudRenewal?.cancelCurrentOperation()
+    }
+
+    private func renewalAccountChanged() {
+        deviceExecution?.accountChanged()
+        stopRenewal()
+        if renewalPhase == .active { startRenewal() }
+    }
+
+    public var canPrepareHostedMigration: Bool {
+        storeKind == .persistent && !DemoData.isRequested && !CloudKitSchemaSeed.isRequested &&
+            iCloudStatus?.canPrepareHostedMigration == true && !controller.hasSession && !controller.isCapturing && !controller.hasCaptureDraft && !container.mainContext.hasChanges
+    }
+
+    public func prepareHostedMigrationSource() throws {
+        guard canPrepareHostedMigration else {throw CocoaError(.fileWriteUnknown)}
+        suspendConnectedAccess()
+        #if os(macOS)
+        machineActivityMonitor.stop()
+        backgroundPlannerReminderTask?.cancel()
+        backgroundPlannerReminderTask=nil
+        #endif
+    }
+
+    public func suspendConnectedAccess() {
+        deviceCommands?.suspend()
+        deviceExecution?.suspend()
+        renewalPhase = .background
+        stopRenewal()
+        #if os(macOS)
+        deviceCommandPollTask?.cancel()
         #endif
     }
 
@@ -125,7 +236,7 @@ public final class AnchorAppWorld {
         let preferences = (try? context.fetch(PlannerContinuityPreferences.descriptor)) ?? []
         let lead = PlannerContinuityPreferences.value(.plannerReminderLeadMinutes, in: preferences).flatMap { Int(exactly: $0) }
             ?? defaults.object(forKey: PlannerStartReminder.leadKey) as? Int ?? PlannerStartReminder.defaultLead
-        let entries = lead < 0 ? [] : PlannerStartReminder.upcoming(blocks: visible, templates: templates)
+        let entries = lead < 0 ? [] : PlannerStartReminder.upcoming(blocks: visible, templates: templates, removed: Set(removals.map(\.eventKey)))
         notifier.reconcileStartReminders(PlannerReminderUpdate(entries: entries, leadMinutes: lead), canRequestPermission: false)
     }
     #endif
@@ -145,16 +256,29 @@ public struct AnchorProductRoot: View {
             controller: world.controller,
             storeKind: world.storeKind,
             navigation: world.navigation,
-            notifier: world.notifier
+            notifier: world.notifier,
+            remindersCoordinator: world.remindersCoordinator
         )
             .anchorAppearance()
             .environment(world.iCloudStatus)
+            .environment(world.deviceCommands)
+            .environment(world.iCloudRenewal)
+            .environment(world.deviceExecution)
             .task {
                 world.importPlannerData()
             }
             .task(id: scenePhase) {
                 if scenePhase == .active { await world.iCloudStatus?.refreshAccount() }
             }
+            #if os(iOS)
+            .task(id: scenePhase) {
+                guard scenePhase == .active, let commands = world.deviceCommands else { return }
+                while !Task.isCancelled {
+                    await commands.syncNow()
+                    try? await Task.sleep(for: .seconds(20))
+                }
+            }
+            #endif
 
     }
 }
@@ -206,6 +330,7 @@ private final class MachineActivityMonitor {
     }
 
     deinit { task?.cancel() }
+    func stop() {task?.cancel();task=nil}
 
     private func sample(at timestamp: Date = Date()) {
         guard let controller else { return }

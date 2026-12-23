@@ -432,3 +432,33 @@ public struct AnalyticsEngine: Sendable {
         return sorted[middle]
     }
 }
+
+extension AnalyticsEngine {
+    /// Split concurrent time equally across distinct attributions. A recorded
+    /// copy and its overlapping timer can never create extra wall-clock time.
+    public func goalTime(_ entries: [DayLedgerEntry], in period: DateInterval,
+                         link: (String) -> GoalLink) -> [GoalLink: TimeInterval] {
+        var changes: [(date: Date, goal: GoalLink, delta: Int)] = []
+        for entry in entries {
+            let start = max(period.start, entry.start)
+            let end = min(period.end, entry.end)
+            guard start < end else { continue }
+            let goal = link(entry.title)
+            changes.append((start, goal, 1))
+            changes.append((end, goal, -1))
+        }
+        var active: [GoalLink: Int] = [:]
+        var totals: [GoalLink: TimeInterval] = [:]
+        var last = period.start
+        for change in changes.sorted(by: { $0.date < $1.date }) {
+            if change.date > last && !active.isEmpty {
+                let share = change.date.timeIntervalSince(last) / Double(active.count)
+                for goal in active.keys { totals[goal, default: 0] += share }
+            }
+            active[change.goal, default: 0] += change.delta
+            if active[change.goal] == 0 { active[change.goal] = nil }
+            last = change.date
+        }
+        return totals
+    }
+}

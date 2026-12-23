@@ -11,9 +11,13 @@ on:
         description: Run only the two Today block-action macOS UI journeys; mutually exclusive with iOS only
         type: boolean
         default: false
+      focused_ios_390:
+        description: Run only the four actual 390-point iPhone journeys and their rendered proof
+        type: boolean
+        default: false
 
 concurrency:
-  group: anchor-native-review-${{ github.ref }}-${{ inputs.ios_only }}-${{ inputs.focused_mac_ui }}
+  group: anchor-native-review-${{ github.ref }}-${{ inputs.ios_only }}-${{ inputs.focused_mac_ui }}-${{ inputs.focused_ios_390 }}
   cancel-in-progress: true
 
 jobs:
@@ -29,9 +33,14 @@ jobs:
         env:
           IOS_ONLY: ${{ inputs.ios_only }}
           FOCUSED_MAC_UI: ${{ inputs.focused_mac_ui }}
+          FOCUSED_IOS_390: ${{ inputs.focused_ios_390 }}
         run: |
           if [ "$IOS_ONLY" = true ] && [ "$FOCUSED_MAC_UI" = true ]; then
             echo "focused_mac_ui and ios_only cannot both be enabled" >&2
+            exit 2
+          fi
+          if [ "$FOCUSED_IOS_390" = true ] && { [ "$IOS_ONLY" = true ] || [ "$FOCUSED_MAC_UI" = true ]; }; then
+            echo "focused_ios_390 is mutually exclusive with other focused scopes" >&2
             exit 2
           fi
 
@@ -42,7 +51,7 @@ jobs:
         run: command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Verify shared package
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui }}
+        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         run: |
           swift test --filter TimetableLayoutTests
           swift test
@@ -54,14 +63,14 @@ jobs:
         run: xcodegen generate
 
       - name: Render every primary surface offscreen
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui }}
+        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         env:
           CATALOG_OUTPUT: ${{ runner.temp }}/anchor-visual-catalog
         run: scripts/render-visual-catalog.sh "$CATALOG_OUTPUT"
 
       - name: Run complete macOS UI suite
         id: mac-ui
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui }}
+        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         continue-on-error: true
         run: |
           npx -y xcodebuildmcp@2.7.0 macos test \
@@ -118,7 +127,7 @@ jobs:
       # Every pre-existing iPhone test, including generic compact controls, stays here.
       - name: Run iPhone UI suite on iPhone 17 Pro
         id: ios-ui
-        if: ${{ !inputs.focused_mac_ui }}
+        if: ${{ !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         continue-on-error: true
         run: |
           npx -y xcodebuildmcp@2.7.0 simulator test \
@@ -254,7 +263,13 @@ jobs:
               if state != "copy-sheet":
                   controls = record["controls"]
                   assert len(controls) == 3
-                  for control, baseline in zip(controls, ("Copy day", "Log time", "Customize")):
+                  expected_controls = (
+                      ("anchor.today.copy-day", "Copy day…"),
+                      ("anchor.today.calendars", "Calendars…"),
+                      ("anchor.today.customize", "Timetable settings…"),
+                  )
+                  for control, (identifier, baseline) in zip(controls, expected_controls):
+                      assert control["identifier"] == identifier
                       assert control["label"].lower().count(baseline.lower()) == 2, "Unchanged English labels cannot qualify longer-label states"
                       assert control["frame"]["width"] >= 44 and control["frame"]["height"] >= 44
                   assert controls[0]["isEnabled"] is copy_enabled
@@ -293,12 +308,12 @@ jobs:
                "--app-path", str(app_path))
           tool("launch", "simulator", "launch-app", "--simulator-id", simulator_id,
                "--bundle-id", info["CFBundleIdentifier"], payload={"env": {
-                   "ANCHOR_DEMO_DATA": "1", "ANCHOR_INITIAL_TAB": "today",
+                   "ANCHOR_DEMO_DATA": "1", "ANCHOR_INITIAL_TAB": "schedule",
                    "ANCHOR_ONBOARDING_SKIP": "1",
                    "ANCHOR_STORE_PATH": "/tmp/anchor-390-proof-" + os.environ["GITHUB_RUN_ID"] + ".store"
                }})
           tool("ready", "ui-automation", "wait-for-ui", "--simulator-id", simulator_id,
-               "--predicate", "exists", "--identifier", "anchor.today.customize", "--timeout-ms", "15000")
+               "--predicate", "exists", "--identifier", "anchor.today.tools", "--timeout-ms", "15000")
           screenshot = tool("screenshot", "simulator", "screenshot", "--simulator-id", simulator_id,
                             "--return-format", "path")
           image_path = pathlib.Path(screenshot["artifacts"]["screenshotPath"])
@@ -313,7 +328,7 @@ jobs:
 
       - name: Build watch companion
         id: watch-build
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui }}
+        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         continue-on-error: true
         run: |
           xcodebuild \
@@ -329,6 +344,7 @@ jobs:
         env:
           IOS_ONLY: ${{ inputs.ios_only }}
           FOCUSED_MAC_UI: ${{ inputs.focused_mac_ui }}
+          FOCUSED_IOS_390: ${{ inputs.focused_ios_390 }}
         run: |
           evidence_root="$RUNNER_TEMP/anchor-native-evidence"
           workspace_root="$HOME/Library/Developer/XcodeBuildMCP/workspaces"
@@ -357,7 +373,7 @@ jobs:
           result_count="$(find "$evidence_root" -type d -name '*.xcresult' -prune | wc -l | tr -d ' ')"
           required_results=3
           if [ "$IOS_ONLY" = true ]; then required_results=2; fi
-          if [ "$FOCUSED_MAC_UI" = true ]; then required_results=1; fi
+          if [ "$FOCUSED_MAC_UI" = true ] || [ "$FOCUSED_IOS_390" = true ]; then required_results=1; fi
           test "$result_count" -ge "$required_results"
 
       - name: Upload page catalog and native evidence
@@ -376,6 +392,7 @@ jobs:
         env:
           IOS_ONLY: ${{ inputs.ios_only }}
           FOCUSED_MAC_UI: ${{ inputs.focused_mac_ui }}
+          FOCUSED_IOS_390: ${{ inputs.focused_ios_390 }}
           MAC_UI_OUTCOME: ${{ steps.mac-ui.outcome }}
           MAC_UI_FOCUSED_OUTCOME: ${{ steps.mac-ui-focused.outcome }}
           IOS_UI_OUTCOME: ${{ steps.ios-ui.outcome }}
@@ -383,7 +400,7 @@ jobs:
           IOS_RENDER_390_OUTCOME: ${{ steps.ios-render-390.outcome }}
           WATCH_BUILD_OUTCOME: ${{ steps.watch-build.outcome }}
         run: |
-          if [ "$IOS_ONLY" != true ]; then
+          if [ "$IOS_ONLY" != true ] && [ "$FOCUSED_IOS_390" != true ]; then
             if [ "$FOCUSED_MAC_UI" = true ]; then
               test "$MAC_UI_FOCUSED_OUTCOME" = success
             else
@@ -392,7 +409,9 @@ jobs:
             fi
           fi
           if [ "$FOCUSED_MAC_UI" != true ]; then
-            test "$IOS_UI_OUTCOME" = success
+            if [ "$FOCUSED_IOS_390" != true ]; then
+              test "$IOS_UI_OUTCOME" = success
+            fi
             test "$IOS_UI_390_OUTCOME" = success
             test "$IOS_RENDER_390_OUTCOME" = success
           fi

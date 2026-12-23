@@ -1,6 +1,7 @@
 # MCP and export
 
-Two ways out of the app: files you can open, and a server an AI can query.
+Anchor can export files, expose its local read-only MCP server, and accept
+device-targeted commands from an authorized private iCloud connection.
 
 The retired Hub connection is documented in the
 [historical account qualification](hub-account-qualification-2026-09-07.md).
@@ -57,6 +58,199 @@ Reports whether Apple Intelligence is usable here, which store is in use, and ho
 a fixed set of sample notes actually get categorised. Tagging quality is otherwise
 invisible until it has already mislabelled a week of your data. Expect `8/8` and
 `4/4`; anything less means a prompt regressed.
+
+## Private iCloud remote commands
+
+Enable Remote commands in Settings → Connected apps on the Mac or iPhone
+that should execute commands. The device verifies its Apple Account, creates its
+private command zone, and publishes a heartbeat with a new consent generation.
+The device ID is stored in a ThisDeviceOnly Keychain item; restored preferences
+cannot grant consent on a different device.
+The Mac can process commands while its menu-bar process is alive. The iPhone
+polls while its scene is active. Sync now checks the queue immediately. Turning
+the feature off invalidates local consent before attempting to publish the
+revocation to iCloud.
+
+The gateway discovers a recently connected device and submits a command to its
+private iCloud zone. Commands target the device's UUID and current consent
+generation and expire within five minutes. The native app claims each command
+by first writing a durable local unconfirmed receipt, then using the CloudKit
+change tag, and only then invokes its existing timer or planner logic. A terminal receipt can be
+retried after a failed upload without running the command a second time. A
+known server rejection before execution allows the pending command to retry
+within its expiry. An interruption or ambiguous claim before durable completion
+leaves an unconfirmed result. Queued
+commands cannot be treated as applied until the device acknowledges them.
+
+### CloudKit wire contract
+
+The private zone is `AnchorAgentCommands`. All UUID fields use uppercase
+UUID strings; names are the relevant prefix followed by the UUID. Timestamps
+use CloudKit Timestamp fields, and boolean flags use Int64 values 0 or 1.
+
+| Record type | Record name | Fields |
+| --- | --- | --- |
+| AnchorAgentDevice | device-UUID | String: deviceID, platform, consentGeneration, activeSessionID (optional), sessionState, capabilitiesJSON. Timestamp: observedAt. Int64: enabled, capturePresented. |
+| AnchorAgentCommand | command-UUID | String: commandID, targetDeviceID, consentGeneration, action, expectedSessionID (optional), argsJSON, status. Timestamp: issuedAt, expiresAt, claimedAt (optional). |
+| AnchorAgentReceipt | receipt-UUID | String: commandID, targetDeviceID, consentGeneration, action, status, sessionID (optional), sessionState, resultJSON (optional), errorCode (optional). Timestamp: completedAt. Int64: capturePresented. |
+
+The command indexes must make targetDeviceID queryable and expiresAt both
+queryable and sortable. Promote the
+additive record definitions to the production CloudKit schema before releasing
+the app. Export the existing development schema and merge the
+[three-type fragment](../Apps/CloudKit/AnchorAgentCommands.fragment.ckschema)
+into that export while preserving every existing definition. Import the merged
+schema in development and verify its additions before promoting production.
+The fragment must never be imported by itself because schema import is a full
+replacement. The app verifies the private command query before registering
+consent.
+The device exposes no note text, external integration identifiers or learned
+keywords through this command zone. The receipt's resultJSON contains only
+affectedRecordIDs (up to 500 UUIDs) and affectedRecordCount for planner actions.
+Its status is applied, failed or unconfirmed. Fixed error codes describe the
+reason without sharing underlying errors.
+
+### Commands
+
+The action determines the allowed JSON keys. Dates inside argsJSON are ISO8601
+timestamps, and expectedUpdatedAt is the observed record's millisecond version.
+The expectedSessionID field is required for actions targeting an active timer;
+start and planner commands omit it. Planner commands require an idle controller
+and no pending local edits. A capture must be declined explicitly before
+another timer command. Declining an empty capture is supported; native
+presentations report only a boolean when their owner has entered a draft, and
+the device refuses remote dismissal while any such draft exists.
+
+| Action | Required arguments | Optional arguments |
+| --- | --- | --- |
+| start_focus | intent, minutes | goalID, projectID, planBlockID, tagIDStrings |
+| pause_focus, resume_focus, capture_distraction, dismiss_capture | None | None |
+| extend_focus | minutes | None |
+| end_focus | None | reason (endedEarly only) |
+| copy_day | sourceDay, targetDay, timeZone | entryIDs |
+| materialize_day | day, timeZone | None |
+| reconcile_template | templateID, expectedUpdatedAt, from, timeZone | None |
+| create_block | blockID, title, plannedStart, plannedSeconds, kind, flexibility | projectID |
+| update_block | blockID, title, plannedStart, plannedSeconds, kind, flexibility, expectedUpdatedAt | projectID |
+| delete_block | blockID, expectedUpdatedAt | None |
+| create_template | templateID, title, startMinutesFromMidnight, plannedSeconds, weekdayMask, kind, flexibility, day, timeZone | projectID |
+| update_template | templateID, title, startMinutesFromMidnight, plannedSeconds, weekdayMask, kind, flexibility, expectedUpdatedAt, timeZone | projectID |
+| archive_template | templateID, expectedUpdatedAt, timeZone | None |
+| set_three_thing_title | dayKey, slot, title, expectedVersion | None |
+| set_three_thing_done | dayKey, slot, checked, expectedVersion | None |
+| update_session_metadata | sessionID, intent, tagIDStrings, expectedVersion | projectID |
+| update_distraction_metadata | distractionID, tagIDStrings, handled, expectedVersion | distractionKind |
+| add_checklist_item | itemID, dayKey, title, checklistKind, expectedVersion | None |
+| rename_checklist_item | itemID, dayKey, title, expectedVersion | None |
+| remove_checklist_item | itemID, dayKey, expectedVersion | None |
+| set_checklist_checked | itemID, dayKey, checked, expectedVersion | None |
+| set_checklist_number | itemID, dayKey, number (number or null), expectedVersion | None |
+| create_actual_entry | entryID, title, startedAt, endedAt | None |
+| update_actual_entry | entryID, title, startedAt, endedAt, expectedVersion | None |
+| delete_actual_entry | entryID, expectedVersion | None |
+| create_time_log | blockID, title, startedAt, endedAt (timestamp or null), kind | projectID |
+| update_time_log | blockID, title, startedAt, endedAt (timestamp or null), kind, expectedUpdatedAt | projectID |
+| delete_time_log | blockID, expectedUpdatedAt | None |
+| set_habit_completed | habitID, dayKey, timeZone, checked, expectedVersion | None |
+| place_habit | habitID, blockID, dayKey, timeZone, plannedStart, plannedSeconds, expectedVersion | None |
+| record_day_confirmation | dayKey, timeZone, decision, expectedVersion | None |
+| save_planner_check_in | blockID, outcome, expectedUpdatedAt, expectedVersion (version or null) | None |
+
+The editable-field update commands take a full replacement for the listed
+fields. A missing projectID clears the project. Private details and behavior
+classification remain in the native store. The native service validates
+unstarted standalone blocks, protects linked records and execution history, and
+reconciles only eligible future ordinary recurring occurrences.
+
+The Three Things commands use the device's current day and its local tomorrow
+for titles and current day for completion, with an ISO `YYYY-MM-DD` dayKey and
+slot 0–2. An empty title removes that slot. Existing native priority identity
+and completion behavior is preserved. `expectedVersion` is the exact SHA256
+version returned by `anchor_get_three_things`, checked within the same
+continuity transaction as the write. History metadata edits require finished
+sessions and the exact safe projection version from `anchor_get_native_records`.
+Session edits change intent, project and reusable tags; distraction edits
+change tags, handled state and an explicitly chosen category. Private note
+content, learned keywords, integration identities and unexposed legacy tag
+values remain private. An omitted project clears the project. An omitted
+distractionKind preserves the current classification and its lock.
+Checklist commands accept the complete structured-day snapshot version from
+`anchor_get_checklist`, an ISO `dayKey`, and a stable item UUID. Checkbox and
+number items follow the existing native edit date window and archival rules.
+Explicit null clears a numeric reading; zero is a valid reading. Removed item
+identities cannot be reused; previous readings and private notes stay archived.
+Text checklist items and notes remain private.
+Manual actual entries are independent Review copies. Their title and time can
+be written using the safe record version, with any private reflection preserved.
+Deleting an unseen reflection requires the native editor. Timetable time logs
+use the existing wall-clock `Log time` behavior, with explicit null `endedAt`
+for an ongoing span; the edit updates the same independent Review copy if one
+already exists. Timer-, template- or integration-owned spans remain protected.
+The habit and day-confirmation actions require the day-level version from
+`anchor_get_planner_day` and use the native schedule, placement and completion
+services. Check-ins support the structured `Successful` and `Unsuccessful`
+outcomes. A new check-in uses explicit null `expectedVersion`; an existing
+check-in uses its exact safe record version. The blocked outcome and its
+explanation remain available in the private native editor.
+
+### Device execution fallback
+
+Settings → Connected apps → Device execution is a separate, explicit device
+enrollment. While the Mac process is running, or the iPhone/iPad is active, an
+enrolled device can receive signed requests if the direct iCloud route is
+unavailable. The enrolled Apple owner, current app access and persistent store
+must be valid before an operation runs. Turning it off stops local claims
+immediately; revocation can be retried if connectivity is interrupted.
+An Apple Account change invalidates outstanding requests. An open world can
+resume only after a fresh check matches the owner already bound to it;
+an inactive device defers this check until it is active. If the owner differs,
+is unknown or cannot be verified, quit and reopen Anchor before enabling
+execution again.
+
+The fallback supports `anchor_get_native_state`, `anchor_get_native_plan_block`
+by exact UUID, `anchor_get_native_records`, `anchor_get_three_things`, `anchor_get_checklist`,
+`anchor_get_planner_day`, `anchor_get_native_analytics`, and `anchor_execute_command` using the preceding action and argument contracts. A native block read returns the committed millisecond
+`updatedAt` value as `expectedUpdatedAt` for later edits. It exposes the same
+planner metadata as direct iCloud, without private details or integration IDs.
+The native executor, version checks, empty-capture protection and linked
+reminder handling are shared with the direct command path. A stable command
+UUID cannot execute twice on the same device across the two transports. A
+contended receipt lock reports an unconfirmed result. Large planner receipts
+return at most 250 affected UUIDs and retain the complete affected count.
+The bounded native record read accepts `kind` and an exact UUID `id`, or a
+paginated list with optional `offset` (0–10,000) and `limit` (1–20). Kinds
+`planBlock`, `focusSession`, `distraction`, `habitCompletion`,
+`dayPlanConfirmation`, `machineActivityDay`, `divergenceEvent`, `actualEntry`
+and `plannerCheckIn` require a
+half-open `from`/`to` ISO date-time interval of at most 366 days when listing.
+Manual actual entries include spans that overlap that interval.
+Kinds `savedTag`, `project`, `goal`, `scheduleTemplate` and `preferences` list
+without dates. The response contains `records` and `nextOffset`; each record
+contains `id`, a deterministic safe-projection SHA256 `version`, and allowlisted
+`data`. Exact reads reject ambiguous or missing IDs. An oversized page is
+shortened to the transport limit, with further rows available by offset. The
+Three Things read takes `day` (ISO date) and returns that day, its optimistic
+version, and the set slots. The checklist read takes `day` (ISO date), optional `offset` and `limit`, and
+returns the full structured-day snapshot version, `items` and `nextOffset`.
+Items expose ID, title, checkbox/number kind, archival state and that day's
+checked or numeric reading. Archived items appear only for days with a recorded
+structured reading. The read previews local legacy imports without committing
+changes; private text items and note contents are excluded from every result.
+The planner-day read accepts `day` (ISO calendar date), `timeZone` (IANA zone)
+and optional `habitID`. It reports the current day's confirmation when the habit
+is omitted, or the specific habit, its completion and placed occurrence when
+provided. Its composite version includes the observed schedule baseline but
+never returns the raw revision string or private notes.
+The native analytics read accepts a half-open `from`/`to` date-time interval of
+at most 366 days, `timeZone` (IANA zone), `metric`, and optional `offset` and
+`limit`. Metrics are `overview`, `project`, `tag`, `goal`, `distraction`, `hour`,
+`weekday`, `day`, `distractionTiming` and `machinePresence`. It returns rows
+and `nextOffset` using the existing `AnalyticsEngine` calculations on sanitised
+session snapshots. Private keyword and note analysis stays on-device.
+For planner edit preconditions, continue to use `data.updatedAt` or the
+`expectedUpdatedAt` from the existing exact block read rather than the new
+safe-projection hash. Direct iCloud remains the journal's source and ordinary
+cloud reads are unchanged.
 
 ## Export formats
 

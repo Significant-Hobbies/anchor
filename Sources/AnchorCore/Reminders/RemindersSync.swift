@@ -40,9 +40,22 @@ public protocol RemindersStoreProtocol: Sendable {
 public enum RemindersSyncError: Error, Equatable {
     case unavailable
     case noList
+    case accessDenied
+    case unsafeLink
+    case busy
 }
 
+public enum LinkedReminderMutation: Equatable, Sendable {
+    case update
+    case delete
+}
+
+public typealias LinkedReminderMutationHandler = @MainActor (PlanBlockRecord, LinkedReminderMutation) throws -> Void
+
 public enum RemindersSyncPolicy {
+    /// Legacy links still import completions. Planner edits and deletions stay in Anchor.
+    @MainActor public static func keepChangesLocal(_ block: PlanBlockRecord, _ mutation: LinkedReminderMutation) {}
+
     /// Today plus the next seven days.
     public static func syncWindow(now: Date, calendar: Calendar = .current) -> DateInterval {
         let start = calendar.startOfDay(for: now)

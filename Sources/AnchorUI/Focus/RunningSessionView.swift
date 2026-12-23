@@ -98,6 +98,7 @@ public struct RunningSessionView: View {
                 }
                 .foregroundStyle(AnchorTheme.tint(goal.tintIndex))
             }
+            GoalBadge(headline)
             Text(headline)
                 .font(AnchorTypography.pageTitle)
                 .foregroundStyle(theme.textPrimary)

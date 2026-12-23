@@ -31,6 +31,11 @@ BUILD_NUMBER=$(/usr/bin/awk -F'"' '/CURRENT_PROJECT_VERSION/ {print $2; exit}' A
 BUILD_NUMBER="${BUILD_NUMBER:-unknown}"
 IPA="$DIST/Anchor-$VERSION-$BUILD_NUMBER.ipa"
 
+if [ "${ANCHOR_HOSTED_QUALIFICATION:-0}" = "1" ] && [ "${ANCHOR_TESTFLIGHT_INTERNAL_ONLY:-0}" != "1" ]; then
+  echo "Hosted qualification builds require ANCHOR_TESTFLIGHT_INTERNAL_ONLY=1." >&2
+  exit 2
+fi
+
 usage() {
   cat <<USAGE
 Usage: $0 [--upload | --upload-only | --configure-upload]
@@ -153,6 +158,9 @@ cat > "$BUILD_DIR/ExportOptions.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+if [ "${ANCHOR_TESTFLIGHT_INTERNAL_ONLY:-0}" = "1" ]; then
+  /usr/libexec/PlistBuddy -c 'Add :testFlightInternalTestingOnly bool true' "$BUILD_DIR/ExportOptions.plist"
+fi
 xcodebuild -exportArchive -archivePath "$ARCHIVE" \
   -exportPath "$BUILD_DIR/export" \
   -exportOptionsPlist "$BUILD_DIR/ExportOptions.plist" \

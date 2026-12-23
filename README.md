@@ -160,6 +160,13 @@ Checklist notes, actual-entry notes, blocker reasons, and distraction notes use
 encrypted CloudKit attributes. Tagging and summarising run on-device.
 Google credentials and operating-system permissions are managed on each device.
 
+Hosted journal qualification requires the additive
+[`AnchorPrivateAnnotation` CloudKit schema fragment](Apps/CloudKit/AnchorPrivateAnnotation.fragment.ckschema).
+Merge it into a fresh exported development schema before validating and importing
+that full schema. The encrypted Bytes field holds private annotations in a
+private owner zone. Promote the validated additive schema to Production before
+qualifying the hosted migration on a signed device.
+
 <!-- portfolio-retained-work:2026-09-07 -->
 ## Retained work from the portfolio review
 

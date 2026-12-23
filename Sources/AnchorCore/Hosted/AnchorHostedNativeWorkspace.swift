@@ -1,0 +1,1123 @@
+#if !os(watchOS)
+import CloudKit
+import Foundation
+import Observation
+import PersonalSyncKit
+import SwiftData
+
+/// A signed, owner-bound local replica. The legacy iCloud ModelContainer is
+/// never used as this journal's writable store. Startup gating must finish
+/// before the ordinary app world is created.
+@MainActor @Observable public final class AnchorHostedNativeWorkspace {
+    public enum Status: String, Sendable {
+        case checking, needsEnrollment, staging, bootstrapping, ready, suspended, directRestored
+    }
+    public private(set) var status: Status = .checking
+    public private(set) var message = "Checking hosted Anchor access…"
+    public private(set) var isBusy = false
+    public private(set) var canActivate = false
+    public private(set) var stagedCount = 0
+    public private(set) var snapshotCount = 0
+    public private(set) var lastSync: Date?
+    public private(set) var authority: HostedJournalAuthority?
+    public private(set) var container: ModelContainer?
+    public private(set) var rejectedLocalDraft: String?
+    @ObservationIgnored private let client = HostedJournalClient(product: .anchor)
+    @ObservationIgnored private var ledger: AnchorHostedReplicaLedger?
+    @ObservationIgnored private var replication: AnchorHostedReplication?
+    @ObservationIgnored private var applier: AnchorHostedReplicaApplier?
+    @ObservationIgnored private var privateSync: AnchorPrivateAnnotationSync?
+    @ObservationIgnored private var ownerFingerprint: String?
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var operationTask: Task<Void, Never>?
+    @ObservationIgnored private var quarterAttributionCursor = 0
+    @ObservationIgnored private var quarterInferenceBasis: String?
+    @ObservationIgnored private var quarterSuggestions: [String: GoalLink] = [:]
+    @ObservationIgnored private var privateAnnotationsReady = false
+    @ObservationIgnored private var refreshingQuarterAttributions = false
+
+    private struct IntegrationLink: Codable, Equatable {
+        let blockID: UUID
+        let reminderExternalIdentifier: String?
+        let reminderLastSyncedAt: Date?
+        let externalEventKey: String?
+    }
+    private struct SourceDraft: Codable {
+        let ownerFingerprint: String
+        var sourceDeviceID: String
+        let sourceURL: URL
+        let records: [AnchorHostedRecord]
+        let privateRevisions: [AnchorPrivateAnnotations.Revision]
+        let integrationLinks: [IntegrationLink]
+        var removalMarkers: [AnchorHostedOccurrenceExclusions.SourceMarker]?
+    }
+    private struct NativeTerminal: Codable { let epoch: String }
+    private enum WorkspaceError: Swift.Error { case sourceNotReady, missingDraft, markerMissing, privateSyncIncomplete }
+
+    public init() {}
+
+    nonisolated static func appleOwnerFingerprint() async throws -> String {
+        let container = CKContainer(identifier: AnchorStore.cloudKitIdentifier)
+        guard try await container.accountStatus() == .available else { throw HostedJournalError.accountMismatch }
+        let owner = try await container.userRecordID()
+        try Task.checkCancellation()
+        return AnchorHostedProjection.digest(Data(owner.recordName.utf8))
+    }
+
+    private static var root: URL {
+        AnchorStore.storeURL().deletingLastPathComponent().appending(
+            path: "HostedAnchorReplica", directoryHint: .isDirectory)
+    }
+    private static func draftURL(_ owner: String) -> URL {
+        root.appending(path: owner, directoryHint: .isDirectory).appending(path: "source-draft.json")
+    }
+    private static func workspaceURL(_ owner: String, epoch: String, deviceID: String) -> URL {
+        root.appending(path: owner, directoryHint: .isDirectory).appending(path: epoch, directoryHint: .isDirectory)
+            .appending(path: deviceID, directoryHint: .isDirectory)
+    }
+
+    /// Capture a committed, quiesced source before the app closes its old
+    /// world. The caller must ensure successful source transfers and explicit
+    /// quiescence of all other devices. Private source data remains intact.
+    public func prepareSourceDraft(
+        source: ModelContainer, verifiedDeviceID: String, confirmed: Bool, otherDevicesQuiesced: Bool
+    ) async throws {
+        guard confirmed, otherDevicesQuiesced,
+            verifiedDeviceID.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
+            !source.mainContext.hasChanges,
+            source.configurations.first?.cloudKitContainerIdentifier == AnchorStore.cloudKitIdentifier,
+            let sourceURL = source.configurations.first?.url
+        else { throw WorkspaceError.sourceNotReady }
+        let owner = try await Self.appleOwnerFingerprint()
+        guard !source.mainContext.hasChanges else { throw WorkspaceError.sourceNotReady }
+        // Preserve and resolve native legacy continuity data before creating
+        // an immutable snapshot. Unreadable content is a migration blocker.
+        _ = try DailyChecklistStore(storeURL: sourceURL, container: source).load()
+        let actuals = try DayLedgerStore(storeURL: sourceURL, container: source).load()
+        let checkIns = try PlannerCheckInStore(storeURL: sourceURL, container: source).load()
+        guard !actuals.hasUnreadableFiles, actuals.legacyAlternates.isEmpty, !checkIns.hasUnreadableFiles,
+            checkIns.legacyAlternates.isEmpty
+        else { throw WorkspaceError.sourceNotReady }
+        let sourceProjection = AnchorHostedProjection(container: source, storeURL: sourceURL)
+        try sourceProjection.validateMigrationSourceCoverage()
+        let projection = try sourceProjection.snapshot()
+        let privateValues = try AnchorPrivateAnnotations(container: source).capture(includeQuarterHistory: true)
+        let now = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 * 1000).rounded() / 1000)
+        let revisions = privateValues.map {
+            AnchorPrivateAnnotations.Revision(key: $0.key, id: UUID(), modifiedAt: now, payload: $0.value)
+        }
+        let integrationLinks = try ModelContext(source).fetch(FetchDescriptor<PlanBlock>()).compactMap {
+            value -> IntegrationLink? in
+            guard value.reminderExternalIdentifier != nil || value.externalEventKey != nil else { return nil }
+            return IntegrationLink(
+                blockID: value.id, reminderExternalIdentifier: value.reminderExternalIdentifier,
+                reminderLastSyncedAt: value.reminderLastSyncedAt, externalEventKey: value.externalEventKey)
+        }
+        let draft = SourceDraft(
+            ownerFingerprint: owner, sourceDeviceID: verifiedDeviceID, sourceURL: sourceURL, records: projection,
+            privateRevisions: revisions, integrationLinks: integrationLinks,
+            removalMarkers: try AnchorHostedOccurrenceExclusions.sourceMarkers(context: ModelContext(source)))
+        guard try await Self.appleOwnerFingerprint() == owner, !source.mainContext.hasChanges else {
+            throw WorkspaceError.sourceNotReady
+        }
+        try Task.checkCancellation()
+        // An overlapping iCloud import between captures is a real source
+        // change. Never silently stage the older observation.
+        guard try AnchorHostedProjection(container: source, storeURL: sourceURL).snapshot() == projection,
+            try AnchorPrivateAnnotations(container: source).capture(includeQuarterHistory: true) == privateValues,
+            try AnchorHostedOccurrenceExclusions.sourceMarkers(context: ModelContext(source)) == (draft.removalMarkers ?? [])
+        else { throw WorkspaceError.sourceNotReady }
+        let url = Self.draftURL(owner)
+        if FileManager.default.fileExists(atPath: url.path) {
+            // A crash before persisting the fence never submitted an
+            // enrollment. Keep its prior draft and replace only after the
+            // verified owner still has the direct authority.
+            guard await AnchorHostedStartupGate.inspectCurrentAccount() == .direct else {
+                throw WorkspaceError.sourceNotReady
+            }
+            let previous = url.deletingLastPathComponent().appending(
+                path: "preparation-" + UUID().uuidString.lowercased() + ".json")
+            try FileManager.default.moveItem(at: url, to: previous)
+        }
+        try Self.write(draft, to: url)
+        try AnchorHostedStartupGate.persistPreparation(ownerFingerprint: owner)
+        ownerFingerprint = owner
+        status = .needsEnrollment
+        message = "Source preserved. Close the old journal before connecting hosted access."
+    }
+
+    /// Call after releasing the old source world, before enrollment or any
+    /// operation that could freeze the direct MCP authority.
+    public func prepareMarkerAfterSourceClosed() async throws {
+        let owner = try await Self.appleOwnerFingerprint()
+        guard let draft = try Self.readDraft(owner) else { throw WorkspaceError.missingDraft }
+        try verifyClosedSource(draft)
+        try await AnchorHostedAuthorityFence().create(ownerFingerprint: owner)
+        ownerFingerprint = owner
+        status = .needsEnrollment
+        message = "Enter the hosted Anchor enrollment code from ChatGPT."
+    }
+
+    public func restore() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" {
+            if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_CONFLICT_FIXTURE"] == "1" {
+                container = nil
+                status = .suspended
+                rejectedLocalDraft = "Synthetic unsynced edit"
+                message =
+                    "Some local changes could not be synchronized. Keep your draft and reload the current hosted journal."
+                return
+            }
+            if container == nil {
+                do {
+                    let fixture = try AnchorStore.makeContainer(kind: .inMemory)
+                    DemoData.seedIfNeeded(into: fixture.mainContext)
+                    try QuarterGoals.save([QuarterGoal(.learning, outcome: "Synthetic learning outcome", commitment: "Practice weekly")],
+                                          in: fixture)
+                    try AnchorContinuityRecords(container: fixture).transaction(in: .hostedTimerState) {
+                        $0.put(
+                            Data(#"{"activeSessionID":null,"planBlockID":null,"capturePending":false}"#.utf8),
+                            for: "active")
+                    }
+                    container = fixture
+                    status = .ready
+                    message = "Hosted journal is synced."
+                    lastSync = Date()
+                } catch {
+                    status = .suspended
+                    message = "Couldn’t load the synthetic hosted journal."
+                }
+            }
+            return
+        }
+        #endif
+        guard !isBusy else { return }
+        // Never carry any old owner's draft references into a new account proof.
+        rejectedLocalDraft = nil
+        ledger = nil
+        replication = nil
+        applier = nil
+        privateSync = nil
+        ownerFingerprint = nil
+        await perform { [self] in
+            let owner = try await Self.appleOwnerFingerprint()
+            ownerFingerprint = owner
+            if let draft = try Self.readDraft(owner),
+                !(try await AnchorHostedAuthorityFence().exists(ownerFingerprint: owner))
+            {
+                guard draft.ownerFingerprint == owner else { throw HostedJournalError.accountMismatch }
+                try verifyClosedSource(draft)
+                // Durable preparation preceded a lost marker acknowledgment.
+                // Retry the exact empty marker before accepting enrollment.
+                try await AnchorHostedAuthorityFence().create(ownerFingerprint: owner)
+            }
+            switch try await client.localIdentityStatus() {
+            case .notEnrolled:
+                status = .needsEnrollment
+                message = "Enter the hosted Anchor enrollment code from ChatGPT."
+            case .disabled:
+                status = .suspended
+                message = "This device's hosted access is disabled. Restore access with a new enrollment."
+            case .pendingEnrollment, .enrolled:
+                let current = try await client.authority()
+                try await open(owner: owner, current: current)
+            }
+        }
+    }
+
+    /// The SDK has verified the start ticket and persisted this device key
+    /// before invoking the closure. Invalid tickets never freeze the source.
+    /// The closure snapshots and releases the source world, then the verified
+    /// marker is created before the signed server finish can prepare authority.
+    public func enrollMigratingSource(
+        ticket: String, confirmed: Bool, freezeSource: @escaping @MainActor @Sendable (String) async throws -> Void
+    ) async -> Bool {
+        guard confirmed, !isBusy else { return false }
+        var connected = false
+        await perform { [self] in
+            let owner = try await Self.appleOwnerFingerprint()
+            let current = try await client.enroll(
+                ticket: ticket, confirmed: true,
+                beforeFinish: { [self] deviceID in
+                    try await freezeSource(deviceID)
+                    try await prepareMarkerAfterSourceClosed()
+                })
+            try await open(owner: owner, current: current)
+            connected = true
+        }
+        return connected
+    }
+
+    public func enroll(ticket: String, confirmed: Bool) async {
+        guard confirmed, !isBusy else { return }
+        await perform { [self] in
+            let owner = try await Self.appleOwnerFingerprint()
+            guard try await AnchorHostedAuthorityFence().exists(ownerFingerprint: owner) else {
+                throw WorkspaceError.markerMissing
+            }
+            try AnchorHostedStartupGate.persistPreparation(ownerFingerprint: owner)
+            let current = try await client.enroll(ticket: ticket, confirmed: true)
+            try await open(owner: owner, current: current)
+        }
+    }
+
+    /// Called only from explicit native recovery consent. Never discard an
+    /// unknown pending enrollment, source draft or hosted authority fence.
+    public func clearRetiredDevice(confirmed: Bool) async {
+        guard confirmed, !isBusy else { return }
+        await perform { [self] in
+            try await client.forgetRetiredEnrollment(confirmed: true)
+            status = .needsEnrollment
+            message = "Enter a fresh hosted Anchor device enrollment code."
+        }
+    }
+
+    private func open(owner: String, current: HostedJournalAuthority) async throws {
+        guard current.isValid, current.nativeAllowed, try await Self.appleOwnerFingerprint() == owner,
+            current.state == .active || current.state == .staging
+        else { throw HostedJournalError.nativeAccessDisabled }
+        try AnchorHostedStartupGate.persistMigrationIntent(ownerFingerprint: owner, epoch: current.epoch)
+        guard let deviceID = try await client.localDeviceID() else { throw HostedJournalError.enrollmentRequired }
+        var draft = try Self.readDraft(owner)
+        if current.state == .staging, var sourceDraft = draft {
+            try verifyClosedSource(sourceDraft)
+            // A newly authorized replacement key may recover this exact
+            // unactivated source. Active replicas never inherit old outboxes
+            // or local integration identifiers from a different grant.
+            if sourceDraft.sourceDeviceID != deviceID {
+                let oldRoot = Self.workspaceURL(owner, epoch: current.epoch, deviceID: sourceDraft.sourceDeviceID)
+                let newRoot = Self.workspaceURL(owner, epoch: current.epoch, deviceID: deviceID)
+                try AnchorHostedReplicaLedger.recoverStaging(
+                    from: oldRoot.appending(path: "ledger.json"), to: newRoot.appending(path: "ledger.json"),
+                    ownerFingerprint: owner, epoch: current.epoch, oldDeviceID: sourceDraft.sourceDeviceID,
+                    newDeviceID: deviceID)
+                sourceDraft.sourceDeviceID = deviceID
+                try Self.write(sourceDraft, to: Self.draftURL(owner))
+                draft = sourceDraft
+            }
+        }
+        let location = AnchorHostedReplicaLocation(
+            base: Self.workspaceURL(owner, epoch: current.epoch, deviceID: deviceID))
+        let root = try location.current()
+        let ledgerURL = root.appending(path: "ledger.json")
+        if current.state == .staging, draft == nil, !FileManager.default.fileExists(atPath: ledgerURL.path) {
+            throw WorkspaceError.missingDraft
+        }
+        try FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let local = try AnchorHostedReplicaLedger(
+            url: ledgerURL, ownerFingerprint: owner, epoch: current.epoch, deviceID: deviceID,
+            frozenSnapshot: current.state == .staging ? draft?.records : nil)
+        let applier = try AnchorHostedReplicaApplier(replicaURL: root.appending(path: "replica.store"))
+        let privateStore = AnchorPrivateAnnotations(container: applier.container)
+        if let draft { try privateStore.retain(draft.privateRevisions) }
+        let replication = AnchorHostedReplication(ledger: local, transport: client)
+        self.ledger = local
+        self.replication = replication
+        self.applier = applier
+        self.ownerFingerprint = owner
+        authority = current
+        privateSync = AnchorPrivateAnnotationSync(
+            annotations: privateStore, ownerFingerprint: owner,
+            bookkeepingURL: root.appending(path: "private-mirror.json"))
+        _ = try await replication.recover()
+        if local.rejectedCommitCode != nil {
+            try exposeRejectedLocalDraft()
+            return
+        }
+        rejectedLocalDraft = nil
+        if current.state == .staging {
+            status = .staging
+            message = "Ready to stage your preserved planner and history."
+            stagedCount = local.stagedCount
+            snapshotCount = local.snapshotCount
+        } else {
+            try await synchronizeActive(initial: true)
+        }
+    }
+
+    public func stage() async {
+        guard !isBusy, status == .staging else { return }
+        await perform { [self] in
+            guard let replication, let ledger, let privateSync else { throw WorkspaceError.missingDraft }
+            while try await replication.stageNext() {
+                stagedCount = ledger.stagedCount
+                try Task.checkCancellation()
+            }
+            // The private annotation transport must succeed independently.
+            // This records no private notes in the hosted manifest.
+            try await privateSync.sync(captureLocalEdits: false)
+            canActivate = true
+            message = "Source verified. You can activate your hosted journal."
+        }
+    }
+
+    public func activate(confirmed: Bool) async {
+        guard confirmed, canActivate, !isBusy, status == .staging else { return }
+        await perform { [self] in
+            guard let replication else { throw WorkspaceError.missingDraft }
+            try await replication.activate(confirmed: true)
+            canActivate = false
+            try await synchronizeActive(initial: true)
+        }
+    }
+
+    public func syncNow() async {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { return }
+        #endif
+        guard !isBusy, status == .ready || status == .bootstrapping else { return }
+        await perform { [self] in try await synchronizeActive(initial: status != .ready) }
+        await refreshQuarterAttributions()
+    }
+
+    public func suspend() {
+        privateAnnotationsReady = false
+        quarterAttributionCursor = 0
+        quarterInferenceBasis = nil
+        quarterSuggestions.removeAll()
+        generation = UUID()
+        operationTask?.cancel()
+        status = .suspended
+        container = nil
+        rejectedLocalDraft = nil
+        message = "Hosted journal is paused until this device verifies its Apple account."
+    }
+
+    /// CloudKit ownership can change independently of the app's Apple
+    /// sign-in credential. Hide the current owner immediately, cancel any
+    /// operation, and reopen only after a fresh signed owner verification.
+    public func appleAccountChanged(reconnect: Bool) async {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { return }
+        #endif
+        let pending = operationTask
+        suspend()
+        let token = generation
+        await pending?.value
+        guard reconnect, token == generation, !Task.isCancelled else { return }
+        await restore()
+    }
+
+    /// A definite concurrent/protected local write was rejected. Keep its
+    /// exact ledger and local store for recovery. On explicit user approval,
+    /// preserve private annotations in their encrypted iCloud zone, then
+    /// select a new local generation and catch up solely from the authority.
+    public func recoverRejectedLocalDraft(confirmed: Bool) async {
+        guard confirmed, !isBusy, status == .suspended, rejectedLocalDraft != nil else { return }
+        await perform { [self] in
+            guard let owner = ownerFingerprint, try await Self.appleOwnerFingerprint() == owner, let ledger,
+                let pending = ledger.pendingCommit, ledger.rejectedCommitCode != nil, let applier, let privateSync,
+                let deviceID = try await client.localDeviceID()
+            else { throw HostedJournalError.accountMismatch }
+            let current = try await client.authority()
+            guard current.state == .active, current.nativeAllowed, current.epoch == ledger.epoch,
+                try await Self.appleOwnerFingerprint() == owner
+            else { throw HostedJournalError.nativeAccessDisabled }
+            let location = AnchorHostedReplicaLocation(
+                base: Self.workspaceURL(owner, epoch: current.epoch, deviceID: deviceID))
+            let oldRoot = try location.current()
+            guard
+                applier.container.configurations.first?.url.standardizedFileURL
+                    == oldRoot.appending(path: "replica.store").standardizedFileURL
+            else { throw WorkspaceError.missingDraft }
+            // Preserve local-only content while the exact rejected safe draft
+            // still exists. No private data enters the hosted protocol.
+            if let note = ledger.appliedPrivateSemanticNote {
+                try AnchorPrivateAnnotations(container: applier.container).applySemanticNote(
+                    note, reviewVersionStillCurrent: ledger.isCurrentReviewReceipt(for: note))
+                try ledger.acceptPrivateNoteApplied(requestID: note.requestID)
+            }
+            try AnchorPrivateAnnotations(container: applier.container).retainRejectedNotes(
+                ledger.rejectedPrivateSemanticNotes)
+            try await privateSync.sync(captureLocalEdits: true)
+            guard try await Self.appleOwnerFingerprint() == owner, try await client.localDeviceID() == deviceID else {
+                throw HostedJournalError.accountMismatch
+            }
+            let verified = try await client.authority()
+            guard verified.state == .active, verified.nativeAllowed, verified.epoch == current.epoch else {
+                throw HostedJournalError.nativeAccessDisabled
+            }
+            try Task.checkCancellation()
+            try location.selectFresh(rejectedRequestID: pending.requestId, expectedCurrent: oldRoot)
+            rejectedLocalDraft = nil
+            // Old generation remains on disk and is never resubmitted.
+            try await open(owner: owner, current: verified)
+        }
+    }
+
+    private func exposeRejectedLocalDraft() throws {
+        guard let ledger, ledger.rejectedCommitCode != nil, let pending = ledger.pendingCommit else {
+            throw WorkspaceError.missingDraft
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        rejectedLocalDraft = String(decoding: try encoder.encode(pending.mutations), as: UTF8.self)
+        container = nil
+        status = .suspended
+        message = "Some local changes could not be synchronized. Keep your draft and reload the current hosted journal."
+    }
+
+    // A local semantic action always uses the same server-authoritative rules
+    // as MCP and then imports its exact committed feed before exposing success.
+    @discardableResult public func semantic(
+        name: String, arguments: [String: Any], confirmed: Bool, privateNote: String? = nil
+    ) async -> Bool {
+        guard confirmed, !isBusy, status == .ready else { return false }
+        var applied = false
+        await perform(allowRejectedAction: true) { [self] in
+            guard let replication else { throw WorkspaceError.missingDraft }
+            var wireArguments = arguments
+            if name == "anchor_hosted_execute", let action = arguments["action"] as? String {
+                if action == "save_time_log", let privateNote, !privateNote.isEmpty {
+                    wireArguments["privateDeletionProtected"] = true
+                }
+                if [
+                    "delete_plan_block", "delete_time_log", "delete_actual_entry", "save_schedule_template",
+                    "archive_schedule_template", "reconcile_schedule_template", "delete_schedule_occurrence",
+                ].contains(action), arguments["preservePrivate"] as? Bool == true {
+                    guard let privateSync else { throw WorkspaceError.missingDraft }
+                    // The explicit native action is allowed to remove safe
+                    // parents only after the private annotation copy is durable
+                    // and its owner-bound encrypted iCloud sync has succeeded.
+                    try await privateSync.sync(captureLocalEdits: true)
+                    try Task.checkCancellation()
+                }
+            }
+            _ = try await replication.semantic(
+                name: name, arguments: wireArguments, confirmed: true, privateNote: privateNote)
+            applied = true
+            try await synchronizeActive(initial: false)
+        }
+        if applied, status != .ready { message = "The hosted change was applied. Local synchronization is pending." }
+        return applied
+    }
+
+    public struct PlannerDayState: Sendable, Equatable {
+        public let version: String
+        public let completionChecked: Bool
+        public let placedBlockID: UUID?
+        public let decision: String?
+        public let baselineHash: String?
+    }
+    private struct PlannerDayResponse: Codable {
+        let kind: String
+        let day: String
+        let timeZone: String
+        let habit: AnchorHostedVersionedRecord?
+        let completion: AnchorHostedVersionedRecord?
+        let placedBlock: AnchorHostedVersionedRecord?
+        let confirmation: AnchorHostedVersionedRecord?
+        let baselineHash: String?
+        let version: String
+        let sequence: Int64
+    }
+    /// Day-level optimistic versions cover the related habit/rule/occurrence
+    /// or the complete baseline. Obtain the exact signed server observation
+    /// instead of inventing a version from a potentially stale local replica.
+    public func readPlannerDay(day: String, timeZone: String, habitID: UUID? = nil) async throws -> PlannerDayState {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" {
+            throw HostedJournalError.serviceUnavailable
+        }
+        #endif
+        guard status == .ready, !isBusy, let epoch = authority?.epoch else {
+            throw HostedJournalError.serviceUnavailable
+        }
+        var arguments: [String: Any] = ["day": day, "timeZone": timeZone]
+        if let habitID { arguments["habitID"] = habitID.uuidString.lowercased() }
+        let input = try JSONSerialization.data(
+            withJSONObject: ["epoch": epoch, "name": "anchor_hosted_get_planner_day", "arguments": arguments],
+            options: [.sortedKeys, .withoutEscapingSlashes])
+        let data = try await client.request(.semantic, payload: input, confirmed: true)
+        let result = try JSONDecoder().decode(PlannerDayResponse.self, from: data)
+        guard authority?.epoch == epoch, status == .ready, result.day == day, result.timeZone == timeZone,
+            result.version.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+        else { throw HostedJournalError.invalidResponse }
+        func fields(_ record: AnchorHostedVersionedRecord) throws -> [String: Any] {
+            guard let payload = record.payload,
+                let fields = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            else { throw HostedJournalError.invalidResponse }
+            return fields
+        }
+        if let habitID {
+            guard result.kind == "habit", result.habit?.kind == "scheduleTemplate",
+                result.habit?.id == habitID.uuidString.lowercased()
+            else { throw HostedJournalError.invalidResponse }
+            var checked = false
+            if let completion = result.completion {
+                let info = try fields(completion)
+                guard completion.kind == "habitCompletion",
+                    info["habitID"] as? String == habitID.uuidString.lowercased(),
+                    let value = info["isCompleted"] as? Bool
+                else { throw HostedJournalError.invalidResponse }
+                checked = value
+            }
+            var placedID: UUID?
+            if let placed = result.placedBlock {
+                let info = try fields(placed)
+                guard placed.kind == "planBlock", info["templateID"] as? String == habitID.uuidString.lowercased(),
+                    let id = UUID(uuidString: placed.id)
+                else { throw HostedJournalError.invalidResponse }
+                placedID = id
+            }
+            return .init(
+                version: result.version, completionChecked: checked, placedBlockID: placedID, decision: nil,
+                baselineHash: nil)
+        }
+        guard result.kind == "confirmation", let baseline = result.baselineHash,
+            baseline.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+        else { throw HostedJournalError.invalidResponse }
+        let decision = try result.confirmation.map { record -> String in
+            guard record.kind == "dayPlanConfirmation", let value = try fields(record)["decisionRaw"] as? String,
+                ["usual", "adjusted", "later"].contains(value)
+            else { throw HostedJournalError.invalidResponse }
+            return value
+        }
+        return .init(
+            version: result.version, completionChecked: false, placedBlockID: nil, decision: decision,
+            baselineHash: baseline)
+    }
+
+    public func materializeDay(_ day: String, timeZone: String, confirmed: Bool) async {
+        guard confirmed, !isBusy, status == .ready else { return }
+        await perform(allowRejectedAction: true) { [self] in
+            guard let replication else { throw WorkspaceError.missingDraft }
+            _ = try await replication.semantic(
+                name: "anchor_hosted_execute",
+                arguments: [
+                    "action": "materialize_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                    "day": day, "timeZone": timeZone,
+                ], confirmed: true)
+            try await synchronizeActive(initial: false)
+        }
+    }
+
+    public func abortMigration(confirmed: Bool) async {
+        guard confirmed, !isBusy else { return }
+        await perform { [self] in
+            let owner = try await Self.appleOwnerFingerprint()
+            guard try Self.readDraft(owner) != nil else { throw WorkspaceError.missingDraft }
+            var current = try await client.authority()
+            guard current.state == .staging || current.state == .cancelled else {
+                throw HostedJournalError.invalidResponse
+            }
+            if current.state == .staging {
+                let bytes = try await client.request(
+                    .abort, payload: JSONEncoder().encode(NativeTerminal(epoch: current.epoch)), confirmed: true)
+                current = try JSONDecoder().decode(HostedJournalAuthority.self, from: bytes)
+            }
+            guard current.state == .cancelled, try await Self.appleOwnerFingerprint() == owner else {
+                throw HostedJournalError.invalidResponse
+            }
+            try await AnchorHostedAuthorityFence().removeAfterVerifiedPreactivationAbort(ownerFingerprint: owner)
+            try AnchorHostedStartupGate.clearAfterVerifiedPreactivationAbort(
+                ownerFingerprint: owner, epoch: current.epoch)
+            let source = Self.draftURL(owner)
+            let archive = source.deletingLastPathComponent().appending(path: "cancelled-" + current.epoch + ".json")
+            if FileManager.default.fileExists(atPath: source.path),
+                !FileManager.default.fileExists(atPath: archive.path)
+            {
+                try FileManager.default.moveItem(at: source, to: archive)
+            }
+            container = nil
+            status = .directRestored
+            message = "Migration cancelled. Your original private iCloud journal is preserved."
+        }
+    }
+
+    public func revokeDevice(confirmed: Bool) async {
+        guard confirmed, !isBusy else { return }
+        await perform { [self] in
+            let current = try await client.authority()
+            let bytes = try await client.request(
+                .revoke, payload: JSONEncoder().encode(NativeTerminal(epoch: current.epoch)), confirmed: true)
+            let revoked = try JSONDecoder().decode(HostedJournalAuthority.self, from: bytes)
+            guard revoked.epoch == current.epoch, !revoked.nativeAllowed else {
+                throw HostedJournalError.invalidResponse
+            }
+            container = nil
+            status = .suspended
+            message = "Hosted access is revoked on this device. Other devices retain their own access."
+        }
+    }
+
+    public func privateRecoveryItems() async throws -> [AnchorHostedPrivateRecoveryItem] {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" {
+            return [
+                .init(
+                    id: "fixture", title: "Recovered planner note", modifiedAt: Date(),
+                    text: "Synthetic private note retained after a planner edit.")
+            ]
+        }
+        #endif
+        guard status == .ready, !isBusy, let owner = ownerFingerprint, let container, let ledger,
+            try await Self.appleOwnerFingerprint() == owner, status == .ready, !isBusy, ownerFingerprint == owner,
+            self.container === container
+        else { throw HostedJournalError.accountMismatch }
+        let annotations = AnchorPrivateAnnotations(container: container)
+        // A local rejection can be inspected immediately, before the next
+        // encrypted iCloud history transfer.
+        try annotations.retainRejectedNotes(ledger.rejectedPrivateSemanticNotes)
+        return try annotations.recoveryItems()
+    }
+
+    public struct LogicalTimerState: Equatable {
+        public let sessionID: UUID?
+        public let capturePending: Bool
+    }
+    public func logicalTimerState() throws -> LogicalTimerState {
+        // This continuity domain is not a SwiftData @Query. Observe completed
+        // sync so timer-only changes refresh even without a session-row write.
+        _ = lastSync
+        guard let container else { throw HostedJournalError.nativeAccessDisabled }
+        let records = try AnchorContinuityRecords(container: container).inspect(in: .hostedTimerState, keys: ["active"])
+        { $0.payloads }
+        guard let payload = records["active"],
+            let fields = try JSONSerialization.jsonObject(with: payload) as? [String: Any],
+            let capture = fields["capturePending"] as? Bool
+        else { throw HostedJournalError.invalidResponse }
+        let id = (fields["activeSessionID"] as? String).flatMap(UUID.init(uuidString:))
+        return LogicalTimerState(sessionID: id, capturePending: capture)
+    }
+    public func version(kind: String, id: String) -> String? { ledger?.version(kind: kind, id: id) }
+
+    /// Exact local replica record versions, indexed by stable item identity.
+    /// Three Things use a day/slot record key and a separate immutable item ID.
+    public func quarterGoalItem(id: UUID) throws -> (kind: String, version: String)? {
+        guard let ledger, let container else { throw HostedJournalError.nativeAccessDisabled }
+        let identity = id.uuidString.lowercased()
+        let matches = try ledger.currentRecords(kinds: ["threeThing", "checklistItem"]).filter { record in
+            if record.kind == "checklistItem" { return record.id == identity }
+            guard let payload = record.payload,
+                  let fields = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            else { throw HostedJournalError.invalidResponse }
+            return fields["thingID"] as? String == identity
+        }
+        guard matches.count <= 1 else { throw HostedJournalError.invalidResponse }
+        let privateText = try AnchorHostedQuarterGoals.privateTextItems(context: ModelContext(container)).contains(id)
+        if privateText {
+            guard matches.isEmpty else { throw HostedJournalError.invalidResponse }
+            return nil
+        }
+        if let match = matches.first { return (match.kind, match.version) }
+        // A new unsynced structured item fails closed.
+        throw HostedJournalError.nativeAccessDisabled
+    }
+
+    public func setQuarterGoalAssignment(itemID: UUID, link: GoalLink?, goals: QuarterGoals) async -> Bool {
+        guard status == .ready, !isBusy, let container else { return false }
+        do {
+            guard let target = try quarterGoalItem(id: itemID) else {
+                let expected: UUID?
+                if case .goal(let pillar) = link { expected = goals.generation(for: pillar) } else { expected = nil }
+                try QuarterGoals.assign(link, to: itemID, in: container, expectedGoalGeneration: expected)
+                return true
+            }
+            let identity = itemID.uuidString.lowercased()
+            let fields = link.map { AnchorHostedQuarterGoals.linkFields($0, goals: goals) }
+                ?? ["link": "automatic", "pillarID": NSNull(), "goalGeneration": NSNull()]
+            var args: [String: Any] = [
+                "action": "set_quarter_goal_assignment", "quarter": "2027Q1",
+                "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                "itemKind": target.kind, "itemID": identity,
+                "expectedVersion": version(kind: "quarterGoalAssignment", id: identity) as Any? ?? NSNull(),
+                "expectedItemVersion": target.version,
+            ]
+            args.merge(fields) { current, _ in current }
+            return await semantic(name: "anchor_hosted_execute", arguments: args, confirmed: true)
+        } catch { return false }
+    }
+
+    public func isIntegrationProtected(blockID: UUID) -> Bool {
+        guard let container else { return true }
+        let key = blockID.uuidString.lowercased()
+        guard
+            let payload = try? AnchorContinuityRecords(container: container).inspect(
+                in: .hostedIntegrationProtection, keys: [key], { $0.payloads[key] }),
+            let protection = try? JSONDecoder().decode(String.self, from: payload)
+        else { return true }
+        return protection != "none"
+    }
+
+    /// Publish at most one bounded label batch per completed foreground pass.
+    /// No raw title, title hash, rule or note enters the request. Missing
+    /// labels remain explicitly missing until a verified native refresh.
+    private func refreshQuarterAttributions() async {
+        guard !refreshingQuarterAttributions, privateAnnotationsReady, status == .ready, !isBusy,
+            let ledger, let container, let owner = ownerFingerprint else { return }
+        refreshingQuarterAttributions = true
+        defer { refreshingQuarterAttributions = false }
+        let token = generation
+        do {
+            let basis = AnchorHostedQuarterAttributions.basis(
+                ledger.currentRecords(kinds: ["quarterGoal", "quarterGoalPreference", "goal"]))
+            if quarterInferenceBasis != basis {
+                quarterInferenceBasis = basis
+                quarterSuggestions.removeAll()
+                quarterAttributionCursor = 0
+            }
+            let sources = try AnchorHostedQuarterAttributions.sources(
+                ledger.currentRecords(kinds: AnchorHostedQuarterAttributions.sourceKinds.union(["goal"])))
+            guard !sources.isEmpty else { return }
+            let rows = try ModelContext(container).fetch(QuarterGoals.descriptor)
+            let goals = QuarterGoals(records: rows)
+            let earlier = Dictionary(uniqueKeysWithValues:
+                ledger.currentRecords(kinds: ["quarterActivityAttribution"]).map { ($0.id, $0) })
+            let expectedVersions = Dictionary(uniqueKeysWithValues: sources.compactMap { source in
+                ledger.version(kind: "quarterActivityAttribution", id: source.key).map { (source.key, $0) }
+            })
+            var selected: [AnchorHostedQuarterAttributions.Source] = []
+            var inferredOnce = false
+            var scanned = 0
+            let count = min(sources.count, 512)
+            for offset in 0..<count {
+                scanned = offset + 1
+                try Task.checkCancellation()
+                let source = sources[(quarterAttributionCursor + offset) % sources.count]
+                let needsInference = !goals.isEmpty && goals.link(source.title) == .review && !goals.isManual(source.title)
+                    && TaggingService.availability.isAvailable
+                if needsInference && quarterSuggestions[source.title] == nil {
+                    // On-device inference is not part of the ordinary
+                    // sync critical path. Bound each pass and retain its
+                    // ephemeral result for later sources with the same title.
+                    if inferredOnce { continue }
+                    inferredOnce = true
+                    let suggestion = await TaggingService().suggestPillar(title: source.title, goals: goals)
+                    guard self.generation == token, quarterInferenceBasis == basis else { return }
+                    if quarterSuggestions.count >= 4096 { quarterSuggestions.removeAll() }
+                    quarterSuggestions[source.title] = suggestion
+                }
+                let link = goals.resolved(source.title, suggestion: quarterSuggestions[source.title])
+                if try AnchorHostedQuarterAttributions.mutation(
+                    source: source, basis: basis, link: link, goals: goals, prior: earlier[source.key],
+                    expectedVersion: expectedVersions[source.key], date: .now) != nil {
+                    selected.append(source)
+                    if selected.count == 20 { break }
+                }
+                if Task.isCancelled { return }
+            }
+            quarterAttributionCursor = (quarterAttributionCursor + scanned) % sources.count
+            guard !selected.isEmpty, !Task.isCancelled, !isBusy, self.generation == token,
+                status == .ready, privateAnnotationsReady, self.container === container,
+                try await Self.appleOwnerFingerprint() == owner,
+                !Task.isCancelled, !isBusy, self.generation == token, status == .ready, self.container === container,
+                AnchorHostedQuarterAttributions.basis(ledger.currentRecords(kinds: ["quarterGoal", "quarterGoalPreference", "goal"])) == basis
+            else { return }
+            let current = QuarterGoals(records: try ModelContext(container).fetch(QuarterGoals.descriptor))
+            guard current.privateRuleFingerprint == ledger.privateQuarterRuleFingerprint else { return }
+            var mutations: [[String: Any]] = []
+            for source in selected {
+                guard ledger.version(kind: source.kind, id: source.recordID) == source.version,
+                    ledger.version(kind: "quarterActivityAttribution", id: source.key) == expectedVersions[source.key]
+                else { continue }
+                let link = current.resolved(source.title, suggestion: quarterSuggestions[source.title])
+                if let fields = try AnchorHostedQuarterAttributions.mutation(
+                    source: source, basis: basis, link: link, goals: current, prior: earlier[source.key],
+                    expectedVersion: expectedVersions[source.key], date: .now) {
+                    mutations.append(fields)
+                }
+            }
+            guard !mutations.isEmpty else { return }
+            _ = await semantic(name: "anchor_hosted_execute", arguments: [
+                "action": "set_quarter_activity_attributions", "quarter": "2027Q1",
+                "requestId": UUID().uuidString.lowercased(), "confirm": true, "items": mutations,
+            ], confirmed: true)
+        } catch {
+            // Normal journal access remains available; a stale or interrupted
+            // derived-label refresh is retried only after the next verified sync.
+        }
+    }
+
+    private func synchronizeActive(initial: Bool) async throws {
+        guard let replication, let ledger, let applier, let privateSync, let ownerFingerprint,
+            try await Self.appleOwnerFingerprint() == ownerFingerprint
+        else { throw HostedJournalError.accountMismatch }
+        privateAnnotationsReady = false
+        let current = try await replication.recover()
+        guard current.state == .active else { throw HostedJournalError.nativeAccessDisabled }
+        authority = current
+        if initial || !ledger.bootstrapComplete {
+            status = .bootstrapping
+            message = "Restoring your hosted planner and history…"
+        }
+        if ledger.pendingSemantic != nil { _ = try await replication.retryPendingSemantic() }
+        var materializationBatches = 0
+        while let next = ledger.materializationContinuation {
+            try Task.checkCancellation()
+            _ = try await replication.semantic(
+                name: "anchor_hosted_execute",
+                arguments: [
+                    "action": "materialize_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                    "day": next.day, "timeZone": next.timeZone,
+                ], confirmed: true)
+            materializationBatches += 1
+            guard materializationBatches <= 1000 else { throw AnchorHostedReplicaLedger.LedgerError.batchLimit }
+        }
+        guard let replicaURL = applier.container.configurations.first?.url else { throw WorkspaceError.sourceNotReady }
+        let projection = AnchorHostedProjection(container: applier.container, storeURL: replicaURL)
+        let privateAnnotations = AnchorPrivateAnnotations(container: applier.container)
+        if ledger.bootstrapComplete, ledger.pendingPage == nil {
+            let snapshot = try projection.snapshot(migrating: false)
+            let mutations = try ledger.nativeMutations(snapshot: snapshot)
+            if !mutations.isEmpty { _ = try await replication.commit(mutations) }
+        }
+        var more: Bool
+        repeat {
+            try Task.checkCancellation()
+            let expectedLocal =
+                ledger.bootstrapComplete && ledger.pendingPage == nil ? try projection.snapshot(migrating: false) : nil
+            if let expectedLocal {
+                // A local edit can finish during the earlier awaited commit
+                // or immediately after a page. Flush it against the exact
+                // ledger versions before reserving another incoming page.
+                let lateMutations = try ledger.nativeMutations(snapshot: expectedLocal)
+                if !lateMutations.isEmpty {
+                    _ = try await replication.commit(lateMutations)
+                    more = true
+                    continue
+                }
+            }
+            more = try await replication.pullNext(
+                validateBeforeReservation: {
+                    if let expectedLocal, try projection.snapshot(migrating: false) != expectedLocal {
+                        throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                    }
+                },
+                apply: { records in
+                    // A hosted tombstone may arrive before the next private mirror
+                    // pass. Capture private local editions first, preserving notes
+                    // even if their safe parent disappears in this atomic page.
+                    if ledger.privateBootstrapComplete { _ = try privateAnnotations.captureEdits() }
+                    try applier.apply(records)
+                })
+        } while more || ledger.cursor < current.sequence
+        if let draft = ledger.appliedPrivateSemanticNote {
+            try privateAnnotations.applySemanticNote(
+                draft, reviewVersionStillCurrent: ledger.isCurrentReviewReceipt(for: draft))
+            try ledger.acceptPrivateNoteApplied(requestID: draft.requestID)
+        }
+        // Restore source device-only integration identifiers exactly once,
+        // after their corresponding hosted safe rows exist.
+        if !ledger.sourceIntegrationRestored, let draft = try Self.readDraft(ownerFingerprint),
+            try await client.localDeviceID() == draft.sourceDeviceID
+        {
+            try restoreIntegrationLinks(draft.integrationLinks, into: applier.container)
+            try ledger.acceptSourceIntegrationRestored()
+        }
+        try privateAnnotations.retainRejectedNotes(ledger.rejectedPrivateSemanticNotes)
+        var privatePending = false
+        do {
+            try await privateSync.sync(captureLocalEdits: ledger.privateBootstrapComplete)
+            if !ledger.privateBootstrapComplete { try ledger.acceptPrivateBootstrapComplete() }
+        } catch {
+            guard ledger.privateBootstrapComplete, !Task.isCancelled,
+                try await Self.appleOwnerFingerprint() == ownerFingerprint
+            else { throw error }
+            privatePending = true
+        }
+        guard try await Self.appleOwnerFingerprint() == ownerFingerprint, ledger.bootstrapComplete else {
+            throw HostedJournalError.accountMismatch
+        }
+        var pendingLocalChanges = false
+        if !privatePending {
+            // Private sync may have completed a local user edit or changed
+            // its conservative private-deletion protection. Do not take
+            // that uncommitted projection as a clean feed baseline.
+            let observedLocal = try projection.snapshot(migrating: false)
+            pendingLocalChanges = try !ledger.nativeMutations(snapshot: observedLocal).isEmpty
+        }
+        if !privatePending, !pendingLocalChanges {
+            let quarterGoals = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
+            let fingerprint = quarterGoals.privateRuleFingerprint
+            if ledger.privateQuarterRuleFingerprint != fingerprint {
+                // A private correction changes the effective review basis
+                // without transmitting the title, rule or fingerprint. A
+                // concurrent preference edit rejects this exact CAS.
+                if quarterGoals.hasPrivateRules || ledger.privateQuarterRuleFingerprint != nil {
+                    do {
+                        var expectedLocal = try projection.snapshot(migrating: false)
+                        let receipt = try await replication.semantic(name: "anchor_hosted_execute", arguments: [
+                            "action": "set_quarter_goal_review", "quarter": "2027Q1", "enabled": quarterGoals.automaticReview,
+                            "requestId": UUID().uuidString.lowercased(), "confirm": true,
+                            "expectedVersion": ledger.version(kind: "quarterGoalPreference", id: "automaticReview") as Any? ?? NSNull(),
+                        ], confirmed: true)
+                        guard try projection.snapshot(migrating: false) == expectedLocal else {
+                            throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                        }
+                        while ledger.cursor < receipt.sequence {
+                            try Task.checkCancellation()
+                            let snapshot = expectedLocal
+                            guard try ledger.nativeMutations(snapshot: snapshot).isEmpty else {
+                                throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                            }
+                            _ = try await replication.pullNext(
+                                validateBeforeReservation: {
+                                    guard try projection.snapshot(migrating: false) == snapshot else {
+                                        throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                                    }
+                                },
+                                apply: { rows in
+                                    _ = try privateAnnotations.captureEdits()
+                                    try applier.apply(rows)
+                                })
+                            expectedLocal = try projection.snapshot(migrating: false)
+                        }
+                        // The ordered receipt is durable. A crash before
+                        // recording this local marker merely repeats an
+                        // invalidation, never replays a user data change.
+                        try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint)
+                    } catch AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                        where ledger.pendingPage == nil && ledger.pendingSemantic == nil
+                    {
+                        // No incoming page has been reserved. Leave the
+                        // local draft visible for the next outbox pass;
+                        // the private basis is not yet acknowledged locally.
+                        pendingLocalChanges = true
+                    } catch let error as HostedJournalError {
+                        if case .server(let code, _) = error, code == "conflict" {
+                            privatePending = true
+                        } else { throw error }
+                    }
+                } else {
+                    try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint)
+                }
+            }
+        }
+        guard try await Self.appleOwnerFingerprint() == ownerFingerprint else { throw HostedJournalError.accountMismatch }
+        try Task.checkCancellation()
+        privateAnnotationsReady = !privatePending && !pendingLocalChanges
+        container = applier.container
+        status = .ready
+        lastSync = Date()
+        if pendingLocalChanges {
+            message = "Local edits are awaiting hosted sync."
+        } else {
+            message =
+                privatePending
+                ? "Planner and history synced. Private iCloud annotations are awaiting sync." : "Hosted journal is synced."
+        }
+    }
+
+    /// After closing the mirrored source world, inspect its committed local
+    /// graph with a strictly read-only, CloudKit-disabled container. If an
+    /// import completed after the draft capture, do not stage stale data.
+    private func verifyClosedSource(_ draft: SourceDraft) throws {
+        guard draft.sourceURL.standardizedFileURL == AnchorStore.storeURL().standardizedFileURL else {
+            throw WorkspaceError.sourceNotReady
+        }
+        let configuration = ModelConfiguration(
+            schema: AnchorStore.schema, url: draft.sourceURL, allowsSave: false, cloudKitDatabase: .none)
+        let source = try ModelContainer(for: AnchorStore.schema, configurations: configuration)
+        let sourceProjection = AnchorHostedProjection(container: source, storeURL: draft.sourceURL)
+        try sourceProjection.validateMigrationSourceCoverage()
+        let projection = try sourceProjection.snapshot()
+        let privateValues = try AnchorPrivateAnnotations(container: source).capture(includeQuarterHistory: true)
+        let retained = Dictionary(
+            uniqueKeysWithValues: draft.privateRevisions.compactMap { revision in
+                revision.payload.map { (revision.key, $0) }
+            })
+        let links = try ModelContext(source).fetch(FetchDescriptor<PlanBlock>()).compactMap {
+            value -> IntegrationLink? in
+            guard value.reminderExternalIdentifier != nil || value.externalEventKey != nil else { return nil }
+            return IntegrationLink(
+                blockID: value.id, reminderExternalIdentifier: value.reminderExternalIdentifier,
+                reminderLastSyncedAt: value.reminderLastSyncedAt, externalEventKey: value.externalEventKey)
+        }
+        guard projection == draft.records, privateValues == retained,
+            try AnchorHostedOccurrenceExclusions.sourceMarkers(context: ModelContext(source)) == (draft.removalMarkers ?? []),
+            links.sorted(by: { $0.blockID.uuidString < $1.blockID.uuidString })
+                == draft.integrationLinks.sorted(by: { $0.blockID.uuidString < $1.blockID.uuidString })
+        else { throw WorkspaceError.sourceNotReady }
+    }
+
+    private func restoreIntegrationLinks(_ links: [IntegrationLink], into container: ModelContainer) throws {
+        let context = ModelContext(container)
+        let mapped = Dictionary(links.map { ($0.blockID, $0) }, uniquingKeysWith: { first, _ in first })
+        for block in try context.fetch(FetchDescriptor<PlanBlock>()) {
+            if let link = mapped[block.id] {
+                block.reminderExternalIdentifier = link.reminderExternalIdentifier
+                block.reminderLastSyncedAt = link.reminderLastSyncedAt
+                block.externalEventKey = link.externalEventKey
+            }
+        }
+        if context.hasChanges { try context.save() }
+    }
+
+    private func perform(allowRejectedAction: Bool = false, _ action: @escaping @MainActor () async throws -> Void)
+        async
+    {
+        isBusy = true
+        let token = generation
+        let task = Task { @MainActor in
+            defer {
+                self.isBusy = false
+                self.operationTask = nil
+            }
+            do {
+                try Task.checkCancellation()
+                try await action()
+                if token != self.generation {
+                    self.container = nil
+                    self.status = .suspended
+                }
+            } catch {
+                if token != self.generation {
+                    self.container = nil
+                    self.status = .suspended
+                    return
+                }
+                if self.ledger?.rejectedCommitCode != nil, let owner = self.ownerFingerprint,
+                    (try? await Self.appleOwnerFingerprint()) == owner, token == self.generation
+                {
+                    do {
+                        try self.exposeRejectedLocalDraft()
+                        return
+                    } catch {}
+                }
+                self.rejectedLocalDraft = nil
+                // Definitive protected/stale user actions keep the confirmed
+                // local replica visible, as opposed to ambiguous sync failures.
+                if allowRejectedAction, let error = error as? HostedJournalError, case .server(let code, _) = error,
+                    ["conflict", "invalid_input", "protected_record", "reference_missing", "invalid_record"].contains(
+                        code)
+                {
+                    self.message = error.localizedDescription
+                    return
+                }
+                self.container = nil
+                if let error = error as? HostedJournalError {
+                    self.message = error.localizedDescription
+                } else {
+                    self.message =
+                        "Hosted Anchor could not finish this step. Your source and pending changes remain preserved."
+                }
+                if self.status != .staging && self.status != .needsEnrollment { self.status = .suspended }
+            }
+        }
+        operationTask = task
+        await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+    }
+
+    private static func readDraft(_ owner: String) throws -> SourceDraft? {
+        let url = draftURL(owner)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let draft = try JSONDecoder().decode(SourceDraft.self, from: Data(contentsOf: url))
+        guard draft.ownerFingerprint == owner else { throw HostedJournalError.accountMismatch }
+        return draft
+    }
+    private static func write<T: Encodable>(_ value: T, to url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        var options: Data.WritingOptions = [.atomic]
+        #if os(iOS)
+        options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+        #endif
+        try JSONEncoder().encode(value).write(to: url, options: options)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+#endif
