@@ -206,6 +206,14 @@ import Testing
         } catch { #expect(ledger.pendingSemantic?.isAutomatic == true) }
         ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, deviceID: device, frozenSnapshot: nil)
         engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        let reserved = ledger.pendingSemantic
+        do {
+            _ = try await engine.semantic(name: "anchor_hosted_timer_command", arguments: [
+                "action": "start_focus", "requestId": UUID().uuidString.lowercased(), "confirm": true,
+            ], confirmed: true)
+            Issue.record("A new explicit command replaced an uncertain automatic reservation")
+        } catch { #expect(ledger.pendingSemantic == reserved) }
+        #expect(await transport.requests().count == 1)
         for wrongDevice in [nil, String(repeating: "e", count: 64)] {
             do {
                 _ = try await engine.retryPendingSemantic(verifiedDeviceID: wrongDevice, verifiedPrivateRuleFingerprint: newRules)

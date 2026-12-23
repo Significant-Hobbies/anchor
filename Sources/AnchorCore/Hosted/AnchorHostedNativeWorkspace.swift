@@ -111,7 +111,7 @@ struct AnchorHostedForegroundRetry {
         var removalMarkers: [AnchorHostedOccurrenceExclusions.SourceMarker]?
     }
     private struct NativeTerminal: Codable { let epoch: String }
-    private enum WorkspaceError: Swift.Error { case sourceNotReady, missingDraft, markerMissing, privateSyncIncomplete }
+    private enum WorkspaceError: Swift.Error { case sourceNotReady, missingDraft, markerMissing, privateSyncIncomplete, previousOperationPending }
 
     public init() {}
 
@@ -582,6 +582,22 @@ struct AnchorHostedForegroundRetry {
         message = "Some local changes could not be synchronized. Keep your draft and reload the current hosted journal."
     }
 
+    /// An explicit command never replaces an unresolved automatic or user
+    /// reservation. Try to settle the earlier operation before sending the
+    /// new exact command; report a blocked admission without claiming success.
+    private func settleBeforeExplicitSemantic() async throws {
+        guard let ledger else { throw WorkspaceError.missingDraft }
+        if ledger.pendingSemantic != nil || ledger.pendingCommit != nil || ledger.pendingPage != nil
+            || ledger.materializationContinuation != nil || ledger.appliedPrivateSemanticNote != nil {
+            do { try await synchronizeActive(initial: false) }
+            catch AnchorHostedReplicaLedger.LedgerError.pendingRequest { throw WorkspaceError.previousOperationPending }
+        }
+        guard ledger.pendingSemantic == nil, ledger.pendingCommit == nil, ledger.pendingPage == nil,
+            ledger.materializationContinuation == nil, ledger.appliedPrivateSemanticNote == nil else {
+            throw WorkspaceError.previousOperationPending
+        }
+    }
+
     // A local semantic action always uses the same server-authoritative rules
     // as MCP and then imports its exact committed feed before exposing success.
     @discardableResult public func semantic(
@@ -593,6 +609,7 @@ struct AnchorHostedForegroundRetry {
         var applied = false
         await perform(allowRejectedAction: true, recoverOnTransient: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
+            try await settleBeforeExplicitSemantic()
             var wireArguments = arguments
             if name == "anchor_hosted_execute", let action = arguments["action"] as? String {
                 if action == "save_time_log", let privateNote, !privateNote.isEmpty {
@@ -610,8 +627,11 @@ struct AnchorHostedForegroundRetry {
                     try Task.checkCancellation()
                 }
             }
-            let receipt = try await replication.semantic(
-                name: name, arguments: wireArguments, confirmed: true, privateNote: privateNote)
+            let receipt: AnchorHostedReplicaLedger.SemanticReceipt
+            do {
+                receipt = try await replication.semantic(
+                    name: name, arguments: wireArguments, confirmed: true, privateNote: privateNote)
+            } catch AnchorHostedReplicaLedger.LedgerError.pendingRequest { throw WorkspaceError.previousOperationPending }
             applied = true
             try await synchronizeActive(initial: false, through: receipt.sequence)
         }
@@ -714,6 +734,7 @@ struct AnchorHostedForegroundRetry {
         userRejectionNotice = nil
         await perform(allowRejectedAction: true, recoverOnTransient: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
+            try await settleBeforeExplicitSemantic()
             let receipt = try await replication.semantic(
                 name: "anchor_hosted_execute",
                 arguments: [
@@ -1386,6 +1407,12 @@ struct AnchorHostedForegroundRetry {
             } catch {}
         }
         rejectedLocalDraft = nil
+        if allowRejectedAction, error as? WorkspaceError == .previousOperationPending {
+            let notice = "This action was not sent. Anchor is verifying an earlier change. Try again after sync."
+            userRejectionNotice = notice
+            message = notice
+            return
+        }
         // A committed local edit during a quiet network read supersedes the
         // unreserved page. Preserve the draft and try its exact CAS next pass.
         if recoverOnTransient, error as? AnchorHostedReplicaLedger.LedgerError == .pendingRequest,
