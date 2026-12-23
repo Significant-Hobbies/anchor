@@ -420,7 +420,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     ) throws -> SemanticRequest {
         guard state.phase == .active, state.bootstrapComplete, state.pendingPage == nil, state.pendingCommit == nil
         else { throw LedgerError.invalidState }
-        guard ["anchor_hosted_execute", "anchor_hosted_timer_command"].contains(name),
+        guard ["anchor_hosted_execute", "anchor_hosted_timer_command", "anchor_hosted_calendar_apply", "anchor_hosted_calendar_remove"].contains(name),
             let requestID = arguments["requestId"] as? String,
             UUID(uuidString: requestID)?.uuidString.lowercased() == requestID, arguments["confirm"] as? Bool == true,
             arguments["epoch"] == nil

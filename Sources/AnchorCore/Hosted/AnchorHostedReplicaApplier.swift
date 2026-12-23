@@ -170,8 +170,9 @@ import SwiftData
                         value.actualStartedAt = try f.optionalDate("actualStartedAt")
                         value.actualEndedAt = try f.optionalDate("actualEndedAt")
                         value.isUnplannedTimeLog = try f.bool("isUnplannedTimeLog")
-                        try persistIntegrationProtection(
-                            id: row.id, value: f.string("integrationProtection"), context: context)
+                        let protection = try f.string("integrationProtection")
+                        if protection != "calendar" && protection != "both" { value.externalEventKey = nil }
+                        try persistIntegrationProtection(id: row.id, value: protection, context: context)
                         try persistPrivateDeletionProtection(
                             kind: kind, id: row.id, flag: f.optionalBool("privateDeletionProtected"), context: context)
                     }

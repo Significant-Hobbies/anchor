@@ -83,7 +83,8 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         calendarStore: any GoogleCalendarStoreProtocol,
         credentialStore: any GoogleCredentialStore,
         defaults: UserDefaults = .standard,
-        clientID: String = GoogleCalendarConfig.clientID()
+        clientID: String = GoogleCalendarConfig.clientID(),
+        hostedWorkspace: AnchorHostedNativeWorkspace? = nil
     ) {
         self.authRunner = authRunner
         self.tokenClient = tokenClient
@@ -91,6 +92,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         self.credentialStore = credentialStore
         self.defaults = defaults
         self.clientID = clientID
+        self.hostedWorkspace = hostedWorkspace
         service = CalendarSyncService(store: calendarStore)
         super.init()
         loadAppleSelection()
@@ -98,6 +100,49 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     }
 
     private var defaults: UserDefaults = .standard
+    private var hostedWorkspace: AnchorHostedNativeWorkspace?
+    @Published public private(set) var publisher: AnchorHostedNativeWorkspace.CalendarPublisherStatus?
+    @Published public private(set) var publisherMessage: String?
+    @Published public private(set) var previews: [GoogleCalendarEvent] = []
+    private var previewBySource: [String: [GoogleCalendarEvent]] = [:]
+    public var isHosted: Bool { hostedWorkspace != nil }
+
+    public convenience init(hosted workspace: AnchorHostedNativeWorkspace) {
+        self.init()
+        hostedWorkspace = workspace
+    }
+
+    public func refreshPublisher() async {
+        guard let workspace = hostedWorkspace else { return }
+        do { publisher = try await workspace.calendarPublisherStatus(); publisherMessage = nil }
+        catch { publisherMessage = "Shared calendar access is unavailable. Local previews remain available." }
+    }
+
+    public func claimPublisher(context: ModelContext) async {
+        guard let workspace = hostedWorkspace else { return }
+        do {
+            publisher = try await workspace.claimCalendarPublisher(confirmed: true)
+            publisherMessage = nil
+            _ = await sync(context: context, window: CalendarSyncPolicy.syncWindow(now: Date()))
+        } catch { publisherMessage = error.localizedDescription }
+    }
+
+    public func releasePublisher() async {
+        guard let workspace = hostedWorkspace else { return }
+        do { publisher = try await workspace.releaseCalendarPublisher(confirmed: true); publisherMessage = nil }
+        catch { publisherMessage = error.localizedDescription }
+    }
+
+    private func replacePreview(source: String, events: [GoogleCalendarEvent]) {
+        previewBySource[source] = events.filter { !$0.isAllDay && !$0.isCancelled }
+        previews = previewBySource.values.flatMap { $0 }.sorted { $0.start < $1.start }
+    }
+
+    public func preview(day: Date) -> [GoogleCalendarEvent] {
+        guard let interval = Calendar.current.dateInterval(of: .day, for: day) else { return [] }
+        let dayEvents = previews.filter { $0.start < interval.end && $0.end > interval.start }
+        return hostedWorkspace?.unrepresentedCalendarEvents(dayEvents, publisher: publisher) ?? dayEvents
+    }
 
     public var isConfigured: Bool { !clientID.isEmpty }
     public var lastSyncedAt: Date? { defaults.object(forKey: Self.lastSyncKey) as? Date }
@@ -129,6 +174,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         appleRevision = UUID()
         appleSelection = ids
         defaults.set(try? JSONEncoder().encode(ids), forKey: Self.appleSelectionKey)
+        if isHosted { replacePreview(source: "apple", events: []) }
         appleStatus = ids.isEmpty ? "Choose a calendar to import its timed events." : nil
     }
 
@@ -175,6 +221,26 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             appleStatus = batch.choices.isEmpty ? "No calendars available on this device." :
                 (selection.isEmpty ? "Choose a calendar to import its timed events." : "Selected calendars are unavailable. Previous entries were kept.")
             return selection.isEmpty ? nil : appleStatus
+        }
+        if let workspace = hostedWorkspace {
+            guard !context.hasChanges else { return "Save your planner changes before syncing." }
+            replacePreview(source: "apple", events: batch.events)
+            guard batch.identityComplete else {
+                appleStatus = "Calendar identity is ambiguous. Previous shared entries were kept."
+                return appleStatus
+            }
+            do {
+                publisher = try await workspace.calendarPublisherStatus()
+                let shared = try await workspace.reconcileHostedCalendar(events: batch.events,
+                    fetchedCalendars: [AppleCalendarStore.account: batch.fetched.intersection(selection)], window: window,
+                    availableAppleCalendars: Set(batch.choices.map(\.id)), isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        self.loadAppleSelection()
+                        return self.appleRevision == revision && !Task.isCancelled
+                    })
+                appleStatus = shared ? "Shared calendar refreshed." : "Preview on this device."
+                return nil
+            } catch { appleStatus = error.localizedDescription; return appleStatus }
         }
         guard !context.hasChanges else {
             appleStatus = "Save your planner changes before syncing."
@@ -319,6 +385,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         calendarListIssues.removeValue(forKey: accountID)
 
         persistDisconnected(disconnectedAccountIDs.union([accountID]))
+        if isHosted { replacePreview(source: "google", events: (previewBySource["google"] ?? []).filter { $0.accountID != accountID }) }
         status = "Calendar account disconnected."
     }
 
@@ -336,6 +403,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             account.selectedCalendarIDs.removeAll { $0 == calendarID }
         }
         upsert(account)
+        if isHosted && !selected { replacePreview(source: "google", events: (previewBySource["google"] ?? []).filter { $0.accountID != accountID || $0.calendarID != calendarID }) }
         if account.selectedCalendarIDs.isEmpty { reconnectAccounts.remove(accountID) }
     }
 
@@ -412,6 +480,22 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         let eligible = Set(requested.filter { accounts.contains($0) }.map(\.id))
         reconnectAccounts = expiredAccess.union(batch.reconnectAccounts).intersection(eligible)
         guard !eligible.isEmpty else { return nil }
+        if let workspace = hostedWorkspace {
+            guard !context.hasChanges else { return "Save your planner changes before syncing." }
+            let snapshot = batch.hostedSnapshot(eligibleAccountIDs: eligible)
+            replacePreview(source: "google", events: snapshot.events)
+            do {
+                publisher = try await workspace.calendarPublisherStatus()
+                let shared = try await workspace.reconcileHostedCalendar(events: snapshot.events, fetchedCalendars: snapshot.calendars,
+                    window: window, isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return requested.filter { eligible.contains($0.id) }.allSatisfy(self.accounts.contains) && !Task.isCancelled
+                    })
+                status = shared ? "Shared calendars refreshed." : "Preview on this device."
+                if !accessFailures.isEmpty || !snapshot.failures.isEmpty { return syncFailure("Some calendars are unavailable. Previous shared entries were kept.") }
+                return nil
+            } catch { return syncFailure(error.localizedDescription) }
+        }
         guard !context.hasChanges else {
             return syncFailure("Calendar import paused while planner edits are being saved. Try again.")
         }

@@ -5,6 +5,7 @@ import { AnchorHostedJournal } from './journal';
 import { kinds, parsePayload } from './policy';
 import { verifyAnchorGrant, type TestJwks } from './auth0';
 import { quarterReadNames } from './quarter-review';
+import { calendarNames, calendarStatus, calendarClaim, calendarApply, calendarRemove, calendarRelease } from './calendar';
 
 export type AnchorHostedBindings = {
   HOSTED_JOURNAL_DB?: D1Database;
@@ -27,7 +28,7 @@ const stage=z.strictObject({grant,epoch,requestId:z.uuid(),records:z.array(z.str
 const activate=z.strictObject({grant,epoch,count:z.number().int().min(1).max(20_000),digest:key});
 const commit=z.strictObject({grant,epoch,requestId:z.uuid(),mutations:z.array(z.strictObject({...nativeRecord,expectedVersion:z.uuid().nullable()})).min(1).max(20)});
 const changes=z.strictObject({grant,epoch,cursor:z.number().int().safe().nonnegative(),limit:z.number().int().min(1).max(20)});
-const semantic=z.strictObject({grant,epoch,name:z.enum(['anchor_hosted_execute','anchor_hosted_timer_command','anchor_hosted_timer_status','anchor_hosted_list_records','anchor_hosted_get_planner_day',...quarterReadNames]),arguments:z.record(z.string(),z.unknown())});
+const semantic=z.strictObject({grant,epoch,name:z.enum(['anchor_hosted_execute','anchor_hosted_timer_command','anchor_hosted_timer_status','anchor_hosted_list_records','anchor_hosted_get_planner_day',...quarterReadNames,...calendarNames]),arguments:z.record(z.string(),z.unknown())});
 const terminal=z.strictObject({grant,epoch,confirm:z.literal(true)});
 const authorizeMcp=z.strictObject({grant,epoch,expectedConsentRevision:revision,confirm:z.literal(true)});
 const erase=z.strictObject({grant,epoch,confirm:z.literal(true),sequence:z.number().int().safe().nonnegative(),count:z.number().int().min(0).max(20_000),digest:key});
@@ -156,6 +157,11 @@ export class AnchorHostedRuntime {
         if(input.arguments.kind!=='goal')throw new HostedJournalError('invalid_input',messages.invalid_input!);
         return journal.list(principal,args,authorize);
       }
+      if(input.name==='anchor_hosted_calendar_status')return journal.calendar.status(principal,parse(calendarStatus,args),input.grant.deviceId,authorize);
+      if(input.name==='anchor_hosted_calendar_claim')return journal.calendar.claim(principal,parse(calendarClaim,args),input.grant.deviceId,authorize);
+      if(input.name==='anchor_hosted_calendar_apply')return journal.calendar.apply(principal,parse(calendarApply,args),input.grant.deviceId,authorize);
+      if(input.name==='anchor_hosted_calendar_release')return journal.calendar.release(principal,parse(calendarRelease,args),input.grant.deviceId,authorize);
+      if(input.name==='anchor_hosted_calendar_remove')return journal.calendar.remove(principal,parse(calendarRemove,args),authorize);
       if(input.name==='anchor_hosted_get_planner_day') return journal.getPlannerDay(principal,args,authorize);
       if(input.name!=='anchor_hosted_execute'&&input.name!=='anchor_hosted_timer_command')return journal.getQuarter(principal,input.name,args,authorize);
       return input.name==='anchor_hosted_timer_command'?journal.timer.execute(principal,args,authorize):journal.execute(principal,args,authorize,true);

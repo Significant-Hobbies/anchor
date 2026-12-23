@@ -10,6 +10,7 @@ import { AnchorHostedStructured } from './structured';
 import { AnchorHostedPlannerDay, plannerDayAction, plannerDayRead } from './planner-day';
 import { HostedAnchorAnalytics, analyticsQuery } from './analytics';
 import { AnchorHostedQuarterGoals, quarterAction } from './quarter-goals';
+import { AnchorHostedCalendar } from './calendar';
 import { AnchorHostedQuarterReview, quarterReviewQuery, quarterItemsQuery, categoryDriftQuery, type QuarterReadName } from './quarter-review';
 
 const uuid = z.string().refine(value => validUUID(value) && value === value.toLowerCase());
@@ -59,6 +60,7 @@ export class AnchorHostedJournal {
   readonly analytics: HostedAnchorAnalytics;
   readonly quarterGoals: AnchorHostedQuarterGoals;
   readonly quarterReview: AnchorHostedQuarterReview;
+  readonly calendar: AnchorHostedCalendar;
 
   constructor(db: D1Database, cipher: JournalCipher, private readonly clock: () => number = Date.now) {
     this.store = new HostedStore(db,cipher,'anchor',anchorPolicy);
@@ -70,6 +72,7 @@ export class AnchorHostedJournal {
     this.analytics = new HostedAnchorAnalytics(this.store);
     this.quarterGoals = new AnchorHostedQuarterGoals(this.store);
     this.quarterReview = new AnchorHostedQuarterReview(this.store,this.quarterGoals);
+    this.calendar = new AnchorHostedCalendar(db,this.store,clock);
   }
 
   async authority(principal: HostedPrincipal, authorize: ReplicaAuthorization) {

@@ -16,7 +16,8 @@ struct CalendarCoordinatorTests {
         store: FixtureCalendarStore = FixtureCalendarStore(),
         credentials: InMemoryCredentialStore = InMemoryCredentialStore(),
         runner: FakeAuthRunner = FakeAuthRunner(),
-        clientID: String? = nil
+        clientID: String? = nil,
+        hostedWorkspace: AnchorHostedNativeWorkspace? = nil
     ) -> CalendarSyncCoordinator {
         CalendarSyncCoordinator(
             authRunner: runner,
@@ -24,7 +25,7 @@ struct CalendarCoordinatorTests {
             calendarStore: store,
             credentialStore: credentials,
             defaults: defaults,
-            clientID: clientID ?? self.clientID
+            clientID: clientID ?? self.clientID, hostedWorkspace: hostedWorkspace
         )
     }
 
@@ -58,6 +59,24 @@ struct CalendarCoordinatorTests {
             return AppleCalendarBatch(choices: [.init(id: "home", title: "Home", source: "iCloud")],
                                       fetched: ids, events: events.filter { ids.contains($0.calendarID) })
         }
+    }
+
+    @Test("Hosted Calendar fetch remains a local preview without a verified publisher and never writes planner rows")
+    func hostedCalendarPreviewOnly() async throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let coordinator = makeCoordinator(defaults: freshDefaults(), clientID: "", hostedWorkspace: AnchorHostedNativeWorkspace())
+        coordinator.selectAppleCalendars(["home"])
+        let start = Date.now
+        let event = GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "synthetic-provider-id",
+                                        title: "Synthetic event", start: start, end: start.addingTimeInterval(600))
+        coordinator.appleStore = AppleFixture(events: [event])
+        _ = await coordinator.syncApple(context: context)
+        #expect(coordinator.preview(day: start) == [event])
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
+        coordinator.selectAppleCalendars([])
+        #expect(coordinator.preview(day: start).isEmpty)
+        #expect(try context.fetchCount(FetchDescriptor<PlanBlock>()) == 0)
     }
 
     @Test("Schedule refresh reports Apple failures and clears them on a successful retry")

@@ -10,6 +10,8 @@ public struct CalendarSettings: View {
     @ObservedObject private var coordinator: CalendarSyncCoordinator
 
     private let visibleInterval: DateInterval?
+    @State private var confirmPublishing = false
+    @State private var confirmStopPublishing = false
 
     public init(coordinator: CalendarSyncCoordinator, inSheet _: Bool = false, visibleInterval: DateInterval? = nil) {
         self.visibleInterval = visibleInterval
@@ -18,11 +20,38 @@ public struct CalendarSettings: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
+            if coordinator.isHosted { hostedPublicationSettings; Divider() }
             googleSettings
             Divider()
             appleSettings
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task { await coordinator.refreshPublisher() }
+        .confirmationDialog("Publish selected calendar events?", isPresented: $confirmPublishing, titleVisibility: .visible) {
+            Button("Publish from this device") { Task { await coordinator.claimPublisher(context: context) } }
+        } message: {
+            Text("Selected event titles and times become shared Anchor planner blocks and can be read by ChatGPT. Only this device will publish calendar updates. Calendar accounts, event identifiers and credentials stay private.")
+        }.confirmationDialog("Stop sharing calendar updates?", isPresented: $confirmStopPublishing, titleVisibility: .visible) {
+            Button("Stop publishing", role: .destructive) { Task { await coordinator.releasePublisher() } }
+        } message: {
+            Text("Existing shared entries are retained. Future provider changes will remain local until you choose a publisher again.")
+        }
+    }
+
+    private var hostedPublicationSettings: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text("Shared calendar").font(AnchorTypography.sectionTitle)
+            Text(coordinator.publisher?.isPublisher == true ? "This device publishes selected calendar events to Anchor." : "Selected calendars are available as local previews. Choose a publishing device to share their titles and times.")
+                .font(.caption).foregroundStyle(theme.textSecondary)
+            if let message = coordinator.publisherMessage { Text(message).font(.caption).foregroundStyle(theme.caution) }
+            if coordinator.publisher?.isPublisher != true {
+                Button("Publish from this device") { confirmPublishing = true }
+                    .disabled(coordinator.publisher == nil)
+            } else {
+                Button("Stop publishing", role: .destructive) { confirmStopPublishing = true }
+            }
+            Button("Refresh calendars") { Task { _ = await coordinator.sync(context: context, window: visibleInterval ?? CalendarSyncPolicy.syncWindow(now: Date())) } }
+        }
     }
 
     private var googleSettings: some View {

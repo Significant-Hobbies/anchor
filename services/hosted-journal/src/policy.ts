@@ -417,6 +417,9 @@ export const anchorGraph: JournalGraphValidation<AnchorKind> = {
       if (record.kind === 'planBlock') {
         const prior = await live(owner, store, 'planBlock', record.id);
         const next = parsePayload({...record, kind:'planBlock'});
+        const beforeCalendar=prior?.data.integrationProtection==='calendar'||prior?.data.integrationProtection==='both';
+        const nextCalendar=next?.integrationProtection==='calendar'||next?.integrationProtection==='both';
+        if(nextCalendar&&!beforeCalendar)throw new HostedJournalError('protected_record','Use the confirmed native calendar publication operation.');
         if(next&&await isRemovedPlanID(owner,store,record.id)) {
           throw new HostedJournalError('protected_record','A removed planner entry cannot be recreated.');
         }

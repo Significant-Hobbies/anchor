@@ -263,6 +263,13 @@ public struct CalendarEventBatch: Sendable {
     public fileprivate(set) var reconnectAccounts: Set<String> = []
     fileprivate var failureReasons: [String: String] = [:]
 
+    /// Native-only snapshot of the complete selected provider fetch. No
+    /// credential or provider identifier is passed to the hosted service.
+    public func hostedSnapshot(eligibleAccountIDs: Set<String>) -> (events: [GoogleCalendarEvent], calendars: [String: Set<String>], failures: [String: String]) {
+        (events.filter { eligibleAccountIDs.contains($0.accountID) }, fetchedCalendars.filter { eligibleAccountIDs.contains($0.key) },
+         failureReasons.filter { eligibleAccountIDs.contains($0.key) })
+    }
+
     public func reconcile(
         blocks: [PlanBlockRecord], eligibleAccountIDs: Set<String>? = nil,
         removedEventKeys: Set<String> = [], now: Date
