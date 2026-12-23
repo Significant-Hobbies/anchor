@@ -26,6 +26,31 @@ struct AnchorHostedMcpConsent: Encodable {
     }
 }
 
+/// Retry only failures that can recover without changing the account, grant,
+/// epoch or durable request. Authorization and real CAS rejection stay explicit.
+struct AnchorHostedForegroundRetry {
+    private(set) var failures = 0
+    var canRetry: Bool { (1...4).contains(failures) }
+    var delay: Duration { .seconds([5, 5, 10, 20, 30, 30][min(failures, 5)]) }
+
+    mutating func recordFailure() { failures = min(failures + 1, 5) }
+    mutating func reset() { failures = 0 }
+
+    static func isTransient(_ error: any Error) -> Bool {
+        if let hosted = error as? HostedJournalError {
+            switch hosted {
+            case .networkUnavailable, .serviceUnavailable: return true
+            case .server(let code, _): return ["busy", "unavailable", "execution_unconfirmed"].contains(code)
+            default: return false
+            }
+        }
+        if let cloud = error as? CKError {
+            return [.networkUnavailable, .networkFailure, .serviceUnavailable, .requestRateLimited, .zoneBusy].contains(cloud.code)
+        }
+        return false
+    }
+}
+
 /// A signed, owner-bound local replica. The legacy iCloud ModelContainer is
 /// never used as this journal's writable store. Startup gating must finish
 /// before the ordinary app world is created.
@@ -36,6 +61,10 @@ struct AnchorHostedMcpConsent: Encodable {
     public private(set) var status: Status = .checking
     public private(set) var message = "Checking hosted Anchor access…"
     public private(set) var isBusy = false
+    public private(set) var showsSyncProgress = false
+    private var backgroundOperation = false
+    public var blocksJournalInteraction: Bool { isBusy && !backgroundOperation }
+    public var foregroundPollDelay: Duration { foregroundRetry.delay }
     public private(set) var canActivate = false
     public private(set) var stagedCount = 0
     public private(set) var snapshotCount = 0
@@ -56,6 +85,15 @@ struct AnchorHostedMcpConsent: Encodable {
     @ObservationIgnored private var quarterSuggestions: [String: GoalLink] = [:]
     @ObservationIgnored private var privateAnnotationsReady = false
     @ObservationIgnored private var refreshingQuarterAttributions = false
+    @ObservationIgnored private var waitingForExplicitOperation = false
+    private var foregroundRetry = AnchorHostedForegroundRetry()
+    @ObservationIgnored private var userRejectionNotice: String?
+    private struct RestoreRetryBinding {
+        let owner: String
+        let deviceID: String
+        var epoch: String?
+    }
+    @ObservationIgnored private var restoreRetryBinding: RestoreRetryBinding?
 
     private struct IntegrationLink: Codable, Equatable {
         let blockID: UUID
@@ -73,7 +111,7 @@ struct AnchorHostedMcpConsent: Encodable {
         var removalMarkers: [AnchorHostedOccurrenceExclusions.SourceMarker]?
     }
     private struct NativeTerminal: Codable { let epoch: String }
-    private enum WorkspaceError: Swift.Error { case sourceNotReady, missingDraft, markerMissing, privateSyncIncomplete }
+    private enum WorkspaceError: Swift.Error { case sourceNotReady, missingDraft, markerMissing, privateSyncIncomplete, previousOperationPending }
 
     public init() {}
 
@@ -217,7 +255,19 @@ struct AnchorHostedMcpConsent: Encodable {
             return
         }
         #endif
+        let token = generation
+        await operationTask?.value
+        guard token == generation, !Task.isCancelled, !isBusy else { return }
+        await restoreConnection(retry: nil)
+    }
+
+    private func restoreConnection(retry: RestoreRetryBinding?) async {
         guard !isBusy else { return }
+        if retry == nil {
+            foregroundRetry.reset()
+            restoreRetryBinding = nil
+            userRejectionNotice = nil
+        }
         // Never carry any old owner's draft references into a new account proof.
         rejectedLocalDraft = nil
         ledger = nil
@@ -225,9 +275,18 @@ struct AnchorHostedMcpConsent: Encodable {
         applier = nil
         privateSync = nil
         ownerFingerprint = nil
-        await perform { [self] in
+        container = nil
+        await perform(recoverOnTransient: true) { [self] in
             let owner = try await Self.appleOwnerFingerprint()
+            guard retry == nil || retry?.owner == owner else { throw HostedJournalError.accountMismatch }
             ownerFingerprint = owner
+            let identity = try await client.localIdentityStatus()
+            if retry != nil, identity != .enrolled { throw HostedJournalError.nativeAccessDisabled }
+            if identity == .enrolled {
+                guard let deviceID = try await client.localDeviceID(), retry == nil || retry?.deviceID == deviceID
+                else { throw HostedJournalError.nativeAccessDisabled }
+                restoreRetryBinding = .init(owner: owner, deviceID: deviceID, epoch: retry?.epoch)
+            }
             if let draft = try Self.readDraft(owner),
                 !(try await AnchorHostedAuthorityFence().exists(ownerFingerprint: owner))
             {
@@ -237,7 +296,7 @@ struct AnchorHostedMcpConsent: Encodable {
                 // Retry the exact empty marker before accepting enrollment.
                 try await AnchorHostedAuthorityFence().create(ownerFingerprint: owner)
             }
-            switch try await client.localIdentityStatus() {
+            switch identity {
             case .notEnrolled:
                 status = .needsEnrollment
                 message = "Enter the hosted Anchor enrollment code from ChatGPT."
@@ -246,6 +305,9 @@ struct AnchorHostedMcpConsent: Encodable {
                 message = "This device's hosted access is disabled. Restore access with a new enrollment."
             case .pendingEnrollment, .enrolled:
                 let current = try await client.authority()
+                guard retry?.epoch == nil || retry?.epoch == current.epoch else { throw HostedJournalError.nativeAccessDisabled }
+                if current.state == .active { restoreRetryBinding?.epoch = current.epoch }
+                else { restoreRetryBinding = nil }
                 try await open(owner: owner, current: current)
             }
         }
@@ -389,15 +451,59 @@ struct AnchorHostedMcpConsent: Encodable {
     }
 
     public func syncNow() async {
+        userRejectionNotice = nil
+        if isBusy {
+            showsSyncProgress = true
+            return
+        }
+        await runForegroundSync(background: false)
+    }
+
+    /// One quiet scheduler owns automatic checks. A transient failure leaves
+    /// the replica hidden until its same owner and signed grant are reverified.
+    public func checkHostedInForeground() async {
+        await runForegroundSync(background: true)
+    }
+
+    private func runForegroundSync(background: Bool) async {
         #if DEBUG
         if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { return }
         #endif
-        guard !isBusy, status == .ready || status == .bootstrapping else { return }
-        await perform { [self] in try await synchronizeActive(initial: status != .ready) }
+        guard !isBusy, !waitingForExplicitOperation else { return }
+        if status == .suspended, foregroundRetry.canRetry, ledger?.phase != .active, let retry = restoreRetryBinding {
+            await restoreConnection(retry: retry)
+            return
+        }
+        let recovering = status == .suspended && foregroundRetry.canRetry && ledger?.phase == .active
+        guard status == .ready || status == .bootstrapping || recovering else { return }
+        await perform(background: background && status == .ready, recoverOnTransient: true) { [self] in
+            try await synchronizeActive(initial: status != .ready)
+        }
+        guard !waitingForExplicitOperation, status == .ready else { return }
         await refreshQuarterAttributions()
     }
 
+    /// User commands issued during an automatic pass keep their exact
+    /// expected versions and wait for that pass instead of disappearing.
+    private func reserveExplicitOperation() async -> Bool {
+        guard !waitingForExplicitOperation, !Task.isCancelled, !isBusy || backgroundOperation else { return false }
+        waitingForExplicitOperation = true
+        if !isBusy { return true }
+        let token = generation
+        await operationTask?.value
+        guard generation == token, status == .ready, !isBusy, !Task.isCancelled else {
+            waitingForExplicitOperation = false
+            return false
+        }
+        // Keep the reservation until the caller finishes, including the
+        // actor hop from this await. A second automatic pass cannot win it.
+        return true
+    }
+
     public func suspend() {
+        foregroundRetry.reset()
+        restoreRetryBinding = nil
+        userRejectionNotice = nil
         privateAnnotationsReady = false
         quarterAttributionCursor = 0
         quarterInferenceBasis = nil
@@ -484,15 +590,50 @@ struct AnchorHostedMcpConsent: Encodable {
         message = "Some local changes could not be synchronized. Keep your draft and reload the current hosted journal."
     }
 
+    /// An explicit command never replaces an unresolved automatic or user
+    /// reservation. Try to settle the earlier operation before sending the
+    /// new exact command; report a blocked admission without claiming success.
+    private func settleBeforeExplicitSemantic() async throws {
+        guard let ledger else { throw WorkspaceError.missingDraft }
+        if ledger.pendingSemantic != nil || ledger.pendingCommit != nil || ledger.pendingPage != nil
+            || ledger.materializationContinuation != nil || ledger.appliedPrivateSemanticNote != nil {
+            do { try await synchronizeActive(initial: false) }
+            catch AnchorHostedReplicaLedger.LedgerError.pendingRequest { throw WorkspaceError.previousOperationPending }
+        }
+        guard ledger.pendingSemantic == nil, ledger.pendingCommit == nil, ledger.pendingPage == nil,
+            ledger.materializationContinuation == nil, ledger.appliedPrivateSemanticNote == nil else {
+            throw WorkspaceError.previousOperationPending
+        }
+    }
+
+    static func notSubmittedNotice(after detail: String) -> String {
+        let prefix = "This action was not sent."
+        return detail.hasPrefix(prefix) ? detail : "\(prefix) \(detail)"
+    }
+
+    private func reportUnsubmittedAction(after detail: String) {
+        let notice = Self.notSubmittedNotice(after: detail)
+        userRejectionNotice = notice
+        message = notice
+    }
+
     // A local semantic action always uses the same server-authoritative rules
     // as MCP and then imports its exact committed feed before exposing success.
     @discardableResult public func semantic(
         name: String, arguments: [String: Any], confirmed: Bool, privateNote: String? = nil
     ) async -> Bool {
-        guard confirmed, !isBusy, status == .ready else { return false }
+        guard confirmed, status == .ready else { return false }
+        guard await reserveExplicitOperation() else {
+            reportUnsubmittedAction(after: status == .ready ? "Anchor is verifying another operation. Try again after sync." : message)
+            return false
+        }
+        defer { waitingForExplicitOperation = false }
+        userRejectionNotice = nil
         var applied = false
-        await perform(allowRejectedAction: true) { [self] in
+        var submissionAttempted = false
+        await perform(allowRejectedAction: true, recoverOnTransient: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
+            try await settleBeforeExplicitSemantic()
             var wireArguments = arguments
             if name == "anchor_hosted_execute", let action = arguments["action"] as? String {
                 if action == "save_time_log", let privateNote, !privateNote.isEmpty {
@@ -510,12 +651,20 @@ struct AnchorHostedMcpConsent: Encodable {
                     try Task.checkCancellation()
                 }
             }
-            _ = try await replication.semantic(
-                name: name, arguments: wireArguments, confirmed: true, privateNote: privateNote)
+            let receipt: AnchorHostedReplicaLedger.SemanticReceipt
+            submissionAttempted = true
+            do {
+                receipt = try await replication.semantic(
+                    name: name, arguments: wireArguments, confirmed: true, privateNote: privateNote)
+            } catch AnchorHostedReplicaLedger.LedgerError.pendingRequest {
+                submissionAttempted = false
+                throw WorkspaceError.previousOperationPending
+            }
             applied = true
-            try await synchronizeActive(initial: false)
+            try await synchronizeActive(initial: false, through: receipt.sequence)
         }
-        if applied, status != .ready { message = "The hosted change was applied. Local synchronization is pending." }
+        if !submissionAttempted { reportUnsubmittedAction(after: message) }
+        else if applied, status != .ready { message = "The hosted change was applied. Local synchronization is pending." }
         return applied
     }
 
@@ -547,9 +696,12 @@ struct AnchorHostedMcpConsent: Encodable {
             throw HostedJournalError.serviceUnavailable
         }
         #endif
-        guard status == .ready, !isBusy, let epoch = authority?.epoch else {
+        guard status == .ready, await reserveExplicitOperation() else {
             throw HostedJournalError.serviceUnavailable
         }
+        defer { waitingForExplicitOperation = false }
+        guard let epoch = authority?.epoch else { throw HostedJournalError.serviceUnavailable }
+        let token = generation
         var arguments: [String: Any] = ["day": day, "timeZone": timeZone]
         if let habitID { arguments["habitID"] = habitID.uuidString.lowercased() }
         let input = try JSONSerialization.data(
@@ -557,7 +709,7 @@ struct AnchorHostedMcpConsent: Encodable {
             options: [.sortedKeys, .withoutEscapingSlashes])
         let data = try await client.request(.semantic, payload: input, confirmed: true)
         let result = try JSONDecoder().decode(PlannerDayResponse.self, from: data)
-        guard authority?.epoch == epoch, status == .ready, result.day == day, result.timeZone == timeZone,
+        guard generation == token, authority?.epoch == epoch, status == .ready, result.day == day, result.timeZone == timeZone,
             result.version.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
         else { throw HostedJournalError.invalidResponse }
         func fields(_ record: AnchorHostedVersionedRecord) throws -> [String: Any] {
@@ -606,17 +758,27 @@ struct AnchorHostedMcpConsent: Encodable {
     }
 
     public func materializeDay(_ day: String, timeZone: String, confirmed: Bool) async {
-        guard confirmed, !isBusy, status == .ready else { return }
-        await perform(allowRejectedAction: true) { [self] in
+        guard confirmed, status == .ready else { return }
+        guard await reserveExplicitOperation() else {
+            reportUnsubmittedAction(after: status == .ready ? "Anchor is verifying another operation. Try again after sync." : message)
+            return
+        }
+        defer { waitingForExplicitOperation = false }
+        userRejectionNotice = nil
+        var submissionAttempted = false
+        await perform(allowRejectedAction: true, recoverOnTransient: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
-            _ = try await replication.semantic(
+            try await settleBeforeExplicitSemantic()
+            submissionAttempted = true
+            let receipt = try await replication.semantic(
                 name: "anchor_hosted_execute",
                 arguments: [
                     "action": "materialize_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
                     "day": day, "timeZone": timeZone,
                 ], confirmed: true)
-            try await synchronizeActive(initial: false)
+            try await synchronizeActive(initial: false, through: receipt.sequence)
         }
+        if !submissionAttempted { reportUnsubmittedAction(after: message) }
     }
 
     public func abortMigration(confirmed: Bool) async {
@@ -653,8 +815,9 @@ struct AnchorHostedMcpConsent: Encodable {
     }
 
     public func authorizeMcp(expectedEpoch: String, expectedConsentRevision: Int64, confirmed: Bool) async {
-        guard confirmed, !isBusy, status == .ready,
-            let authority, let consent = AnchorHostedMcpConsent(authority: authority),
+        guard confirmed, status == .ready, await reserveExplicitOperation() else { return }
+        defer { waitingForExplicitOperation = false }
+        guard let authority, let consent = AnchorHostedMcpConsent(authority: authority),
             consent.epoch == expectedEpoch, consent.expectedConsentRevision == expectedConsentRevision,
             let owner = ownerFingerprint
         else { return }
@@ -685,7 +848,8 @@ struct AnchorHostedMcpConsent: Encodable {
     }
 
     public func revokeDevice(confirmed: Bool) async {
-        guard confirmed, !isBusy else { return }
+        guard confirmed, await reserveExplicitOperation() else { return }
+        defer { waitingForExplicitOperation = false }
         await perform { [self] in
             let current = try await client.authority()
             let bytes = try await client.request(
@@ -710,7 +874,9 @@ struct AnchorHostedMcpConsent: Encodable {
             ]
         }
         #endif
-        guard status == .ready, !isBusy, let owner = ownerFingerprint, let container, let ledger,
+        guard status == .ready, await reserveExplicitOperation() else { throw HostedJournalError.serviceUnavailable }
+        defer { waitingForExplicitOperation = false }
+        guard let owner = ownerFingerprint, let container, let ledger,
             try await Self.appleOwnerFingerprint() == owner, status == .ready, !isBusy, ownerFingerprint == owner,
             self.container === container
         else { throw HostedJournalError.accountMismatch }
@@ -765,7 +931,7 @@ struct AnchorHostedMcpConsent: Encodable {
     }
 
     public func setQuarterGoalAssignment(itemID: UUID, link: GoalLink?, goals: QuarterGoals) async -> Bool {
-        guard status == .ready, !isBusy, let container else { return false }
+        guard status == .ready, let container else { return false }
         do {
             guard let target = try quarterGoalItem(id: itemID) else {
                 let expected: UUID?
@@ -803,7 +969,7 @@ struct AnchorHostedMcpConsent: Encodable {
     /// No raw title, title hash, rule or note enters the request. Missing
     /// labels remain explicitly missing until a verified native refresh.
     private func refreshQuarterAttributions() async {
-        guard !refreshingQuarterAttributions, privateAnnotationsReady, status == .ready, !isBusy,
+        guard !refreshingQuarterAttributions, privateAnnotationsReady, status == .ready, !isBusy, !waitingForExplicitOperation,
             let ledger, let container, let owner = ownerFingerprint else { return }
         refreshingQuarterAttributions = true
         defer { refreshingQuarterAttributions = false }
@@ -834,6 +1000,8 @@ struct AnchorHostedMcpConsent: Encodable {
                 scanned = offset + 1
                 try Task.checkCancellation()
                 let source = sources[(quarterAttributionCursor + offset) % sources.count]
+                if !goals.isManual(source.title),
+                    try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key]) { continue }
                 let needsInference = !goals.isEmpty && goals.link(source.title) == .review && !goals.isManual(source.title)
                     && TaggingService.availability.isAvailable
                 if needsInference && quarterSuggestions[source.title] == nil {
@@ -857,15 +1025,17 @@ struct AnchorHostedMcpConsent: Encodable {
                 if Task.isCancelled { return }
             }
             quarterAttributionCursor = (quarterAttributionCursor + scanned) % sources.count
-            guard !selected.isEmpty, !Task.isCancelled, !isBusy, self.generation == token,
+            guard !selected.isEmpty, !Task.isCancelled, !isBusy, !waitingForExplicitOperation, self.generation == token,
                 status == .ready, privateAnnotationsReady, self.container === container,
                 try await Self.appleOwnerFingerprint() == owner,
-                !Task.isCancelled, !isBusy, self.generation == token, status == .ready, self.container === container,
+                !Task.isCancelled, !isBusy, !waitingForExplicitOperation, self.generation == token, status == .ready, self.container === container,
                 AnchorHostedQuarterAttributions.basis(ledger.currentRecords(kinds: ["quarterGoal", "quarterGoalPreference", "goal"])) == basis
             else { return }
+            guard !container.mainContext.hasChanges else { return }
             let current = QuarterGoals(records: try ModelContext(container).fetch(QuarterGoals.descriptor))
             guard current.privateRuleFingerprint == ledger.privateQuarterRuleFingerprint else { return }
             var mutations: [[String: Any]] = []
+            var correctingCurrentManualLabel = false
             for source in selected {
                 guard ledger.version(kind: source.kind, id: source.recordID) == source.version,
                     ledger.version(kind: "quarterActivityAttribution", id: source.key) == expectedVersions[source.key]
@@ -875,41 +1045,116 @@ struct AnchorHostedMcpConsent: Encodable {
                     source: source, basis: basis, link: link, goals: current, prior: earlier[source.key],
                     expectedVersion: expectedVersions[source.key], date: .now) {
                     mutations.append(fields)
+                    if current.isManual(source.title),
+                        try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key]) {
+                        correctingCurrentManualLabel = true
+                    }
                 }
             }
             guard !mutations.isEmpty else { return }
-            _ = await semantic(name: "anchor_hosted_execute", arguments: [
+            let arguments: [String: Any] = [
                 "action": "set_quarter_activity_attributions", "quarter": "2027Q1",
                 "requestId": UUID().uuidString.lowercased(), "confirm": true, "items": mutations,
-            ], confirmed: true)
+            ]
+            await perform(background: true, recoverOnTransient: true) { [self] in
+                guard let replication else { throw WorkspaceError.missingDraft }
+                guard let deviceID = ledger.deviceID, try await client.localDeviceID() == deviceID else {
+                    throw HostedJournalError.nativeAccessDisabled
+                }
+                if correctingCurrentManualLabel {
+                    guard let privateSync else { throw WorkspaceError.missingDraft }
+                    // Do not overwrite a live label using a superseded local
+                    // private rule during the slower private-mirror cadence.
+                    try await privateSync.sync(captureLocalEdits: true)
+                    let verifiedRules = QuarterGoals(records: try ModelContext(container).fetch(QuarterGoals.descriptor))
+                    guard verifiedRules.privateRuleFingerprint == current.privateRuleFingerprint,
+                        !container.mainContext.hasChanges else {
+                        try await synchronizeActive(initial: false)
+                        return
+                    }
+                }
+                let receipt = try await replication.automaticSemantic(.quarterAttribution, arguments: arguments,
+                    privateRuleFingerprint: current.privateRuleFingerprint)
+                // A competing replica's definitive CAS is a normal fresh-feed
+                // check, not a user's conflicting edit or a retry of that ID.
+                try await synchronizeActive(initial: false, through: receipt?.sequence ?? 0)
+            }
         } catch {
             // Normal journal access remains available; a stale or interrupted
             // derived-label refresh is retried only after the next verified sync.
         }
     }
 
-    private func synchronizeActive(initial: Bool) async throws {
+    private func synchronizeActive(initial: Bool, through minimumSequence: Int64 = 0) async throws {
         guard let replication, let ledger, let applier, let privateSync, let ownerFingerprint,
             try await Self.appleOwnerFingerprint() == ownerFingerprint
         else { throw HostedJournalError.accountMismatch }
-        privateAnnotationsReady = false
+        guard let replicaDeviceID = ledger.deviceID, try await client.localDeviceID() == replicaDeviceID else {
+            throw HostedJournalError.nativeAccessDisabled
+        }
+        let startCursor = ledger.cursor
         let current = try await replication.recover()
-        guard current.state == .active else { throw HostedJournalError.nativeAccessDisabled }
-        authority = current
+        guard current.state == .active, try await client.localDeviceID() == replicaDeviceID else { throw HostedJournalError.nativeAccessDisabled }
+        guard current.sequence >= ledger.cursor else { throw HostedJournalError.invalidResponse }
+        if authority != current { authority = current }
+        var targetSequence = max(current.sequence, minimumSequence)
+        // Text entry may keep unsaved SwiftData changes in the UI context.
+        // Never apply a network page over such a live draft.
+        if ledger.bootstrapComplete, applier.container.mainContext.hasChanges {
+            // A transient interruption may have hidden this verified replica.
+            // Let the owner finish the retained UI draft before any feed apply.
+            container = applier.container
+            status = .ready
+            foregroundRetry.reset()
+            restoreRetryBinding = nil
+            privateAnnotationsReady = false
+            message = userRejectionNotice ?? "Local edits are awaiting hosted sync."
+            return
+        }
         if initial || !ledger.bootstrapComplete {
+            showsSyncProgress = true
             status = .bootstrapping
             message = "Restoring your hosted planner and history…"
         }
-        if ledger.pendingSemantic != nil { _ = try await replication.retryPendingSemantic() }
+        if let pending = ledger.pendingSemantic {
+            if !pending.isAutomatic { showsSyncProgress = true }
+            var verifiedPrivateRuleFingerprint: String?
+            if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
+                // A possibly committed label reservation cannot be discarded
+                // or regenerated. Reverify the private rules independently,
+                // then durably require a new hosted basis if they changed.
+                privateAnnotationsReady = false
+                try await privateSync.sync(captureLocalEdits: true)
+                let rules = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
+                verifiedPrivateRuleFingerprint = rules.privateRuleFingerprint
+                guard try await client.localDeviceID() == replicaDeviceID else { throw HostedJournalError.nativeAccessDisabled }
+            }
+            do {
+                if let receipt = try await replication.retryPendingSemantic(verifiedDeviceID: replicaDeviceID,
+                    verifiedPrivateRuleFingerprint: verifiedPrivateRuleFingerprint) {
+                    targetSequence = max(targetSequence, receipt.sequence)
+                } else {
+                    let updated = try await replication.recover()
+                    targetSequence = max(targetSequence, updated.sequence)
+                    if authority != updated { authority = updated }
+                }
+            } catch let error as HostedJournalError {
+                guard !pending.isAutomatic, ledger.pendingSemantic == nil,
+                    case .server(let code, _) = error, Self.definitiveUserRejections.contains(code) else { throw error }
+                userRejectionNotice = error.localizedDescription
+            }
+        }
         var materializationBatches = 0
         while let next = ledger.materializationContinuation {
             try Task.checkCancellation()
-            _ = try await replication.semantic(
+            showsSyncProgress = true
+            let receipt = try await replication.semantic(
                 name: "anchor_hosted_execute",
                 arguments: [
                     "action": "materialize_day", "requestId": UUID().uuidString.lowercased(), "confirm": true,
                     "day": next.day, "timeZone": next.timeZone,
                 ], confirmed: true)
+            targetSequence = max(targetSequence, receipt.sequence)
             materializationBatches += 1
             guard materializationBatches <= 1000 else { throw AnchorHostedReplicaLedger.LedgerError.batchLimit }
         }
@@ -919,10 +1164,24 @@ struct AnchorHostedMcpConsent: Encodable {
         if ledger.bootstrapComplete, ledger.pendingPage == nil {
             let snapshot = try projection.snapshot(migrating: false)
             let mutations = try ledger.nativeMutations(snapshot: snapshot)
-            if !mutations.isEmpty { _ = try await replication.commit(mutations) }
+            if !mutations.isEmpty {
+                showsSyncProgress = true
+                let receipt = try await replication.commit(mutations)
+                targetSequence = max(targetSequence, receipt.sequence)
+            }
         }
-        var more: Bool
-        repeat {
+        // The authority sequence and confirmed receipt sequences are the
+        // high-water mark. An already-current replica needs no empty page;
+        // an active logical timer still needs its due-transition check.
+        var more = ledger.needsFeed(through: targetSequence)
+        var passes = 0
+        while more || ledger.cursor < targetSequence {
+            guard passes < 60 else {
+                privateAnnotationsReady = false
+                if userRejectionNotice == nil { message = "More hosted changes are awaiting sync." }
+                return
+            }
+            passes += 1
             try Task.checkCancellation()
             let expectedLocal =
                 ledger.bootstrapComplete && ledger.pendingPage == nil ? try projection.snapshot(migrating: false) : nil
@@ -932,25 +1191,34 @@ struct AnchorHostedMcpConsent: Encodable {
                 // ledger versions before reserving another incoming page.
                 let lateMutations = try ledger.nativeMutations(snapshot: expectedLocal)
                 if !lateMutations.isEmpty {
-                    _ = try await replication.commit(lateMutations)
+                    showsSyncProgress = true
+                    let receipt = try await replication.commit(lateMutations)
+                    targetSequence = max(targetSequence, receipt.sequence)
                     more = true
                     continue
                 }
             }
+            if !ledger.bootstrapComplete { showsSyncProgress = true }
             more = try await replication.pullNext(
-                validateBeforeReservation: {
-                    if let expectedLocal, try projection.snapshot(migrating: false) != expectedLocal {
-                        throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                minimumSequence: targetSequence, validateBeforeReservation: {
+                    if let expectedLocal {
+                        guard !applier.container.mainContext.hasChanges,
+                            try projection.snapshot(migrating: false) == expectedLocal else {
+                            throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                        }
                     }
                 },
                 apply: { records in
                     // A hosted tombstone may arrive before the next private mirror
                     // pass. Capture private local editions first, preserving notes
                     // even if their safe parent disappears in this atomic page.
-                    if ledger.privateBootstrapComplete { _ = try privateAnnotations.captureEdits() }
-                    try applier.apply(records)
+                    if !records.isEmpty {
+                        if records.contains(where: { $0.kind != "quarterActivityAttribution" }) { showsSyncProgress = true }
+                        if ledger.privateBootstrapComplete { _ = try privateAnnotations.captureEdits() }
+                        try applier.apply(records)
+                    }
                 })
-        } while more || ledger.cursor < current.sequence
+        }
         if let draft = ledger.appliedPrivateSemanticNote {
             try privateAnnotations.applySemanticNote(
                 draft, reviewVersionStillCurrent: ledger.isCurrentReviewReceipt(for: draft))
@@ -966,9 +1234,20 @@ struct AnchorHostedMcpConsent: Encodable {
         }
         try privateAnnotations.retainRejectedNotes(ledger.rejectedPrivateSemanticNotes)
         var privatePending = false
+        var checkedPrivate = false
         do {
-            try await privateSync.sync(captureLocalEdits: ledger.privateBootstrapComplete)
-            if !ledger.privateBootstrapComplete { try ledger.acceptPrivateBootstrapComplete() }
+            let needsPrivateCheck = try !ledger.privateBootstrapComplete || !privateAnnotationsReady || privateSync.needsCheck()
+            if needsPrivateCheck {
+                privateAnnotationsReady = false
+                try await privateSync.sync(captureLocalEdits: ledger.privateBootstrapComplete)
+                checkedPrivate = true
+                if !ledger.privateBootstrapComplete {
+                    // A fresh source/secondary replica observes the existing
+                    // private rules; this is a baseline, not a user edit.
+                    let rules = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
+                    try ledger.acceptPrivateBootstrapComplete(fingerprint: rules.privateRuleFingerprint)
+                }
+            }
         } catch {
             guard ledger.privateBootstrapComplete, !Task.isCancelled,
                 try await Self.appleOwnerFingerprint() == ownerFingerprint
@@ -989,43 +1268,51 @@ struct AnchorHostedMcpConsent: Encodable {
         if !privatePending, !pendingLocalChanges {
             let quarterGoals = QuarterGoals(records: try ModelContext(applier.container).fetch(QuarterGoals.descriptor))
             let fingerprint = quarterGoals.privateRuleFingerprint
-            if ledger.privateQuarterRuleFingerprint != fingerprint {
+            if ledger.privateRuleInvalidationPending || ledger.privateQuarterRuleFingerprint != fingerprint {
                 // A private correction changes the effective review basis
                 // without transmitting the title, rule or fingerprint. A
                 // concurrent preference edit rejects this exact CAS.
-                if quarterGoals.hasPrivateRules || ledger.privateQuarterRuleFingerprint != nil {
+                if ledger.privateRuleInvalidationPending || quarterGoals.hasPrivateRules || ledger.privateQuarterRuleFingerprint != nil {
                     do {
                         var expectedLocal = try projection.snapshot(migrating: false)
-                        let receipt = try await replication.semantic(name: "anchor_hosted_execute", arguments: [
+                        let receipt = try await replication.automaticSemantic(.privateBasisInvalidation, arguments: [
                             "action": "set_quarter_goal_review", "quarter": "2027Q1", "enabled": quarterGoals.automaticReview,
                             "requestId": UUID().uuidString.lowercased(), "confirm": true,
                             "expectedVersion": ledger.version(kind: "quarterGoalPreference", id: "automaticReview") as Any? ?? NSNull(),
-                        ], confirmed: true)
-                        guard try projection.snapshot(migrating: false) == expectedLocal else {
-                            throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
-                        }
-                        while ledger.cursor < receipt.sequence {
-                            try Task.checkCancellation()
-                            let snapshot = expectedLocal
-                            guard try ledger.nativeMutations(snapshot: snapshot).isEmpty else {
+                        ])
+                        if let receipt {
+                            guard !applier.container.mainContext.hasChanges,
+                            try projection.snapshot(migrating: false) == expectedLocal else {
                                 throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
                             }
-                            _ = try await replication.pullNext(
-                                validateBeforeReservation: {
-                                    guard try projection.snapshot(migrating: false) == snapshot else {
-                                        throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
-                                    }
-                                },
-                                apply: { rows in
-                                    _ = try privateAnnotations.captureEdits()
-                                    try applier.apply(rows)
-                                })
-                            expectedLocal = try projection.snapshot(migrating: false)
+                            while ledger.cursor < receipt.sequence {
+                                try Task.checkCancellation()
+                                let snapshot = expectedLocal
+                                guard try ledger.nativeMutations(snapshot: snapshot).isEmpty else {
+                                    throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                                }
+                                _ = try await replication.pullNext(
+                                    minimumSequence: receipt.sequence, validateBeforeReservation: {
+                                        guard !applier.container.mainContext.hasChanges,
+                                        try projection.snapshot(migrating: false) == snapshot else {
+                                            throw AnchorHostedReplicaLedger.LedgerError.pendingRequest
+                                        }
+                                    },
+                                    apply: { rows in
+                                        _ = try privateAnnotations.captureEdits()
+                                        try applier.apply(rows)
+                                    })
+                                expectedLocal = try projection.snapshot(migrating: false)
+                            }
+                            // The ordered receipt is durable. A crash before
+                            // recording this local marker merely repeats an
+                            // invalidation, never replays a user data change.
+                            try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint, through: receipt.sequence)
+                        } else {
+                            // A competing replica won the exact CAS. Retry
+                            // after a fresh feed without reporting a user conflict.
+                            privatePending = true
                         }
-                        // The ordered receipt is durable. A crash before
-                        // recording this local marker merely repeats an
-                        // invalidation, never replays a user data change.
-                        try ledger.acceptPrivateQuarterRuleFingerprint(fingerprint)
                     } catch AnchorHostedReplicaLedger.LedgerError.pendingRequest
                         where ledger.pendingPage == nil && ledger.pendingSemantic == nil
                     {
@@ -1045,15 +1332,16 @@ struct AnchorHostedMcpConsent: Encodable {
         }
         guard try await Self.appleOwnerFingerprint() == ownerFingerprint else { throw HostedJournalError.accountMismatch }
         try Task.checkCancellation()
-        privateAnnotationsReady = !privatePending && !pendingLocalChanges
-        container = applier.container
+        privateAnnotationsReady = !privatePending && !pendingLocalChanges && !ledger.privateRuleInvalidationPending
+        if container !== applier.container { container = applier.container }
         status = .ready
-        lastSync = Date()
-        if pendingLocalChanges {
-            message = "Local edits are awaiting hosted sync."
-        } else {
-            message =
-                privatePending
+        foregroundRetry.reset()
+        restoreRetryBinding = nil
+        if initial || !backgroundOperation || startCursor != ledger.cursor || checkedPrivate { lastSync = Date() }
+        if let userRejectionNotice { message = userRejectionNotice }
+        else if pendingLocalChanges { message = "Local edits are awaiting hosted sync." }
+        else {
+            message = privatePending
                 ? "Planner and history synced. Private iCloud annotations are awaiting sync." : "Hosted journal is synced."
         }
     }
@@ -1103,14 +1391,22 @@ struct AnchorHostedMcpConsent: Encodable {
         if context.hasChanges { try context.save() }
     }
 
-    private func perform(allowRejectedAction: Bool = false, _ action: @escaping @MainActor () async throws -> Void)
-        async
-    {
+    private static let definitiveUserRejections = ["conflict", "invalid_input", "protected_record", "reference_missing", "invalid_record"]
+
+    private func perform(
+        allowRejectedAction: Bool = false, background: Bool = false, recoverOnTransient: Bool = false,
+        _ action: @escaping @MainActor () async throws -> Void
+    ) async {
+        guard !isBusy else { return }
+        backgroundOperation = background
+        showsSyncProgress = !background
         isBusy = true
         let token = generation
         let task = Task { @MainActor in
             defer {
                 self.isBusy = false
+                self.showsSyncProgress = false
+                self.backgroundOperation = false
                 self.operationTask = nil
             }
             do {
@@ -1121,41 +1417,76 @@ struct AnchorHostedMcpConsent: Encodable {
                     self.status = .suspended
                 }
             } catch {
-                if token != self.generation {
-                    self.container = nil
-                    self.status = .suspended
-                    return
-                }
-                if self.ledger?.rejectedCommitCode != nil, let owner = self.ownerFingerprint,
-                    (try? await Self.appleOwnerFingerprint()) == owner, token == self.generation
-                {
-                    do {
-                        try self.exposeRejectedLocalDraft()
-                        return
-                    } catch {}
-                }
-                self.rejectedLocalDraft = nil
-                // Definitive protected/stale user actions keep the confirmed
-                // local replica visible, as opposed to ambiguous sync failures.
-                if allowRejectedAction, let error = error as? HostedJournalError, case .server(let code, _) = error,
-                    ["conflict", "invalid_input", "protected_record", "reference_missing", "invalid_record"].contains(
-                        code)
-                {
-                    self.message = error.localizedDescription
-                    return
-                }
-                self.container = nil
-                if let error = error as? HostedJournalError {
-                    self.message = error.localizedDescription
-                } else {
-                    self.message =
-                        "Hosted Anchor could not finish this step. Your source and pending changes remain preserved."
-                }
-                if self.status != .staging && self.status != .needsEnrollment { self.status = .suspended }
+                await self.handleOperationFailure(error, token: token, allowRejectedAction: allowRejectedAction,
+                    recoverOnTransient: recoverOnTransient)
             }
         }
         operationTask = task
         await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+    }
+
+    private func handleOperationFailure(
+        _ error: any Error, token: UUID, allowRejectedAction: Bool, recoverOnTransient: Bool
+    ) async {
+        guard token == generation else {
+            container = nil
+            status = .suspended
+            return
+        }
+        if ledger?.rejectedCommitCode != nil, let owner = ownerFingerprint,
+            (try? await Self.appleOwnerFingerprint()) == owner, token == generation
+        {
+            do {
+                try exposeRejectedLocalDraft()
+                foregroundRetry.reset()
+                return
+            } catch {}
+        }
+        rejectedLocalDraft = nil
+        if allowRejectedAction, error as? WorkspaceError == .previousOperationPending {
+            reportUnsubmittedAction(after: "Anchor is verifying an earlier change. Try again after sync.")
+            return
+        }
+        // A committed local edit during a quiet network read supersedes the
+        // unreserved page. Preserve the draft and try its exact CAS next pass.
+        if recoverOnTransient, error as? AnchorHostedReplicaLedger.LedgerError == .pendingRequest,
+            status == .ready, let ledger, ledger.pendingPage == nil,
+            ledger.pendingSemantic == nil || ledger.pendingSemantic?.isAutomatic == true,
+            let owner = ownerFingerprint, authority?.epoch == ledger.epoch, authority?.nativeAllowed == true,
+            (try? await Self.appleOwnerFingerprint()) == owner, let deviceID = ledger.deviceID,
+            (try? await client.localDeviceID()) == deviceID, token == generation, !Task.isCancelled
+        {
+            privateAnnotationsReady = false
+            message = userRejectionNotice ?? "Local edits are awaiting hosted sync."
+            return
+        }
+        guard token == generation else { return }
+        if allowRejectedAction, let hosted = error as? HostedJournalError, case .server(let code, _) = hosted,
+            Self.definitiveUserRejections.contains(code)
+        {
+            userRejectionNotice = hosted.localizedDescription
+            message = hosted.localizedDescription
+            return
+        }
+        if recoverOnTransient, token == generation, !Task.isCancelled,
+            (ledger?.phase == .active || restoreRetryBinding != nil),
+            AnchorHostedForegroundRetry.isTransient(error)
+        {
+            foregroundRetry.recordFailure()
+        } else {
+            foregroundRetry.reset()
+            restoreRetryBinding = nil
+        }
+        privateAnnotationsReady = false
+        container = nil
+        if foregroundRetry.canRetry {
+            message = "Hosted sync was interrupted. Automatically verifying this device again."
+        } else if let hosted = error as? HostedJournalError {
+            message = hosted.localizedDescription
+        } else {
+            message = "Hosted Anchor could not finish this step. Your source and pending changes remain preserved."
+        }
+        if status != .staging && status != .needsEnrollment { status = .suspended }
     }
 
     private static func readDraft(_ owner: String) throws -> SourceDraft? {

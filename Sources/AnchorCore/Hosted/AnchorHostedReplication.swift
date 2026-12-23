@@ -83,18 +83,41 @@ extension HostedJournalClient: AnchorHostedTransport {}
         try begin()
         defer { busy = false }
         let reservation = try ledger.reserveSemantic(name: name, arguments: arguments, privateNote: privateNote)
+        guard let receipt = try await sendSemantic(reservation) else {
+            throw HostedJournalError.server(code: "conflict", status: 409)
+        }
+        return receipt
+    }
+
+    /// Automatic labels and private-basis invalidation have no user draft.
+    /// Only a definitive stale CAS may be quietly retired; interrupted
+    /// requests retain the exact durable bytes and must replay first.
+    func automaticSemantic(
+        _ automatic: AnchorHostedReplicaLedger.AutomaticSemantic, arguments: [String: Any], privateRuleFingerprint: String? = nil
+    ) async throws -> AnchorHostedReplicaLedger.SemanticReceipt? {
+        try begin()
+        defer { busy = false }
+        let reservation = try ledger.reserveSemantic(name: "anchor_hosted_execute", arguments: arguments,
+            automatic: automatic, privateRuleFingerprint: privateRuleFingerprint)
         return try await sendSemantic(reservation)
     }
 
-    func retryPendingSemantic() async throws -> AnchorHostedReplicaLedger.SemanticReceipt? {
+    func retryPendingSemantic(verifiedDeviceID: String? = nil, verifiedPrivateRuleFingerprint: String? = nil)
+        async throws -> AnchorHostedReplicaLedger.SemanticReceipt?
+    {
         try begin()
         defer { busy = false }
         guard let pending = ledger.pendingSemantic else { return nil }
+        if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
+            guard ledger.deviceID == nil || verifiedDeviceID == ledger.deviceID,
+                let verifiedPrivateRuleFingerprint else { throw HostedJournalError.accountMismatch }
+            try ledger.reconcilePendingAttributionRules(verifiedFingerprint: verifiedPrivateRuleFingerprint)
+        }
         return try await sendSemantic(pending)
     }
 
     private func sendSemantic(_ pending: AnchorHostedReplicaLedger.SemanticRequest) async throws
-        -> AnchorHostedReplicaLedger.SemanticReceipt
+        -> AnchorHostedReplicaLedger.SemanticReceipt?
     {
         do {
             let bytes = try await transport.request(.semantic, payload: pending.bytes, confirmed: true)
@@ -109,6 +132,7 @@ extension HostedJournalClient: AnchorHostedTransport {}
                 // These are definitive product rejections, distinct from an
                 // interrupted transport or changed consent after a possible commit.
                 try ledger.rejectSemantic(requestID: pending.requestId)
+                if pending.isAutomatic, code == "conflict" || code == "reference_missing" { return nil }
             }
             throw error
         }
@@ -118,7 +142,8 @@ extension HostedJournalClient: AnchorHostedTransport {}
     /// another page. The supplied applier must be idempotent and commit the
     /// complete page atomically to the local-only replica before returning.
     func pullNext(
-        validateBeforeReservation: () throws -> Void = {}, apply: ([AnchorHostedVersionedRecord]) throws -> Void
+        minimumSequence: Int64? = nil, validateBeforeReservation: () throws -> Void = {},
+        apply: ([AnchorHostedVersionedRecord]) throws -> Void
     ) async throws -> Bool {
         try begin()
         defer { busy = false }
@@ -132,9 +157,15 @@ extension HostedJournalClient: AnchorHostedTransport {}
             page = pending
         } else {
             page = try await request(.changes, ChangeRequest(epoch: ledger.epoch, cursor: ledger.cursor, limit: 20))
+            guard page.hasMore || minimumSequence.map({ page.nextCursor >= $0 }) != false else {
+                throw AnchorHostedReplicaLedger.LedgerError.inconsistentReceipt
+            }
             // Do not reserve an import that would overwrite a newly committed
             // local draft. MainActor validation and reservation are synchronous.
             try validateBeforeReservation()
+            if ledger.bootstrapComplete, page.changes.isEmpty, !page.hasMore, page.nextCursor == ledger.cursor {
+                return false
+            }
         }
         try ledger.reservePage(page)
         if !ledger.bootstrapComplete {

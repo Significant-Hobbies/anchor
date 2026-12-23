@@ -53,8 +53,8 @@ public struct AnchorHostedWorkspaceView: View {
             guard scenePhase == .active else { return }
             if workspace.status != .ready { await workspace.restore() }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
-                if !Task.isCancelled, workspace.status == .ready { await workspace.syncNow() }
+                do { try await Task.sleep(for: workspace.foregroundPollDelay) } catch { return }
+                if !Task.isCancelled { await workspace.checkHostedInForeground() }
             }
         }.onChange(of: scenePhase) { _, phase in if phase == .background { workspace.suspend() } }.onReceive(
             NotificationCenter.default.publisher(for: .CKAccountChanged)
@@ -213,7 +213,7 @@ private struct HostedJournalContent: View {
                     Text(workspace.message).font(.caption).foregroundStyle(theme.textSecondary)
                 }
                 Spacer()
-                if workspace.isBusy { ProgressView().controlSize(.small) }
+                if workspace.showsSyncProgress { ProgressView().controlSize(.small) }
                 Button {
                     Task { await workspace.syncNow() }
                 } label: {
@@ -225,7 +225,7 @@ private struct HostedJournalContent: View {
                     Button("Private note history") { showPrivateHistory = true }
                     Button("Apple Reminders") { showReminders = true }.disabled(remindersAccountSuspended)
                     if workspace.authority?.mcpAllowed == false {
-                        Button("Authorize ChatGPT access", action: onAuthorizeMcp).disabled(workspace.isBusy)
+                        Button("Authorize ChatGPT access", action: onAuthorizeMcp).disabled(workspace.blocksJournalInteraction)
                     }
                     Button("Revoke this device", role: .destructive, action: onRevoke)
                 } label: {
@@ -243,7 +243,7 @@ private struct HostedJournalContent: View {
                 case .history: AnalyticsScreen()
                 case .goals: GoalsScreen()
                 }
-            }.disabled(workspace.isBusy)
+            }.disabled(workspace.blocksJournalInteraction)
         }.environment(\.quarterGoals, QuarterGoals(records: quarterRecords))
             .environment(\.goalSuggestions, goalSuggestions)
             .environment(\.hostedGoalsWorkspace, workspace)
@@ -569,7 +569,7 @@ private struct HostedDistractionEditor: View {
             }.navigationTitle("Capture a distraction").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(returnToFocus ? "Park" : "Capture and end") { save() }.disabled(workspace.isBusy)
+                    Button(returnToFocus ? "Park" : "Capture and end") { save() }.disabled(workspace.blocksJournalInteraction)
                 }
             }
         }.frame(minWidth: 320, minHeight: 400)
@@ -998,12 +998,12 @@ private struct HostedPlanEditor: View {
                         Text($0.name).tag(Optional($0.id))
                     }
                 }
-                if !workspace.isBusy { Text(workspace.message).font(.caption).foregroundStyle(.secondary) }
+                if !workspace.blocksJournalInteraction { Text(workspace.message).font(.caption).foregroundStyle(.secondary) }
             }.navigationTitle(draft.existing ? "Edit block" : "New block").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(
-                        draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.isBusy)
+                        draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.blocksJournalInteraction)
                 }
             }
         }.frame(minWidth: 320, minHeight: 360)
@@ -1096,7 +1096,7 @@ private struct HostedTimeEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(
-                        workspace.isBusy || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        workspace.blocksJournalInteraction || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || (!draft.ongoing && draft.end <= draft.start))
                 }
             }
@@ -1216,7 +1216,7 @@ private struct HostedTemplateEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(
-                        workspace.isBusy || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        workspace.blocksJournalInteraction || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }.frame(minWidth: 320, minHeight: 440)
@@ -1290,7 +1290,7 @@ private struct HostedHabitPlacementEditor: View {
                                 dismiss()
                             }
                         }
-                    }.disabled(workspace.isBusy)
+                    }.disabled(workspace.blocksJournalInteraction)
                 }
             }
         }.frame(minWidth: 320, minHeight: 260)
@@ -1333,7 +1333,7 @@ private struct HostedDayConfirmationEditor: View {
                                 dismiss()
                             }
                         }
-                    }.disabled(workspace.isBusy)
+                    }.disabled(workspace.blocksJournalInteraction)
                 }
             }
         }.frame(minWidth: 320, minHeight: 260)
@@ -1366,7 +1366,7 @@ private struct HostedCopyDayEditor: View {
                                 dismiss()
                             }
                         }
-                    }.disabled(workspace.isBusy || Calendar.current.isDate(source, inSameDayAs: target))
+                    }.disabled(workspace.blocksJournalInteraction || Calendar.current.isDate(source, inSameDayAs: target))
                 }
             }
         }.frame(minWidth: 320, minHeight: 260).onAppear {
