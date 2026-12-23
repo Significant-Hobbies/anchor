@@ -97,7 +97,8 @@ extension HostedJournalClient: AnchorHostedTransport {}
     ) async throws -> AnchorHostedReplicaLedger.SemanticReceipt? {
         try begin()
         defer { busy = false }
-        let reservation = try ledger.reserveSemantic(name: "anchor_hosted_execute", arguments: arguments,
+        let name = automatic == .calendarPublication ? automatic.rawValue : "anchor_hosted_execute"
+        let reservation = try ledger.reserveSemantic(name: name, arguments: arguments,
             automatic: automatic, privateRuleFingerprint: privateRuleFingerprint)
         return try await sendSemantic(reservation)
     }
@@ -108,7 +109,10 @@ extension HostedJournalClient: AnchorHostedTransport {}
         try begin()
         defer { busy = false }
         guard let pending = ledger.pendingSemantic else { return nil }
-        if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
+        if pending.automatic == .calendarPublication, let boundDevice = ledger.deviceID, verifiedDeviceID != boundDevice {
+            throw HostedJournalError.accountMismatch
+        }
+        if pending.isAutomatic, pending.automatic != .privateBasisInvalidation, pending.automatic != .calendarPublication {
             guard ledger.deviceID == nil || verifiedDeviceID == ledger.deviceID,
                 let verifiedPrivateRuleFingerprint else { throw HostedJournalError.accountMismatch }
             try ledger.reconcilePendingAttributionRules(verifiedFingerprint: verifiedPrivateRuleFingerprint)
@@ -132,7 +136,7 @@ extension HostedJournalClient: AnchorHostedTransport {}
                 // These are definitive product rejections, distinct from an
                 // interrupted transport or changed consent after a possible commit.
                 try ledger.rejectSemantic(requestID: pending.requestId)
-                if pending.isAutomatic, code == "conflict" || code == "reference_missing" { return nil }
+                if pending.automatic == .calendarPublication || pending.isAutomatic && (code == "conflict" || code == "reference_missing") { return nil }
             }
             throw error
         }

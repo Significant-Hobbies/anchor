@@ -171,6 +171,35 @@ import Testing
         #expect(ledger.pendingSemantic == nil)
     }
 
+    @Test func calendarPublisherRetryKeepsExactBytesAndQuietlyRetiresDefinitiveStaleGrant() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let epoch = UUID().uuidString.lowercased(), owner = String(repeating: "a", count: 64)
+        let url = root.appending(path: "ledger.json")
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let empty = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(empty)
+        try ledger.acceptBootstrapPage(empty)
+        try ledger.acceptBootstrapApplied()
+        let transport = Transport(current: try authority(epoch: epoch), replies: [.lost, .rejected])
+        var engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        let arguments: [String: Any] = ["requestId": UUID().uuidString.lowercased(), "confirm": true,
+            "publisherRevision": UUID().uuidString.lowercased(), "mappingFingerprint": String(repeating: "c", count: 64),
+            "operations": [], "mappedBlockCount": 0, "mappedBlockDigest": String(repeating: "d", count: 64)]
+        do {
+            _ = try await engine.automaticSemantic(.calendarPublication, arguments: arguments)
+            Issue.record("Expected interrupted Calendar request")
+        } catch { #expect(ledger.pendingSemantic?.isAutomatic == true) }
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        #expect(ledger.pendingSemantic?.name == "anchor_hosted_calendar_apply")
+        #expect(try await engine.retryPendingSemantic() == nil)
+        #expect(ledger.pendingSemantic == nil)
+        #expect(!ledger.privateRuleInvalidationPending)
+        let requests = await transport.requests()
+        #expect(requests.count == 2 && requests.first == requests.last)
+    }
+
     @Test func staleSuccessfulAttributionReplayRequiresFreshRulesAndAppliedBasisReceipt() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

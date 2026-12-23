@@ -74,6 +74,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
     enum AutomaticSemantic: String, Codable {
         case quarterAttribution = "set_quarter_activity_attributions"
         case privateBasisInvalidation = "set_quarter_goal_review"
+        case calendarPublication = "anchor_hosted_calendar_apply"
     }
     struct SemanticRequest: Codable, Equatable {
         let name: String
@@ -88,6 +89,7 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         /// Older builds reserved the native-only attribution action without
         /// a provenance field. Its signed bytes still identify that action.
         var isAutomatic: Bool {
+            if automatic == .calendarPublication { return name == AutomaticSemantic.calendarPublication.rawValue && privateSemanticNote == nil }
             guard name == "anchor_hosted_execute", privateSemanticNote == nil,
                 let wire = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                 let args = wire["arguments"] as? [String: Any], let action = args["action"] as? String
@@ -426,8 +428,9 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
             arguments["epoch"] == nil
         else { throw LedgerError.inconsistentReceipt }
         if let automatic {
-            guard name == "anchor_hosted_execute", arguments["action"] as? String == automatic.rawValue,
-                privateNote == nil else { throw LedgerError.inconsistentReceipt }
+            let matches = automatic == .calendarPublication ? name == automatic.rawValue :
+                name == "anchor_hosted_execute" && arguments["action"] as? String == automatic.rawValue
+            guard matches, privateNote == nil else { throw LedgerError.inconsistentReceipt }
         }
         if let privateRuleFingerprint {
             guard automatic == .quarterAttribution,

@@ -105,6 +105,15 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
     @Published public private(set) var publisherMessage: String?
     @Published public private(set) var previews: [GoogleCalendarEvent] = []
     private var previewBySource: [String: [GoogleCalendarEvent]] = [:]
+    private var hostedRefreshGeneration = UUID()
+    public func clearHostedPreview() {
+        guard isHosted else { return }
+        hostedRefreshGeneration = UUID()
+        previewBySource = [:]
+        previews = []
+        publisher = nil
+        publisherMessage = nil
+    }
     public var isHosted: Bool { hostedWorkspace != nil }
 
     public convenience init(hosted workspace: AnchorHostedNativeWorkspace) {
@@ -203,6 +212,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         loadAppleSelection()
         guard let selection = appleSelection, !Task.isCancelled else { return nil }
         let revision = appleRevision
+        let hostedGeneration = hostedRefreshGeneration
         let batch: AppleCalendarBatch
         do {
             batch = try await appleStore.read(selection: selection, window: window)
@@ -215,7 +225,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
             return selection.isEmpty ? nil : appleStatus
         }
         loadAppleSelection()
-        guard appleRevision == revision, !Task.isCancelled else { return nil }
+        guard appleRevision == revision, hostedGeneration == hostedRefreshGeneration, !Task.isCancelled else { return nil }
         if appleChoices != batch.choices { appleChoices = batch.choices }
         guard !batch.fetched.isEmpty else {
             appleStatus = batch.choices.isEmpty ? "No calendars available on this device." :
@@ -236,7 +246,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
                     availableAppleCalendars: Set(batch.choices.map(\.id)), isCurrent: { [weak self] in
                         guard let self else { return false }
                         self.loadAppleSelection()
-                        return self.appleRevision == revision && !Task.isCancelled
+                        return self.appleRevision == revision && self.hostedRefreshGeneration == hostedGeneration && !Task.isCancelled
                     })
                 appleStatus = shared ? "Shared calendar refreshed." : "Preview on this device."
                 return nil
@@ -458,6 +468,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         guard !Task.isCancelled else { return nil }
 
         let requested = accounts.filter { !$0.selectedCalendarIDs.isEmpty }
+        let hostedGeneration = hostedRefreshGeneration
         var syncAccounts: [CalendarSyncAccount] = []
         var expiredAccess: Set<String> = []
         var accessFailures: [String: String] = [:]
@@ -476,7 +487,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         }
 
         let batch = await service.fetch(accounts: syncAccounts, window: window)
-        guard !Task.isCancelled else { return nil }
+        guard hostedGeneration == hostedRefreshGeneration, !Task.isCancelled else { return nil }
         let eligible = Set(requested.filter { accounts.contains($0) }.map(\.id))
         reconnectAccounts = expiredAccess.union(batch.reconnectAccounts).intersection(eligible)
         guard !eligible.isEmpty else { return nil }
@@ -489,7 +500,7 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
                 let shared = try await workspace.reconcileHostedCalendar(events: snapshot.events, fetchedCalendars: snapshot.calendars,
                     window: window, isCurrent: { [weak self] in
                         guard let self else { return false }
-                        return requested.filter { eligible.contains($0.id) }.allSatisfy(self.accounts.contains) && !Task.isCancelled
+                        return self.hostedRefreshGeneration == hostedGeneration && requested.filter { eligible.contains($0.id) }.allSatisfy(self.accounts.contains) && !Task.isCancelled
                     })
                 status = shared ? "Shared calendars refreshed." : "Preview on this device."
                 if !accessFailures.isEmpty || !snapshot.failures.isEmpty { return syncFailure("Some calendars are unavailable. Previous shared entries were kept.") }

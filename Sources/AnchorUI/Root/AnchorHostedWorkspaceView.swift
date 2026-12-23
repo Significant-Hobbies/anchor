@@ -303,7 +303,7 @@ private struct HostedJournalContent: View {
         }.onChange(of: remindersEnabled) { _, enabled in
             if !enabled { remindersCoordinator.clearStatus() }
         }.onChange(of: scenePhase) { _, phase in
-            if phase == .background { remindersCoordinator.clearStatus() }
+            if phase == .background { remindersCoordinator.clearStatus(); calendar.clearHostedPreview() }
         }.onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)
             .debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
             if scenePhase == .active { remindersRefreshRevision = UUID() }
@@ -312,6 +312,7 @@ private struct HostedJournalContent: View {
         }.onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
             remindersAccountSuspended = true
             remindersCoordinator.clearStatus()
+            calendar.clearHostedPreview()
         }.onChange(of: workspace.lastSync) { _, _ in
             // A currently verified owner has completed a fresh hosted pass.
             // This also handles an account notification that reopens in place.
@@ -319,7 +320,7 @@ private struct HostedJournalContent: View {
                 remindersAccountSuspended = false
                 remindersRefreshRevision = UUID()
             }
-        }.onDisappear { remindersCoordinator.clearStatus() }
+        }.onDisappear { remindersCoordinator.clearStatus(); calendar.clearHostedPreview() }
     }
 
     private struct ReminderRefreshTrigger: Equatable {

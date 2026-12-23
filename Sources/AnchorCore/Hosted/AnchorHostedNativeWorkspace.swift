@@ -1045,11 +1045,10 @@ struct AnchorHostedForegroundRetry {
     /// signed identity must recover the original encrypted map; no title or
     /// time matching is used to claim migrated provider identities.
     public func claimCalendarPublisher(confirmed: Bool) async throws -> CalendarPublisherStatus {
-        guard confirmed, !isBusy, status == .ready else { throw HostedJournalError.confirmationRequired }
+        guard confirmed, status == .ready else { throw HostedJournalError.confirmationRequired }
         await syncNow()
-        guard !isBusy, status == .ready else { throw HostedJournalError.serviceUnavailable }
-        isBusy = true
-        defer { isBusy = false }
+        guard await reserveExplicitOperation() else { throw HostedJournalError.serviceUnavailable }
+        defer { waitingForExplicitOperation = false }
         let token = generation
         let installation = try AnchorHostedCalendarMapping.installationIdentity()
         let current = try await calendarPublisherStatus()
@@ -1072,9 +1071,9 @@ struct AnchorHostedForegroundRetry {
     }
 
     public func releaseCalendarPublisher(confirmed: Bool) async throws -> CalendarPublisherStatus {
-        guard confirmed, !isBusy, status == .ready else { throw HostedJournalError.confirmationRequired }
-        isBusy = true
-        defer { isBusy = false }
+        guard confirmed, status == .ready else { throw HostedJournalError.confirmationRequired }
+        guard await reserveExplicitOperation() else { throw HostedJournalError.serviceUnavailable }
+        defer { waitingForExplicitOperation = false }
         let current = try await calendarPublisherStatus()
         guard current.isPublisher, let revision = current.publisherRevision, let fingerprint = current.mappingFingerprint else { return current }
         return try await calendarRequest("anchor_hosted_calendar_release", ["requestId": UUID().uuidString.lowercased(),
@@ -1086,14 +1085,45 @@ struct AnchorHostedForegroundRetry {
     public func reconcileHostedCalendar(events: [GoogleCalendarEvent], fetchedCalendars: [String: Set<String>],
                                         window: DateInterval, availableAppleCalendars: Set<String>? = nil,
                                         isCurrent: @escaping @MainActor () -> Bool) async throws -> Bool {
-        guard !isBusy, status == .ready, isCurrent() else { return false }
-        await syncNow()
-        guard !isBusy, status == .ready, isCurrent(), let ledger, let container, let privateSync else { return false }
-        isBusy = true
-        defer { isBusy = false }
+        guard !isBusy, !waitingForExplicitOperation, status == .ready, isCurrent() else { return false }
+        await runForegroundSync(background: true)
+        guard !isBusy, !waitingForExplicitOperation, status == .ready, isCurrent() else { return false }
+        var published = false
+        var preparationError: (any Error)?
+        await perform(background: true, recoverOnTransient: true) { [self] in
+            guard let replication else { return }
+            let prepared: CalendarPreparation
+            do {
+                prepared = try await prepareCalendarBatch(events: events, fetchedCalendars: fetchedCalendars,
+                    window: window, availableAppleCalendars: availableAppleCalendars, isCurrent: isCurrent)
+            } catch {
+                preparationError = error
+                return
+            }
+            switch prepared {
+            case .preview: return
+            case .complete: published = true
+            case .mutation(let arguments):
+                guard isCurrent(), !waitingForExplicitOperation, status == .ready, container?.mainContext.hasChanges == false else { return }
+                let receipt = try await replication.automaticSemantic(.calendarPublication, arguments: arguments)
+                published = receipt != nil
+                try await synchronizeActive(initial: false, through: receipt?.sequence ?? 0)
+            }
+        }
+        if let preparationError { throw preparationError }
+        return published
+    }
+
+    private enum CalendarPreparation { case preview, complete, mutation([String: Any]) }
+
+    private func prepareCalendarBatch(events: [GoogleCalendarEvent], fetchedCalendars: [String: Set<String>],
+                                      window: DateInterval, availableAppleCalendars: Set<String>?,
+                                      isCurrent: @escaping @MainActor () -> Bool) async throws -> CalendarPreparation {
+        guard status == .ready, isCurrent(), let ledger, let container, let privateSync else { return .preview }
+        let token = generation
         let installation = try AnchorHostedCalendarMapping.installationIdentity()
         let publisher = try await calendarPublisherStatus()
-        guard publisher.isPublisher, let revision = publisher.publisherRevision else { return false }
+        guard publisher.isPublisher, let revision = publisher.publisherRevision else { return .preview }
         guard let epoch = authority?.epoch, let ownerFingerprint else { throw HostedJournalError.accountMismatch }
         let map = try await calendarMapping(publisher, installation: installation, createIfAbsent: false)
         let rows = try calendarRows()
@@ -1209,9 +1239,9 @@ struct AnchorHostedForegroundRetry {
                 "plannedStart": AnchorNativeRecords.date(event.start),
                 "plannedSeconds": max(60, Int(event.end.timeIntervalSince(event.start)))]])
         }
-        guard !operationGroups.isEmpty else { return true }
+        guard !operationGroups.isEmpty else { return .complete }
         guard isCurrent(), status == .ready, authority?.epoch == epoch,
-              try await Self.appleOwnerFingerprint() == ownerFingerprint else { return false }
+              try await Self.appleOwnerFingerprint() == ownerFingerprint, token == generation else { return .preview }
         // Only the first bounded batch is transferred. Subsequent foreground
         // refreshes re-plan against new exact versions, never a stale list.
         var batch: [[String: Any]] = []
@@ -1221,13 +1251,19 @@ struct AnchorHostedForegroundRetry {
         }
         let ids = Set(batch.compactMap { $0["id"] as? String })
         let annotations = AnchorPrivateAnnotations(container: container)
-        try annotations.retain(try newLinks.filter { ids.contains($0.blockID.uuidString.lowercased()) }.map(map.linkRevision))
-        try await privateSync.sync(captureLocalEdits: true)
-        guard isCurrent(), status == .ready, authority?.epoch == epoch else { return false }
-        isBusy = false
-        return await semantic(name: "anchor_hosted_calendar_apply", arguments: ["requestId": UUID().uuidString.lowercased(),
+        let reservedLinks = try newLinks.filter { ids.contains($0.blockID.uuidString.lowercased()) }.map(map.linkRevision)
+        if !reservedLinks.isEmpty {
+            try annotations.retain(reservedLinks)
+            do { try await privateSync.sync(captureLocalEdits: true) }
+            catch { privateAnnotationsReady = false; throw error }
+        }
+        // Existing reserved links may come from a failed private upload. A
+        // successful foreground private sync is required before any request.
+        guard isCurrent(), status == .ready, authority?.epoch == epoch, token == generation,
+              privateAnnotationsReady, !Task.isCancelled else { return .preview }
+        return .mutation(["requestId": UUID().uuidString.lowercased(),
             "confirm": true, "publisherRevision": revision, "mappingFingerprint": map.fingerprint,
-            "mappedBlockCount": publisher.calendarBlockCount, "mappedBlockDigest": publisher.calendarBlockDigest, "operations": batch], confirmed: true)
+            "mappedBlockCount": publisher.calendarBlockCount, "mappedBlockDigest": publisher.calendarBlockDigest, "operations": batch])
     }
 
     /// Hide only provider events with an exact current private mapping to a
@@ -1421,7 +1457,7 @@ struct AnchorHostedForegroundRetry {
         if let pending = ledger.pendingSemantic {
             if !pending.isAutomatic { showsSyncProgress = true }
             var verifiedPrivateRuleFingerprint: String?
-            if pending.isAutomatic, pending.automatic != .privateBasisInvalidation {
+            if pending.isAutomatic, pending.automatic != .privateBasisInvalidation, pending.automatic != .calendarPublication {
                 // A possibly committed label reservation cannot be discarded
                 // or regenerated. Reverify the private rules independently,
                 // then durably require a new hosted basis if they changed.
