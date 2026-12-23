@@ -322,12 +322,27 @@ import Testing
         #expect(AnchorHostedNativeWorkspace.notSubmittedNotice(after: notice) == notice)
     }
 
+    @Test func delayedRefreshRequiresCurrentGrantAndMatchingReplica() throws {
+        let epoch = UUID().uuidString.lowercased()
+        let grant = try authority(epoch: epoch)
+        var retry = AnchorHostedForegroundRetry()
+        retry.recordFailure()
+        #expect(retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
+        #expect(!retry.verifiesActiveReplica(grant, epoch: UUID().uuidString.lowercased(), cursor: 2))
+        #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 3))
+        for _ in 0..<4 { retry.recordFailure() }
+        #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
+    }
+
     @Test func transientRetryBudgetNeverRetriesAuthorizationOrRealConflict() {
         var retry = AnchorHostedForegroundRetry()
         #expect(!retry.canRetry)
         #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.networkUnavailable))
         #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.server(code: "busy", status: 409)))
-        for error in [HostedJournalError.accountMismatch, .nativeAccessDisabled,
+        #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.identity(.operationInProgress)))
+        #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.identity(.busy)))
+        #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.invalidResponse))
+        for error in [HostedJournalError.accountMismatch, .nativeAccessDisabled, .identity(.deviceNotAuthorized), .identity(.accountMismatch),
                       .server(code: "consent_changed", status: 409), .server(code: "conflict", status: 409)] {
             #expect(!AnchorHostedForegroundRetry.isTransient(error))
         }
