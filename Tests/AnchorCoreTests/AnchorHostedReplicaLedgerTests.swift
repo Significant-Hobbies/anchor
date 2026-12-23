@@ -13,6 +13,21 @@ import Testing
         FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "replica.json")
     }
 
+    @Test func privateBootstrapPersistsObservedRuleBaselineAtomically() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        var ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let page = AnchorHostedReplicaPage(changes: [], nextCursor: 0, hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptBootstrapPage(page)
+        try ledger.acceptBootstrapApplied()
+        try ledger.acceptPrivateBootstrapComplete(fingerprint: "fixture-private-baseline")
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(ledger.privateBootstrapComplete)
+        #expect(ledger.privateQuarterRuleFingerprint == "fixture-private-baseline")
+    }
+
     @Test func opensPreRecoveryLedgerWithExactPendingCommit() throws {
         let url = fixtureURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

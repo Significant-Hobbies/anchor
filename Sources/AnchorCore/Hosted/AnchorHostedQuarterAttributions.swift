@@ -58,23 +58,38 @@ import Foundation
         return result.sorted { ($0.modifiedAt, $0.key) > ($1.modifiedAt, $1.key) }
     }
 
+    /// A current label is already authoritative for this exact source and
+    /// basis. Devices can have different on-device inference capabilities;
+    /// never alternate their guesses until the source or basis changes.
+    static func isCurrent(source: Source, basis: String, prior: AnchorHostedVersionedRecord?) throws -> Bool {
+        guard let payload = prior?.payload else { return false }
+        guard let previous = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+        else { throw AnchorHostedProjection.Error.invalidSource }
+        return previous["sourceKind"] as? String == source.kind && previous["sourceID"] as? String == source.id
+            && previous["sourceVersion"] as? String == source.version && previous["basisVersion"] as? String == basis
+    }
+
     static func mutation(
         source: Source, basis: String, link: GoalLink, goals: QuarterGoals, prior: AnchorHostedVersionedRecord?,
         expectedVersion: String?, date: Date
     ) throws -> [String: Any]? {
-        var fields = AnchorHostedQuarterGoals.linkFields(link, goals: goals)
+        let effectiveLink = goals.isManual(source.title) ? goals.link(source.title) : link
+        var fields = AnchorHostedQuarterGoals.linkFields(effectiveLink, goals: goals)
+        if try isCurrent(source: source, basis: basis, prior: prior) {
+            // Only a deterministic, explicitly remembered private title rule
+            // may correct a current label. Competing inference guesses never
+            // overwrite a current label for the same source and basis.
+            guard goals.isManual(source.title), let payload = prior?.payload,
+                let previous = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+            else { return nil }
+            if fields.allSatisfy({ key, value in
+                guard let old = previous[key] else { return false }
+                return NSDictionary(dictionary: [key: old]) == NSDictionary(dictionary: [key: value])
+            }) { return nil }
+        }
         fields.merge([
             "sourceKind": source.kind, "sourceID": source.id, "sourceVersion": source.version, "basisVersion": basis,
         ]) { current, _ in current }
-        if let payload = prior?.payload,
-            let previous = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
-            fields.allSatisfy({ key, value in
-                guard let old = previous[key] else { return false }
-                return NSDictionary(dictionary: [key: old]) == NSDictionary(dictionary: [key: value])
-            })
-        {
-            return nil
-        }
         fields["derivedAt"] = AnchorNativeRecords.date(date)
         fields["expectedVersion"] = expectedVersion as Any? ?? NSNull()
         return fields

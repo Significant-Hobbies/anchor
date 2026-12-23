@@ -203,6 +203,39 @@ import Testing
         #expect(try annotations.revisions().count == count)
     }
 
+    @Test func twoDifferentDeviceInferencesDoNotRewriteCurrentAttribution() throws {
+        let version = UUID().uuidString.lowercased(), id = UUID().uuidString.lowercased()
+        let basis = String(repeating: "a", count: 64)
+        let source = AnchorHostedQuarterAttributions.Source(kind: "focusSession", id: id, recordID: id,
+            version: version, title: "Synthetic activity", modifiedAt: 0)
+        let candidate = try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .review, goals: QuarterGoals(), prior: nil, expectedVersion: nil, date: .now)
+        var fields = try #require(candidate)
+        fields.removeValue(forKey: "expectedVersion")
+        let record = AnchorHostedVersionedRecord(kind: "quarterActivityAttribution", id: source.key,
+            payload: String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self),
+            version: UUID().uuidString.lowercased(), modifiedAt: 1)
+        #expect(try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: record))
+        #expect(try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .unrelated, goals: QuarterGoals(), prior: record, expectedVersion: record.version, date: .now) == nil)
+        #expect(try AnchorHostedQuarterAttributions.mutation(source: source, basis: String(repeating: "b", count: 64),
+            link: .unrelated, goals: QuarterGoals(), prior: record, expectedVersion: record.version, date: .now) != nil)
+        let rule = AnchorContinuityRecord(id: UUID(), domain: "quarterGoals", key: UUID().uuidString,
+            revision: 1, payload: try AnchorContinuityRecords.encode(QuarterGoals.Edit.rule("synthetic activity", .unrelated)))
+        let manuallyCorrected = QuarterGoals(records: [rule])
+        #expect(manuallyCorrected.isManual(source.title))
+        let correction = try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .review, goals: manuallyCorrected, prior: record, expectedVersion: record.version, date: .now)
+        var correctedFields = try #require(correction)
+        #expect(correctedFields["link"] as? String == "unrelated")
+        correctedFields.removeValue(forKey: "expectedVersion")
+        let corrected = AnchorHostedVersionedRecord(kind: record.kind, id: record.id,
+            payload: String(decoding: try JSONSerialization.data(withJSONObject: correctedFields), as: UTF8.self),
+            version: UUID().uuidString.lowercased(), modifiedAt: 2)
+        #expect(try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .review, goals: manuallyCorrected, prior: corrected, expectedVersion: corrected.version, date: .now) == nil)
+    }
+
     @Test func exactAttributionBasisAndPayloadNeverTransmitTitle() throws {
         let version = UUID().uuidString.lowercased()
         let preference = AnchorHostedVersionedRecord(
