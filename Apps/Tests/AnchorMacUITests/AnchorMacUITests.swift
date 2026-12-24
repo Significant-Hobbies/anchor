@@ -24,7 +24,7 @@ final class AnchorMacUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Hosted journal is synced."].exists)
         keepScreenshot(app, named: "Mac Schedule")
         app.buttons["Scheduled"].click()
-        XCTAssertTrue(app.textFields["Activity"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.sheets.firstMatch.textFields["anchor.hosted.plan.activity"].waitForExistence(timeout: 5))
         app.typeKey(.escape, modifierFlags: [])
         app.buttons["anchor.mac.nav.today"].click()
         XCTAssertTrue(app.buttons["anchor.day-brief.open-schedule"].waitForExistence(timeout: 5))
@@ -219,7 +219,8 @@ final class AnchorMacUITests: XCTestCase {
         field.typeText("Review the plan")
         app.buttons.ci("Add").click()
 
-        let item = app.buttons.ci("Review the plan")
+        // The Today row behind the editor has the same title and a shorter status.
+        let item = app.sheets.firstMatch.buttons.ci("Review the plan")
         XCTAssertTrue(item.waitForExistence(timeout: 4))
         XCTAssertEqual(item.value as? String, "Unchecked. No days checked this week")
         let checkedValue = "Checked. Checked this week on \(Date().formatted(.dateTime.weekday(.wide)))"

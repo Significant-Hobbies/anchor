@@ -1770,6 +1770,7 @@ private struct HostedPlanEditor: View {
                     Text("Only this occurrence changes in Anchor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 TextField("Activity", text: $draft.title)
+                    .accessibilityIdentifier("anchor.hosted.plan.activity")
                 if let failure { Text(failure).foregroundStyle(.secondary).font(.caption) }
                 DatePicker("Starts", selection: $draft.start.plannerTime)
                 if let conflict {
