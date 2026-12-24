@@ -417,10 +417,27 @@ import SwiftData
             #expect(workspace.status == .ready && workspace.container?.mainContext === context)
         }
         #expect(workspace.foregroundPollDelay == .seconds(30))
+        // The signer can become unavailable during sleep. Keep the verified
+        // local session editable without retrying the failed action itself.
+        var attempts = 0
+        for _ in 0..<3 {
+            await workspace.perform(background: true, recoverOnTransient: true) {
+                attempts += 1
+                throw HostedJournalError.identity(.secureStorageUnavailable)
+            }
+            #expect(workspace.status == .ready && workspace.container?.mainContext === context)
+            #expect(!workspace.isReconnecting && !workspace.blocksJournalInteraction)
+        }
+        #expect(attempts == 3)
+        #expect(workspace.foregroundPollDelay == .seconds(5))
         let plan = try #require(try context.fetch(FetchDescriptor<PlanBlock>()).first)
         plan.title = "Edited offline"
         try context.save()
         workspace.suspend()
+        await workspace.perform(background: true, recoverOnTransient: true) {
+            throw HostedJournalError.identity(.secureStorageUnavailable)
+        }
+        #expect(workspace.status == .suspended && workspace.container == nil)
         try #require(try reopen())
         let restored = try #require(workspace.container?.mainContext)
         #expect(try restored.fetch(FetchDescriptor<PlanBlock>()).first?.title == "Edited offline")

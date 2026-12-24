@@ -2205,6 +2205,13 @@ struct AnchorHostedForegroundRetry {
         await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
     }
 
+    // A temporary sync error can retain this session, never open or resume one.
+    private var canKeepOpenPlanner: Bool {
+        status == .ready && container != nil && container === applier?.container
+            && ledger?.phase == .active && ledger?.bootstrapComplete == true
+            && ledger?.rejectedCommitCode == nil && ledger?.pendingPage == nil
+    }
+
     private func handleOperationFailure(
         _ error: any Error, token: UUID, allowRejectedAction: Bool, recoverOnTransient: Bool
     ) async {
@@ -2217,10 +2224,13 @@ struct AnchorHostedForegroundRetry {
            status != .staging, status != .needsEnrollment,
            (ledger?.phase == .active || restoreRetryBinding != nil),
            foregroundRetry.waitForStorage(ifUnavailable: error) {
-            // Do not retry the failed closure (it may be a user command).
-            // The foreground pass verifies the device and recovers only the
-            // exact durable outbox. Never display data on a failed read.
+            // The signer is needed for sync. Keep an existing verified local
+            // session while polling retries the durable outbox, never the closure.
             privateAnnotationsReady = false
+            if canKeepOpenPlanner {
+                message = userRejectionNotice ?? "Sync paused. Retrying automatically."
+                return
+            }
             container = nil
             status = .suspended
             message = "Reconnecting automatically. If this device is locked, unlock it to resume."
@@ -2271,10 +2281,7 @@ struct AnchorHostedForegroundRetry {
             AnchorHostedForegroundRetry.isTransient(error)
         {
             foregroundRetry.recordFailure()
-            // A connectivity failure cannot invalidate an already-open local
-            // session. Explicit denial, account changes and lock still close it.
-            if status == .ready, container != nil, ledger?.phase == .active,
-               ledger?.rejectedCommitCode == nil, ledger?.pendingPage == nil {
+            if canKeepOpenPlanner {
                 privateAnnotationsReady = false
                 message = userRejectionNotice ?? "Offline. Sync will retry automatically."
                 return
