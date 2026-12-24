@@ -24,7 +24,7 @@ final class AnchorMacUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Hosted journal is synced."].exists)
         keepScreenshot(app, named: "Mac Schedule")
         app.buttons["Scheduled"].click()
-        XCTAssertTrue(app.textFields["Activity"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.sheets.firstMatch.textFields["anchor.hosted.plan.activity"].waitForExistence(timeout: 5))
         app.typeKey(.escape, modifierFlags: [])
         app.buttons["anchor.mac.nav.today"].click()
         XCTAssertTrue(app.buttons["anchor.day-brief.open-schedule"].waitForExistence(timeout: 5))
@@ -142,7 +142,7 @@ final class AnchorMacUITests: XCTestCase {
         finish.click()
 
         app.buttons.ci("Analysis").click()
-        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Where did my time go?").waitForExistence(timeout: 4))
 
         app.terminate()
         app.launch()
@@ -219,7 +219,8 @@ final class AnchorMacUITests: XCTestCase {
         field.typeText("Review the plan")
         app.buttons.ci("Add").click()
 
-        let item = app.buttons.ci("Review the plan")
+        // The Today row behind the editor has the same title and a shorter status.
+        let item = app.sheets.firstMatch.buttons.ci("Review the plan")
         XCTAssertTrue(item.waitForExistence(timeout: 4))
         XCTAssertEqual(item.value as? String, "Unchecked. No days checked this week")
         let checkedValue = "Checked. Checked this week on \(Date().formatted(.dateTime.weekday(.wide)))"
@@ -241,7 +242,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launch()
         XCTAssertFalse(app.buttons.ci("Habits").exists)
         app.buttons.ci("Analysis").click()
-        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Where did my time go?").waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts.ci("Recurring activities").exists)
     }
 
@@ -364,7 +365,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "history")
         app.launch()
 
-        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts.ci("Where did my time go?").waitForExistence(timeout: 6))
         XCTAssertFalse(app.radioButtons.ci("Day review").exists)
 
         XCTAssertTrue(

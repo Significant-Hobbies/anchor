@@ -8,7 +8,10 @@ struct DriftView: View {
     @State private var available: CGFloat = 0
     let report: ScheduleDrift
     let range: String
-    var inferred: Set<UUID> = []
+    @Environment(\.modelContext) private var context
+    var inferred: [UUID: UUID] = [:]
+    var rejected: [UUID: UUID] = [:]
+    @State private var correctionFailed = false
     @State private var selectedDay: Date?
     @State private var detail: ScheduleDrift.Row?
 
@@ -83,6 +86,9 @@ struct DriftView: View {
                     entries("Recorded", row.actuals)
                 }
                 .navigationTitle(row.id)
+                .alert("Couldn’t save this match", isPresented: $correctionFailed) {
+                    Button("OK", role: .cancel) {}
+                }
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { detail = nil } }
                 }
@@ -100,13 +106,25 @@ struct DriftView: View {
                     Text(entry.title)
                     Text(entry.start.formatted(date: .abbreviated, time: .shortened) + " – " +
                          entry.end.formatted(date: .omitted, time: .shortened)).font(.caption)
-                    if label == "Recorded", inferred.contains(entry.id) {
+                    if label == "Recorded", let log = inferred[entry.id] {
                         Text("Matched by title and time").font(.caption).foregroundStyle(theme.textSecondary)
+                        Button("Not a match") { correct(DriftMatch(plan: entry.id, log: log), exclude: true) }
+                            .buttonStyle(.borderless)
+                    } else if label == "Recorded", let plan = rejected[entry.id] {
+                        Button("Restore match") { correct(DriftMatch(plan: plan, log: entry.id), exclude: false) }
+                            .buttonStyle(.borderless)
                     }
                     GoalBadge(entry.title)
                 }
             }
         }
+    }
+
+    private func correct(_ pair: DriftMatch, exclude: Bool) {
+        do {
+            try pair.setExcluded(exclude, in: context.container)
+            detail = nil
+        } catch { correctionFailed = true }
     }
 
     private func color(_ category: String) -> Color {

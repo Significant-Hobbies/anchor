@@ -3,6 +3,14 @@ name: Anchor native review
 on:
   workflow_dispatch:
     inputs:
+      intel_runner:
+        description: Use the Intel macOS 26 pool when Arm runners are at capacity
+        type: boolean
+        default: false
+      mac_only:
+        description: Run the complete macOS UI suite on its own
+        type: boolean
+        default: false
       ios_only:
         description: Run only iPhone simulator qualification; skip Mac and Watch
         type: boolean
@@ -17,13 +25,13 @@ on:
         default: false
 
 concurrency:
-  group: anchor-native-review-${{ github.ref }}-${{ inputs.ios_only }}-${{ inputs.focused_mac_ui }}-${{ inputs.focused_ios_390 }}
+  group: anchor-native-review-${{ inputs.mac_only }}-${{ inputs.intel_runner }}-${{ github.ref }}-${{ inputs.ios_only }}-${{ inputs.focused_mac_ui }}-${{ inputs.focused_ios_390 }}
   cancel-in-progress: true
 
 jobs:
   review:
     name: Isolated Mac and iPhone journeys
-    runs-on: macos-26
+    runs-on: ${{ inputs.intel_runner && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -31,10 +39,15 @@ jobs:
     steps:
       - name: Validate requested scope
         env:
+          MAC_ONLY: ${{ inputs.mac_only }}
           IOS_ONLY: ${{ inputs.ios_only }}
           FOCUSED_MAC_UI: ${{ inputs.focused_mac_ui }}
           FOCUSED_IOS_390: ${{ inputs.focused_ios_390 }}
         run: |
+          if [ "$MAC_ONLY" = true ] && { [ "$IOS_ONLY" = true ] || [ "$FOCUSED_MAC_UI" = true ] || [ "$FOCUSED_IOS_390" = true ]; }; then
+            echo "mac_only cannot be combined with other scopes" >&2
+            exit 2
+          fi
           if [ "$IOS_ONLY" = true ] && [ "$FOCUSED_MAC_UI" = true ]; then
             echo "focused_mac_ui and ios_only cannot both be enabled" >&2
             exit 2
@@ -48,10 +61,16 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Install XcodeGen
-        run: command -v xcodegen >/dev/null || brew install xcodegen
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --max-time 90 --output xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Verify shared package
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
+        if: ${{ !inputs.mac_only && !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         run: |
           swift test --filter TimetableLayoutTests
           swift test
@@ -63,31 +82,46 @@ jobs:
         run: xcodegen generate
 
       - name: Render every primary surface offscreen
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
+        if: ${{ !inputs.mac_only && !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         env:
           CATALOG_OUTPUT: ${{ runner.temp }}/anchor-visual-catalog
         run: scripts/render-visual-catalog.sh "$CATALOG_OUTPUT"
 
+      - name: Build macOS UI tests
+        id: mac-build
+        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
+        timeout-minutes: 20
+        run: |
+          xcodebuild build-for-testing -project Apps/Anchor.xcodeproj \
+            -scheme "Anchor (macOS)" -configuration DebugLocal \
+            -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData-Mac-UI" \
+            -quiet
+
       - name: Run complete macOS UI suite
         id: mac-ui
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
+        if: ${{ steps.mac-build.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 20
         run: |
-          npx -y xcodebuildmcp@2.7.0 macos test \
-            --project-path Apps/Anchor.xcodeproj \
-            --scheme "Anchor (macOS)" \
-            --configuration DebugLocal \
-            --derived-data-path "$RUNNER_TEMP/DerivedData-Mac-UI" \
-            --output json > "$RUNNER_TEMP/anchor-mac-test.json"
-          python3 - <<'PY'
-          import json, os
-          record = json.loads(open(os.environ["RUNNER_TEMP"] + "/anchor-mac-test.json").read())
-          assert record["didError"] is False, record.get("error")
-          summary = record["data"]["summary"]
-          counts = summary["counts"]
-          assert summary["status"] == "SUCCEEDED"
-          assert counts["failed"] == 0 and counts["passed"] > 0
-          PY
+          set -o pipefail
+          evidence="$RUNNER_TEMP/anchor-native-evidence"
+          mkdir -p "$evidence"
+          xcodebuild test-without-building -project Apps/Anchor.xcodeproj \
+            -scheme "Anchor (macOS)" -configuration DebugLocal \
+            -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData-Mac-UI" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 180 \
+            -resultBundlePath "$evidence/mac.xcresult" 2>&1 | tee "$evidence/mac.log"
+          grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$evidence/mac.log"
+
+      - name: Upload Mac results before simulator tests
+        if: ${{ always() && steps.mac-ui.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: anchor-mac-ui-${{ github.run_id }}
+          path: ${{ runner.temp }}/anchor-native-evidence/mac.*
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Run focused Today block-action macOS UI journeys
         id: mac-ui-focused
@@ -127,7 +161,7 @@ jobs:
       # Every pre-existing iPhone test, including generic compact controls, stays here.
       - name: Run iPhone UI suite on iPhone 17 Pro
         id: ios-ui
-        if: ${{ !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
+        if: ${{ !inputs.mac_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         continue-on-error: true
         run: |
           npx -y xcodebuildmcp@2.7.0 simulator test \
@@ -159,7 +193,7 @@ jobs:
 
       - name: Verify Today controls on an actual 390-point iPhone
         id: ios-ui-390
-        if: ${{ !inputs.focused_mac_ui }}
+        if: ${{ !inputs.mac_only && !inputs.focused_mac_ui }}
         continue-on-error: true
         run: |
           npx -y xcodebuildmcp@2.7.0 simulator test \
@@ -183,7 +217,7 @@ jobs:
 
       - name: Capture the qualified 390-point Today surface
         id: ios-render-390
-        if: ${{ !inputs.focused_mac_ui && steps.ios-ui-390.outcome == 'success' }}
+        if: ${{ !inputs.mac_only && !inputs.focused_mac_ui && steps.ios-ui-390.outcome == 'success' }}
         continue-on-error: true
         run: |
           python3 - <<'PYPROOF'
@@ -328,7 +362,7 @@ jobs:
 
       - name: Build watch companion
         id: watch-build
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
+        if: ${{ !inputs.mac_only && !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
         continue-on-error: true
         run: |
           xcodebuild \
@@ -342,6 +376,7 @@ jobs:
       - name: Collect native evidence
         if: always()
         env:
+          MAC_ONLY: ${{ inputs.mac_only }}
           IOS_ONLY: ${{ inputs.ios_only }}
           FOCUSED_MAC_UI: ${{ inputs.focused_mac_ui }}
           FOCUSED_IOS_390: ${{ inputs.focused_ios_390 }}
@@ -356,11 +391,9 @@ jobs:
           if [ -f "$RUNNER_TEMP/anchor-mac-focused-test.json" ]; then
             cp "$RUNNER_TEMP/anchor-mac-focused-test.json" "$evidence_root/anchor-mac-focused-test.json"
           fi
-          for test_json in anchor-mac-test.json anchor-ios-test.json; do
-            if [ -f "$RUNNER_TEMP/$test_json" ]; then
-              cp "$RUNNER_TEMP/$test_json" "$evidence_root/$test_json"
-            fi
-          done
+          if [ -f "$RUNNER_TEMP/anchor-ios-test.json" ]; then
+            cp "$RUNNER_TEMP/anchor-ios-test.json" "$evidence_root/"
+          fi
           if [ -d "$workspace_root" ]; then
             find "$workspace_root" -type d \( -name logs -o -name result-bundles \) -prune -print0 |
               while IFS= read -r -d '' evidence_dir; do
@@ -373,7 +406,7 @@ jobs:
           result_count="$(find "$evidence_root" -type d -name '*.xcresult' -prune | wc -l | tr -d ' ')"
           required_results=3
           if [ "$IOS_ONLY" = true ]; then required_results=2; fi
-          if [ "$FOCUSED_MAC_UI" = true ] || [ "$FOCUSED_IOS_390" = true ]; then required_results=1; fi
+          if [ "$MAC_ONLY" = true ] || [ "$FOCUSED_MAC_UI" = true ] || [ "$FOCUSED_IOS_390" = true ]; then required_results=1; fi
           test "$result_count" -ge "$required_results"
 
       - name: Upload page catalog and native evidence
@@ -390,6 +423,7 @@ jobs:
       - name: Enforce every native gate
         if: always()
         env:
+          MAC_ONLY: ${{ inputs.mac_only }}
           IOS_ONLY: ${{ inputs.ios_only }}
           FOCUSED_MAC_UI: ${{ inputs.focused_mac_ui }}
           FOCUSED_IOS_390: ${{ inputs.focused_ios_390 }}
@@ -405,10 +439,10 @@ jobs:
               test "$MAC_UI_FOCUSED_OUTCOME" = success
             else
               test "$MAC_UI_OUTCOME" = success
-              test "$WATCH_BUILD_OUTCOME" = success
+              if [ "$MAC_ONLY" != true ]; then test "$WATCH_BUILD_OUTCOME" = success; fi
             fi
           fi
-          if [ "$FOCUSED_MAC_UI" != true ]; then
+          if [ "$MAC_ONLY" != true ] && [ "$FOCUSED_MAC_UI" != true ]; then
             if [ "$FOCUSED_IOS_390" != true ]; then
               test "$IOS_UI_OUTCOME" = success
             fi

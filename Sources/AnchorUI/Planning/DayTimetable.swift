@@ -357,13 +357,15 @@ struct DayTimetable: View {
         return Button { if interaction.acceptsTap { actuals.edit(item) } } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 3) {
-                    Image(systemName: category.calendarSymbol(for: item.title))
-                        .font(.caption2)
-                        .foregroundStyle(category.calendarTint(in: theme))
-                        .accessibilityHidden(true)
+                    if !compact {
+                        Image(systemName: category.calendarSymbol(for: item.title))
+                            .font(.caption2)
+                            .foregroundStyle(category.calendarTint(in: theme))
+                            .accessibilityHidden(true)
+                    }
                     Text(item.title)
                         .font(calendarEntryTitleFont(height: height, compact: compact))
-                        .lineLimit(height < 56 ? 1 : 2)
+                        .lineLimit(height < 56 ? 1 : 2).minimumScaleFactor(compact ? 0.88 : 1)
                 }
                 .inlineSlotTime(SlotTimeRange(category: category, start: item.start, end: item.end),
                                 when: height < 38 && actuals.recordedIDs.contains(item.id))
@@ -385,7 +387,7 @@ struct DayTimetable: View {
 
         }
         .suggestGoal(for: item.title)
-        .help(category.rawValue.capitalized)
+        .help(item.title + " · " + category.rawValue.capitalized)
         .accessibilityValue(category.rawValue.capitalized)
         .buttonStyle(.plain)
         .disabled(!actuals.available && !actuals.storedLogIDs.contains(item.id))
@@ -730,12 +732,14 @@ private struct TimetableBlockCard: View {
                         Label {
                             Text(block.title)
                         } icon: {
-                            Image(systemName: category.calendarSymbol(for: block.title))
-                                .foregroundStyle(category.calendarTint(in: theme))
+                            if !compact {
+                                Image(systemName: category.calendarSymbol(for: block.title))
+                                    .foregroundStyle(category.calendarTint(in: theme))
+                            }
                         }
                             .font(calendarEntryTitleFont(height: height, compact: compact))
                             .foregroundStyle(theme.textPrimary.opacity(0.91))
-                            .lineLimit(height < 56 ? 1 : 2)
+                            .lineLimit(height < 56 ? 1 : 2).minimumScaleFactor(compact ? 0.88 : 1)
                             .multilineTextAlignment(.leading)
                             .inlineSlotTime(SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd),
                                             when: height < (compact ? 38 : 56))
@@ -775,7 +779,7 @@ private struct TimetableBlockCard: View {
                 ).allowsHitTesting(false)
         }
         .suggestGoal(for: block.title)
-        .help(category.rawValue.capitalized)
+        .help(block.title + " · " + category.rawValue.capitalized)
         .foregroundStyle(theme.textPrimary.opacity(0.91))
         .opacity(cardOpacity)
         .contextMenu {

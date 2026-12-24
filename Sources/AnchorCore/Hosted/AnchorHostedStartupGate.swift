@@ -14,7 +14,46 @@ public enum AnchorHostedStartupGate {
     private struct LocalFence: Codable {
         let ownerFingerprint: String
         let epoch: String?
+        var accountTokenHash: String?
+        var deviceID: String?
     }
+
+    #if !os(watchOS)
+    // An opaque, device-local Apple identity is available without a CloudKit
+    // round trip on machines with iCloud Drive. Absence never proves identity.
+    static func accountTokenHash() -> String? {
+        guard let token = FileManager.default.ubiquityIdentityToken,
+              let data = try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
+        else { return nil }
+        return AnchorHostedProjection.digest(data)
+    }
+
+    static func rememberVerifiedReplica(owner: String, epoch: String, device: String,
+                                        token: String, at file: URL? = nil) throws {
+        let url = file ?? localFenceURL
+        guard try localEpoch(ownerFingerprint: owner, at: url) == epoch,
+              device.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil, !token.isEmpty
+        else { throw CocoaError(.fileWriteNoPermission) }
+        var fence = try JSONDecoder().decode(LocalFence.self, from: Data(contentsOf: url))
+        guard fence.ownerFingerprint == owner, fence.epoch == epoch else { throw CocoaError(.fileWriteNoPermission) }
+        if fence.accountTokenHash == token && fence.deviceID == device { return }
+        fence.accountTokenHash = token
+        fence.deviceID = device
+        try write(fence, to: url)
+    }
+
+    static func verifiedReplica(token: String?, at file: URL? = nil) -> (owner: String, epoch: String, device: String)? {
+        let url = file ?? localFenceURL
+        guard let token, !token.isEmpty, let data = try? Data(contentsOf: url),
+              let fence = try? JSONDecoder().decode(LocalFence.self, from: data),
+              fence.accountTokenHash == token, let device = fence.deviceID,
+              device.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
+              fence.ownerFingerprint.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
+              let epoch = try? localEpoch(ownerFingerprint: fence.ownerFingerprint, at: url), epoch == fence.epoch
+        else { return nil }
+        return (fence.ownerFingerprint, epoch, device)
+    }
+    #endif
 
     static func localEpoch(ownerFingerprint: String, at file: URL? = nil) throws -> String? {
         let url = file ?? localFenceURL

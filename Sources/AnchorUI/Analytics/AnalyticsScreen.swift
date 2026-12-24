@@ -227,7 +227,7 @@ public struct AnalyticsScreen: View {
                         matches: { $0.atMinutePrecision.matches($1.atMinutePrecision) }
                     )
                     DriftView(report: ScheduleDrift(comparison, period: DateInterval(start: periodStart, end: now)),
-                              range: range.label, inferred: matched.inferredIDs)
+                              range: range.label, inferred: matched.matchedLogs, rejected: matched.rejectedLogs)
                 } else {
                     Text("Recorded time is unavailable.")
                 }
