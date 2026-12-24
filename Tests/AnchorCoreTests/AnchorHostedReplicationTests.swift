@@ -38,6 +38,52 @@ import Testing
                 "mcpAllowed": true, "nativeAllowed": true,
             ]))
     }
+    @Test func queuedPauseSurvivesLostStartResponseAndUsesItsExactReceipt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "ledger.json")
+        let epoch = UUID().uuidString.lowercased()
+        let owner = String(repeating: "a", count: 64)
+        let ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        func row(_ kind: String, _ id: String) -> AnchorHostedVersionedRecord {
+            .init(kind: kind, id: id, payload: "{}", version: UUID().uuidString.lowercased(), modifiedAt: 1)
+        }
+        let page = AnchorHostedReplicaPage(changes: [.init(sequence: 1, record: row("timerState", "active"))],
+                                           nextCursor: 1, hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptBootstrapPage(page)
+        try ledger.acceptBootstrapApplied()
+        let action = HostedFocusAction.start(intent: "Read", minutes: 25, goal: nil, project: nil, tags: [],
+                                             block: nil, planVersion: nil)
+        let now = Date()
+        try ledger.enqueueFocus(action, current: nil, expected: nil, privateNote: nil, now: now)
+        let queue = try #require(ledger.focusQueue)
+        let session = try #require(queue.display)
+        let timer = row("timerState", "active")
+        let started = row("focusSession", session.id.uuidString.lowercased())
+        let receipt = AnchorHostedReplicaLedger.SemanticReceipt(state: "applied", records: [started, timer],
+            sequence: 3, logicalTimer: true, deviceEffectsConfirmed: false)
+        let transport = Transport(current: try authority(epoch: epoch), replies: [.lost, .success(try JSONEncoder().encode(receipt))])
+        let engine = AnchorHostedReplication(ledger: ledger, transport: transport)
+        do {
+            _ = try await engine.semantic(name: "anchor_hosted_timer_command", arguments: queue.arguments(), confirmed: true)
+            Issue.record("Expected lost response")
+        } catch HostedJournalError.networkUnavailable {}
+        try ledger.enqueueFocus(.pause, current: nil, expected: session.id, privateNote: nil, now: now.addingTimeInterval(4))
+        let reopened = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        #expect(reopened.focusQueue?.display?.account.isRunning == false)
+        #expect(reopened.focusQueue?.display?.account.bankedSeconds == 4)
+        let recovery = AnchorHostedReplication(ledger: reopened, transport: transport)
+        _ = try await recovery.retryPendingSemantic()
+        let requests = await transport.requests()
+        #expect(requests.count == 2)
+        #expect(requests.first == requests.last)
+        let pause = try #require(reopened.focusQueue).arguments()
+        #expect(pause["action"] as? String == "pause_focus")
+        #expect(pause["expectedTimerVersion"] as? String == timer.version)
+        #expect(pause["expectedSessionVersion"] as? String == started.version)
+    }
+
     @Test func aDefinitiveConflictStopsReplayingThePreservedRawCommit() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
