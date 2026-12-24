@@ -53,10 +53,18 @@ public struct AnchorHostedWorkspaceView: View {
     public var body: some View {
         workspaceContent.task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            #if os(macOS)
+            await workspace.checkPlannerAccess(onActivation: true)
+            #else
             if workspace.status != .ready { await workspace.restore() }
+            #endif
             while !Task.isCancelled {
                 do { try await Task.sleep(for: workspace.foregroundPollDelay) } catch { return }
+                #if os(macOS)
+                await workspace.checkPlannerAccess(onActivation: false)
+                #else
                 if !Task.isCancelled { await workspace.checkHostedInForeground() }
+                #endif
             }
         }.onChange(of: scenePhase) { _, phase in if phase == .background { workspace.suspend() } }.onReceive(
             NotificationCenter.default.publisher(for: .CKAccountChanged)
@@ -118,11 +126,15 @@ public struct AnchorHostedWorkspaceView: View {
                             }
                             if workspace.isReconnecting {
                                 Text("Reconnecting…").foregroundStyle(.secondary)
-                                Button("Try again") { Task { await workspace.checkHostedInForeground() } }
+                                Button("Try again") { Task { await workspace.restore() } }
                                     .disabled(workspace.isBusy)
                             }
                             Spacer()
                         }.padding(Space.lg).frame(maxWidth: .infinity, alignment: .leading)
+                    }.anchorAppearance()
+                } else if workspace.status == .suspended {
+                    MacAppShell(selection: $tab, controller: nil, isSettingsSelected: openingSettings, onSettings: { openingSettings.toggle() }) {
+                        statusContent
                     }.anchorAppearance()
                 } else {
                     statusContent
@@ -137,7 +149,8 @@ public struct AnchorHostedWorkspaceView: View {
     private var statusContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                Text("Hosted Anchor journal").font(AnchorTypography.pageTitle)
+                Text(workspace.status == .suspended ? "Planner unavailable" : "Hosted Anchor journal")
+                    .font(AnchorTypography.pageTitle)
                 Text(workspace.message).foregroundStyle(.secondary)
                 if workspace.isBusy { ProgressView() }
                 switch workspace.status {

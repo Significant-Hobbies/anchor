@@ -43,6 +43,10 @@ struct AnchorHostedForegroundRetry {
 
     mutating func beginVerification() { waitingForStorage = false }
     var canRetry: Bool { (1...4).contains(failures) }
+
+    // The short retry budget limits use of a separately verified existing replica.
+    // After that, keep the data hidden and periodically request fresh verification.
+    var needsVerification: Bool { waitingForStorage || failures > 0 }
     var delay: Duration { waitingForStorage ? .seconds(5) : .seconds([5, 5, 10, 20, 30, 30][min(failures, 5)]) }
 
     mutating func recordFailure() { failures = min(failures + 1, 5) }
@@ -83,9 +87,9 @@ struct AnchorHostedForegroundRetry {
             if status == .ready && oldValue != .ready { Self.log.notice("Verified planner ready") }
         }
     }
-    private var awaitingDeviceStorage: Bool { status == .suspended && foregroundRetry.waitingForStorage }
+    private var awaitingActivation = false
     public var isReconnecting: Bool {
-        status == .suspended && rejectedLocalDraft == nil && (isBusy || foregroundRetry.waitingForStorage || foregroundRetry.canRetry)
+        status == .suspended && rejectedLocalDraft == nil && (isBusy || awaitingActivation || foregroundRetry.needsVerification)
     }
     public private(set) var message = "Checking hosted Anchor access…"
     public private(set) var isBusy = false
@@ -286,7 +290,8 @@ struct AnchorHostedForegroundRetry {
         let token = generation
         await operationTask?.value
         guard token == generation, !Task.isCancelled, !isBusy else { return }
-        if awaitingDeviceStorage {
+        awaitingActivation = false
+        if status == .suspended, foregroundRetry.needsVerification, rejectedLocalDraft == nil {
             await runForegroundSync(background: true)
         } else {
             await restoreConnection(retry: nil)
@@ -507,7 +512,7 @@ struct AnchorHostedForegroundRetry {
         if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { return }
         #endif
         guard !isBusy, !waitingForExplicitOperation else { return }
-        let shouldVerify = status == .suspended && (foregroundRetry.canRetry || foregroundRetry.waitingForStorage)
+        let shouldVerify = status == .suspended && foregroundRetry.needsVerification && rejectedLocalDraft == nil
         if shouldVerify, ledger?.phase != .active, let retry = restoreRetryBinding {
             await restoreConnection(retry: retry)
             return
@@ -538,7 +543,26 @@ struct AnchorHostedForegroundRetry {
         return true
     }
 
+    // Resigning key-window focus cancels SwiftUI's scene task, even if the
+    // Mac app is still open. Only suspend() should cancel the in-flight check.
+    // Wait for a retiring operation before deciding whether to reopen.
+    public func checkPlannerAccess(onActivation: Bool) async {
+        let token = generation
+        if onActivation { await operationTask?.value }
+        guard !Task.isCancelled, generation == token else { return }
+        let check = Task { @MainActor in
+            guard generation == token, rejectedLocalDraft == nil else { return }
+            if onActivation {
+                if status != .ready { await restore() }
+            } else {
+                await checkHostedInForeground()
+            }
+        }
+        await check.value
+    }
+
     public func suspend() {
+        awaitingActivation = true
         foregroundRetry.reset()
         restoreRetryBinding = nil
         userRejectionNotice = nil
@@ -2127,7 +2151,7 @@ struct AnchorHostedForegroundRetry {
         }
         privateAnnotationsReady = false
         container = nil
-        if foregroundRetry.canRetry {
+        if foregroundRetry.needsVerification {
             message = "Hosted sync was interrupted. Automatically verifying this device again."
         } else if let hosted = error as? HostedJournalError {
             message = hosted.localizedDescription

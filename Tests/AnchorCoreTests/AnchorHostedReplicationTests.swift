@@ -362,6 +362,24 @@ import Testing
         #expect(!retry.waitingForStorage)
     }
 
+    @Test func prolongedInterruptionStillChecksForRecoveryWithoutOpeningTheReplica() throws {
+        let epoch = UUID().uuidString.lowercased()
+        let grant = try authority(epoch: epoch)
+        var retry = AnchorHostedForegroundRetry()
+        for _ in 0..<100 { retry.recordFailure() }
+        #expect(retry.needsVerification && retry.delay == .seconds(30))
+        #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
+        retry.reset()
+        #expect(!retry.needsVerification)
+    }
+
+    @Test func suspensionKeepsPlannerHiddenWhileAwaitingActivation() {
+        let workspace = AnchorHostedNativeWorkspace()
+        workspace.suspend()
+        #expect(workspace.status == .suspended && workspace.container == nil)
+        #expect(workspace.isReconnecting)
+    }
+
     @Test func transientRetryBudgetNeverRetriesAuthorizationOrRealConflict() {
         var retry = AnchorHostedForegroundRetry()
         #expect(!retry.canRetry)
