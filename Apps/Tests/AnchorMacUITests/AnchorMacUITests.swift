@@ -69,8 +69,8 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = storePath
         app.launch()
 
-        XCTAssertTrue(app.buttons.ci("Focus").exists)
-        app.buttons.ci("Focus").click()
+        XCTAssertTrue(app.buttons["anchor.mac.nav.today"].exists)
+        app.buttons["anchor.mac.nav.today"].click()
 
         let intention = app.textFields.ci("Add an activity")
         XCTAssertTrue(intention.waitForExistence(timeout: 5))
@@ -210,7 +210,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "checklist")
         app.launch()
 
-        let checklist = app.buttons["anchor.mac.nav.checklist"]
+        let checklist = app.buttons["anchor.day-brief.open-checklist"]
         XCTAssertTrue(checklist.waitForExistence(timeout: 4))
         checklist.click()
         let field = app.textFields.ci("New checklist item")

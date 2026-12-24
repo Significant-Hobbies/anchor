@@ -14,7 +14,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Hosted journal is synced."].waitForExistence(timeout: 10))
         let tabs = app.segmentedControls["anchor.hosted.tabs"]
-        for tab in ["Today", "Focus", "Schedule", "Checklist", "Analysis", "Goals"] {
+        for tab in ["Today", "Schedule", "Analysis", "Goals"] {
             let compact = app.buttons["anchor.hosted.tab." + tab.lowercased()]
             let button = compact.exists ? compact : tabs.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 4))
@@ -22,7 +22,7 @@ final class AnchorIOSUITests: XCTestCase {
                 app.scrollViews["anchor.hosted.tabs"].swipeLeft()
             }
             button.tap()
-            if tab == "Focus" { XCTAssertTrue(app.buttons["Start focusing"].waitForExistence(timeout: 4)) }
+            if tab == "Today" { XCTAssertTrue(app.buttons["Start"].waitForExistence(timeout: 4)) }
             if tab == "Schedule" { XCTAssertTrue(app.buttons["Add block"].waitForExistence(timeout: 4)) }
             if tab == "Goals" {
                 XCTAssertTrue(app.staticTexts["Synthetic learning outcome"].waitForExistence(timeout: 4))
@@ -154,6 +154,16 @@ final class AnchorIOSUITests: XCTestCase {
         priority.tap()
         XCTAssertEqual(priority.value as? String, "Done")
 
+        let previous = app.buttons["anchor.three-things.previous"]
+        let next = app.buttons["anchor.three-things.next"]
+        previous.tap()
+        XCTAssertFalse(previous.isEnabled)
+        XCTAssertFalse(priority.exists)
+        next.tap()
+        XCTAssertEqual(priority.value as? String, "Done")
+        next.tap()
+        XCTAssertFalse(next.isEnabled)
+        XCTAssertFalse(priority.exists)
         let editTomorrow = app.buttons["anchor.three-things.edit-tomorrow"]
         if !editTomorrow.isHittable { app.swipeUp() }
         XCTAssertTrue(editTomorrow.isHittable)
@@ -169,7 +179,10 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(priority.waitForExistence(timeout: 5))
         XCTAssertEqual(priority.label, "Write the launch note")
         XCTAssertEqual(priority.value as? String, "Done")
+        XCTAssertFalse(app.staticTexts["Read SwiftData docs"].exists)
+        next.tap()
         XCTAssertTrue(app.staticTexts["Read SwiftData docs"].exists)
+        previous.tap()
         keepScreenshot(app, named: "anchor-day-brief")
 
         app.buttons["anchor.day-brief.open-schedule"].tap()
@@ -254,8 +267,8 @@ final class AnchorIOSUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_ONBOARDING_SKIP"] = "1"
         app.launch()
 
-        XCTAssertTrue(app.tabBars.buttons.ci("Focus").exists)
-        app.buttons.ci("Focus").tap()
+        XCTAssertTrue(app.tabBars.buttons.ci("Today").exists)
+        app.tabBars.buttons.ci("Today").tap()
 
         let intention = app.textFields.ci("Add an activity")
         XCTAssertTrue(intention.waitForExistence(timeout: 5))
@@ -280,7 +293,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.buttons.ci("anchor.capture.pause").tap()
         app.terminate()
         app.launch()
-        app.tabBars.buttons.ci("Focus").tap()
+        app.tabBars.buttons.ci("Today").tap()
         XCTAssertTrue(app.staticTexts.ci("Finish the release").waitForExistence(timeout: 4))
         let resume = app.buttons.ci("Resume")
         XCTAssertTrue(resume.waitForExistence(timeout: 3))
@@ -353,7 +366,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.swipeUp()
         XCTAssertTrue(openFocus.isHittable)
         openFocus.tap()
-        let focus = app.buttons.ci("Focus")
+        let focus = app.tabBars.buttons.ci("Today")
         XCTAssertTrue(focus.waitForExistence(timeout: 5))
         focus.tap()
         let realGoal = app.textFields.ci("Add an activity")
@@ -737,8 +750,9 @@ final class AnchorIOSUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-checklist-\(UUID().uuidString).store"
         app.launch()
 
-        let checklist = app.tabBars.buttons.ci("Checklist")
+        let checklist = app.buttons["anchor.day-brief.open-checklist"]
         XCTAssertTrue(checklist.waitForExistence(timeout: 4))
+        if !checklist.isHittable { app.swipeUp() }
         checklist.tap()
         let field = app.textFields.ci("New checklist item")
         XCTAssertTrue(field.waitForExistence(timeout: 4))
@@ -755,6 +769,7 @@ final class AnchorIOSUITests: XCTestCase {
 
         app.terminate()
         app.launch()
+        if !checklist.isHittable { app.swipeUp() }
         checklist.tap()
         XCTAssertTrue(item.waitForExistence(timeout: 4))
         XCTAssertEqual(item.value as? String, checkedValue)

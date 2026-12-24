@@ -8,7 +8,7 @@ extension Notification.Name {
     static let threeThingsChanged = Self("anchor.threeThings.changed")
 }
 
-public struct TodayScreen: View {
+struct TodayScreen<Focus: View>: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -23,27 +23,49 @@ public struct TodayScreen: View {
     @State private var prioritiesNotice: String?
     @State private var scheduleNotice: String?
     @State private var recorded = Set<UUID>()
-    @State private var showsYesterday = false
+    @State private var priorityDay = PriorityDay.today
     @State private var editor: DayEditor?
 
     private var calendarVisibility = CalendarBlockVisibility()
     @State private var showAllReminders = false
-    private let previews: [GoogleCalendarEvent]
-    private let imported: Set<UUID>
-    private let reminders: [SyncedReminder]
-    private let onOpenSchedule: () -> Void
-    private let onOpenChecklist: () -> Void
+    @ObservedObject var coordinator: RemindersSyncCoordinator
+    let enabled: Bool
+    let suspended: Bool
+    @Binding var drafts: [ChecklistEntryDraftKey: String]
+    let previews: [GoogleCalendarEvent]
+    let imported: Set<UUID>
+    let onSync: () -> Void
+    let onConnect: () -> Void
+    let onOpenSchedule: () -> Void
+    let openHabits: (() -> Void)?
+    @ViewBuilder let focus: () -> Focus
 
-    public init(reminders: [SyncedReminder] = [], previews: [GoogleCalendarEvent] = [],
-                imported: Set<UUID> = [], onOpenSchedule: @escaping () -> Void, onOpenChecklist: @escaping () -> Void) {
+    init(coordinator: RemindersSyncCoordinator, enabled: Bool, suspended: Bool = false,
+         drafts: Binding<[ChecklistEntryDraftKey: String]>, previews: [GoogleCalendarEvent] = [],
+         imported: Set<UUID> = [], onSync: @escaping () -> Void, onConnect: @escaping () -> Void,
+         onOpenSchedule: @escaping () -> Void, openHabits: (() -> Void)? = nil,
+         @ViewBuilder focus: @escaping () -> Focus) {
+        self.coordinator = coordinator
+        self.enabled = enabled
+        self.suspended = suspended
+        _drafts = drafts
         self.previews = previews
         self.imported = imported
-        self.reminders = reminders
+        self.onSync = onSync
+        self.onConnect = onConnect
         self.onOpenSchedule = onOpenSchedule
-        self.onOpenChecklist = onOpenChecklist
+        self.openHabits = openHabits
+        self.focus = focus
     }
 
-    public var body: some View {
+    private enum ChecklistMode: String, Identifiable {
+        case edit, log
+        var id: String { rawValue }
+    }
+    @State private var checklistMode: ChecklistMode?
+    private var reminders: [SyncedReminder] { coordinator.openItems }
+
+    var body: some View {
         TimelineView(.everyMinute) { clock in
             let dates = BriefDates(clock.date)
             GeometryReader { viewport in
@@ -51,14 +73,12 @@ public struct TodayScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.md) {
                         heading(dates.today)
+                        focus()
                         nextBlock(at: clock.date)
                         if wide {
                             HStack(alignment: .top, spacing: Space.md) {
-                                VStack(spacing: Space.md) {
-                                    threeThings(dates.todayKey)
-                                    adjacentDays(dates)
-                                }
-                                .frame(maxWidth: .infinity)
+                                threeThings(dates)
+                                    .frame(maxWidth: .infinity)
                                 VStack(spacing: Space.md) {
                                     checklistCard(dates.todayKey)
                                     remindersCard
@@ -66,9 +86,8 @@ public struct TodayScreen: View {
                                 .frame(maxWidth: .infinity)
                             }
                         } else {
-                            threeThings(dates.todayKey)
+                            threeThings(dates)
                             checklistCard(dates.todayKey)
-                            adjacentDays(dates)
                             remindersCard
                         }
                     }
@@ -78,8 +97,9 @@ public struct TodayScreen: View {
                     .frame(maxWidth: .infinity)
                 }
             }
+            .onChange(of: dates.todayKey) { priorityDay = .today }
             .task(id: dates.todayKey) {
-                if scenePhase == .active { refresh() }
+                if hostedReplica || scenePhase == .active { refresh() }
             }
         }
         .background(theme.canvas)
@@ -102,6 +122,24 @@ public struct TodayScreen: View {
             loadChecklist()
             loadPriorities()
             loadRecordedSchedule()
+        }
+        .sheet(item: $checklistMode, onDismiss: loadChecklist) { mode in
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    Button("Close", systemImage: "xmark.circle.fill") { checklistMode = nil }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).font(.title2)
+                        .keyboardShortcut(.cancelAction)
+                }.padding(.horizontal, Space.md).padding(.top, Space.sm)
+                DailyChecklistScreen(textDrafts: $drafts, openHabits: openHabits.map { open in
+                    { checklistMode = nil; open() }
+                }, startsEditing: mode == .edit)
+            }
+            .background(theme.canvas)
+            .anchorTheme()
+            #if os(macOS)
+            .frame(minWidth: 540, idealWidth: 740, minHeight: 420, idealHeight: 560)
+            #endif
         }
         .sheet(item: $editor) { editor in
             ThreeThingsEditor(editor: editor) { titles, baseline in
@@ -145,16 +183,6 @@ public struct TodayScreen: View {
                 Image("TodayDoodle").resizable().scaledToFit()
                     .frame(maxWidth: 142, maxHeight: 68)
                     .accessibilityHidden(true)
-            }
-        }
-    }
-
-    private func adjacentDays(_ dates: BriefDates) -> some View {
-        Card {
-            VStack(alignment: .leading, spacing: Space.md) {
-                yesterday(dates.yesterdayKey)
-                Divider()
-                tomorrow(dates.tomorrowKey)
             }
         }
     }
@@ -269,51 +297,91 @@ public struct TodayScreen: View {
         .accessibilityIdentifier("anchor.day-brief.open-schedule")
     }
 
-    private func threeThings(_ key: String) -> some View {
-        Card {
+    private enum PriorityDay: String {
+        case yesterday = "Yesterday", today = "Today", tomorrow = "Tomorrow"
+
+        func key(in dates: BriefDates) -> String {
+            switch self {
+            case .yesterday: dates.yesterdayKey
+            case .today: dates.todayKey
+            case .tomorrow: dates.tomorrowKey
+            }
+        }
+
+        var previous: Self? { self == .yesterday ? nil : self == .today ? .yesterday : .today }
+        var next: Self? { self == .tomorrow ? nil : self == .today ? .tomorrow : .today }
+    }
+
+    private func dayArrow(previous: Bool) -> some View {
+        let destination = previous ? priorityDay.previous : priorityDay.next
+        let label = destination?.rawValue ?? (previous ? "Previous day" : "Next day")
+        return Button {
+            if let destination { priorityDay = destination }
+        } label: {
+            Image(systemName: previous ? "chevron.backward" : "chevron.forward")
+                .font(.body.weight(.semibold))
+                #if os(iOS)
+                .frame(width: 44, height: 44)
+                #else
+                .frame(width: 32, height: 32)
+                #endif
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(destination == nil)
+        .accessibilityLabel(label)
+        .help(label)
+        .accessibilityIdentifier(previous ? "anchor.three-things.previous" : "anchor.three-things.next")
+    }
+
+    private func threeThings(_ dates: BriefDates) -> some View {
+        let key = priorityDay.key(in: dates)
+        return Card {
             VStack(alignment: .leading, spacing: Space.xs) {
-                sectionTitle("Three Things", progress: days[key].map { "\($0.completedCount) of 3 done" })
+                HStack(spacing: Space.xs) {
+                    Text("Three Things \(priorityDay.rawValue)")
+                        .font(AnchorTypography.sectionTitle)
+                        .accessibilityAddTraits(.isHeader)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    HStack(spacing: 0) {
+                        dayArrow(previous: true)
+                        dayArrow(previous: false)
+                    }
+                    .background(theme.surfaceRaised, in: Capsule())
+                }
                 if let day = days[key] {
-                    HStack(spacing: Space.xxs) {
-                        ForEach(ThreeThingsDay.slots, id: \.self) { slot in
-                            let thing = day.things[slot]
-                            Capsule()
-                                .fill(thing?.isDone == true ? theme.positive : theme.surfaceRaised)
-                                .overlay { Capsule().strokeBorder(theme.hairline) }
-                                .frame(height: 5)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                    .padding(.vertical, Space.xxs)
-                    ForEach(ThreeThingsDay.slots, id: \.self) { slot in
-                        if slot > 0 { Divider() }
-                        if let thing = day.things[slot] {
-                            HStack(spacing: Space.xs) {
-                                Button {
-                                    setDone(!thing.isDone, slot: slot, thing: thing, day: key)
-                                } label: {
-                                    statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle", dimmed: thing.isDone)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityValue(thing.isDone ? "Done" : "Open")
-                                .accessibilityIdentifier("anchor.three-things.toggle.\(slot)")
-                                GoalItemMenu(title: thing.title, itemID: thing.id)
+                    let planning = priorityDay == .tomorrow
+                    let reviewing = priorityDay == .yesterday
+                    HStack(spacing: Space.xs) {
+                        HStack(spacing: Space.xxs) {
+                            ForEach(ThreeThingsDay.slots, id: \.self) { slot in
+                                let thing = day.things[slot]
+                                Capsule()
+                                    .fill(planning ? (thing == nil ? theme.surfaceRaised : theme.accent)
+                                          : (thing?.isDone == true ? theme.positive : theme.surfaceRaised))
+                                    .overlay { Capsule().strokeBorder(theme.hairline) }
+                                    .frame(height: 5)
                             }
-                        } else {
-                            Button {
-                                editor = DayEditor(day: day, label: "Today", initialSlot: slot)
-                            } label: {
-                                statusRow("Add priority \(slot + 1)", symbol: "plus.circle", placeholder: true)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Add thing \(slot + 1)")
+                        }.accessibilityHidden(true)
+                        progressLabel(planning ? "\(day.things.count) of 3 set" : "\(day.completedCount) of 3 done")
+                    }
+                    if reviewing && day.things.isEmpty {
+                        Text("No Three Things set yesterday.")
+                            .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
+                    }
+                    let slots = ThreeThingsDay.slots.filter { !reviewing || day.things[$0] != nil }
+                    ForEach(slots, id: \.self) { slot in
+                        if slot != slots.first { Divider() }
+                        priorityRow(day, slot: slot)
+                    }
+                    if !reviewing {
+                        Button(planning ? "Plan tomorrow" : (day.things.isEmpty ? "Set today’s Three Things" : "Edit today")) {
+                            editor = DayEditor(day: day, label: priorityDay.rawValue, initialSlot: 0)
                         }
+                        .buttonStyle(BriefAction())
+                        .accessibilityIdentifier(planning ? "anchor.three-things.edit-tomorrow" : "anchor.three-things.edit-today")
                     }
-                    Button(day.things.isEmpty ? "Set today’s Three Things" : "Edit today") {
-                        editor = DayEditor(day: day, label: "Today", initialSlot: 0)
-                    }
-                    .buttonStyle(BriefAction())
-                    .accessibilityIdentifier("anchor.three-things.edit-today")
                 }
                 if let prioritiesNotice {
                     Text(prioritiesNotice).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
@@ -327,47 +395,100 @@ public struct TodayScreen: View {
     }
 
     @ViewBuilder
-    private var remindersCard: some View {
-        if !reminders.isEmpty {
-            Card {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    sectionTitle("Apple Reminders", progress: "Read only")
-                    ForEach(reminders.prefix(showAllReminders ? reminders.count : 3)) { item in
-                        if item.id != reminders.first?.id { Divider() }
-                        VStack(alignment: .leading, spacing: Space.xxs) {
-                            Text(item.title.isEmpty ? "Untitled reminder" : item.title)
-                                .font(AnchorTypography.detail)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let due = item.dueDate {
-                                Text(due.formatted(date: .abbreviated, time: item.hasTime ? .shortened : .omitted))
-                                    .font(.caption)
-                                    .foregroundStyle(theme.textSecondary)
-                            }
-                        }
-                        .padding(.vertical, Space.xxs)
+    private func priorityRow(_ day: ThreeThingsDay, slot: Int) -> some View {
+        if let thing = day.things[slot] {
+            HStack(spacing: Space.xs) {
+                switch priorityDay {
+                case .today:
+                    Button {
+                        setDone(!thing.isDone, slot: slot, thing: thing, day: day.dateKey)
+                    } label: {
+                        completionRow(thing.title, done: thing.isDone)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(thing.isDone ? "Done" : "Open")
+                    .accessibilityIdentifier("anchor.three-things.toggle.\(slot)")
+                case .yesterday:
+                    completionRow(thing.title, done: thing.isDone)
                         .accessibilityElement(children: .combine)
-                    }
-                    if reminders.count > 3 {
-                        Button(showAllReminders ? "Show less" : "Show all \(reminders.count)") {
-                            showAllReminders.toggle()
-                        }
-                        .buttonStyle(BriefAction(symbol: showAllReminders ? "chevron.up" : "chevron.down"))
-                    }
+                        .accessibilityValue(thing.isDone ? "Done" : "Open")
+                case .tomorrow:
+                    statusRow(thing.title, symbol: "\(slot + 1).circle")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                GoalItemMenu(title: thing.title, itemID: thing.id)
             }
+        } else {
+            Button {
+                editor = DayEditor(day: day, label: priorityDay.rawValue, initialSlot: slot)
+            } label: {
+                statusRow("Add priority \(slot + 1)", symbol: "plus.circle", placeholder: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add thing \(slot + 1)")
+        }
+    }
+
+    private func completionRow(_ title: String, done: Bool) -> some View {
+        statusRow(title, symbol: done ? "checkmark.circle.fill" : "circle", dimmed: done)
+    }
+
+    @ViewBuilder
+    private var remindersCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack {
+                    sectionTitle("Apple Reminders", progress: nil)
+                    Spacer(minLength: 0)
+                    Button(enabled ? "Sync" : "Connect", systemImage: "arrow.clockwise",
+                           action: enabled ? onSync : onConnect)
+                        .disabled(suspended || coordinator.isRefreshing)
+                        .help("Pull from Apple Reminders")
+                }
+                if enabled, let status = coordinator.isRefreshing ? "Syncing…" : coordinator.status {
+                    Text(status).font(.caption).foregroundStyle(theme.textSecondary)
+                }
+                ForEach(reminders.prefix(showAllReminders ? reminders.count : 3)) { item in
+                    if item.id != reminders.first?.id { Divider() }
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(item.title.isEmpty ? "Untitled reminder" : item.title)
+                            .font(AnchorTypography.detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let due = item.dueDate {
+                            Text(due.formatted(date: .abbreviated, time: item.hasTime ? .shortened : .omitted))
+                                .font(.caption)
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                    }
+                    .padding(.vertical, Space.xxs)
+                    .accessibilityElement(children: .combine)
+                }
+                if reminders.count > 3 {
+                    Button(showAllReminders ? "Show less" : "Show all \(reminders.count)") {
+                        showAllReminders.toggle()
+                    }
+                    .buttonStyle(BriefAction(symbol: showAllReminders ? "chevron.up" : "chevron.down"))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func checklistCard(_ key: String) -> some View {
         Card {
             VStack(alignment: .leading, spacing: Space.xs) {
-                sectionTitle("Checklist", progress: checklist.flatMap { loaded in
-                    guard !loaded.items.isEmpty else { return nil }
-                    let count = loaded.items.count { $0.isLogged(on: key) }
-                    let status = loaded.items.allSatisfy { $0.kind == .checkbox } ? "done" : "logged"
-                    return "\(count) of \(loaded.items.count) \(status)"
-                })
+                HStack {
+                    sectionTitle("Checklist", progress: checklist.flatMap { loaded in
+                        guard !loaded.items.isEmpty else { return nil }
+                        let count = loaded.items.count { $0.isLogged(on: key) }
+                        let status = loaded.items.allSatisfy { $0.kind == .checkbox } ? "done" : "logged"
+                        return "\(count) of \(loaded.items.count) \(status)"
+                    })
+                    Button("Edit checklist", systemImage: "pencil") { checklistMode = .edit }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                        .contentShape(Rectangle())
+                        .help("Edit checklist")
+                        .accessibilityIdentifier("anchor.day-brief.open-checklist")
+                }
                 if let checklist {
                     if checklist.items.isEmpty {
                         PlannerHint(symbol: "checklist", title: "No checklist items yet.",
@@ -381,12 +502,12 @@ public struct TodayScreen: View {
                                 Button {
                                     setChecked(!logged, item: item.id, day: key)
                                 } label: {
-                                    statusRow(item.title, symbol: logged ? "checkmark.square.fill" : "square", dimmed: logged)
+                                    completionRow(item.title, done: logged)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityValue(logged ? "Done" : "Open")
                             } else {
-                                Button(action: onOpenChecklist) {
+                                Button { checklistMode = .log } label: {
                                     statusRow(item.title, symbol: item.kind == .number ? "number" : "text.alignleft",
                                               detail: logged ? "Logged" : "Open")
                                 }
@@ -399,67 +520,9 @@ public struct TodayScreen: View {
                 if let checklistNotice {
                     Text(checklistNotice).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                 }
-                Button("Open Checklist", action: onOpenChecklist)
-                    .buttonStyle(BriefAction(symbol: "chevron.right"))
-                    .accessibilityIdentifier("anchor.day-brief.open-checklist")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .accessibilityElement(children: .contain)
-    }
-
-    private func yesterday(_ key: String) -> some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            let day = days[key]
-            sectionTitle("Yesterday", progress: day.flatMap { $0.things.isEmpty ? nil : "\($0.completedCount) of 3 done" })
-            if let day, !day.things.isEmpty {
-                DisclosureGroup("See yesterday’s Three Things", isExpanded: $showsYesterday) {
-                    ForEach(ThreeThingsDay.slots, id: \.self) { slot in
-                        if let thing = day.things[slot] {
-                            HStack(spacing: Space.xs) {
-                                statusRow(thing.title, symbol: thing.isDone ? "checkmark.circle.fill" : "circle",
-                                          dimmed: thing.isDone, detail: thing.isDone ? "Done" : "Open")
-                                    .accessibilityElement(children: .combine)
-                                GoalItemMenu(title: thing.title, itemID: thing.id)
-                            }
-                        }
-                    }
-                }
-                .font(AnchorTypography.detail)
-                .foregroundStyle(theme.textSecondary)
-                .accessibilityIdentifier("anchor.three-things.yesterday")
-            } else if day != nil || prioritiesNotice != nil {
-                Text(day == nil ? "Yesterday’s priorities are unavailable." : "No Three Things set yesterday.")
-                    .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-    }
-
-    private func tomorrow(_ key: String) -> some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            let day = days[key]
-            sectionTitle("Tomorrow", progress: day.map { "\($0.things.count) of 3 set" })
-            if let day {
-                ForEach(ThreeThingsDay.slots, id: \.self) { slot in
-                    if let thing = day.things[slot] {
-                        HStack(spacing: Space.xs) {
-                            Label(thing.title, systemImage: "\(slot + 1).circle")
-                                .font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
-                            Spacer(minLength: 0)
-                            GoalItemMenu(title: thing.title, itemID: thing.id)
-                        }
-                    }
-                }
-                Button("Plan tomorrow") { editor = DayEditor(day: day, label: "Tomorrow", initialSlot: 0) }
-                    .buttonStyle(BriefAction())
-                    .accessibilityIdentifier("anchor.three-things.edit-tomorrow")
-            } else if prioritiesNotice != nil {
-                Text("Tomorrow’s priorities are unavailable.").font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
     }
 
@@ -504,7 +567,7 @@ public struct TodayScreen: View {
 
     private func statusRow(_ title: String, symbol: String, dimmed: Bool = false, placeholder: Bool = false, detail: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-            Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 20).accessibilityHidden(true)
+            Image(systemName: symbol).font(.title3.weight(.regular)).frame(width: 20).accessibilityHidden(true)
                 .foregroundStyle(dimmed ? theme.positive : theme.textSecondary)
             Text(title)
                 .strikethrough(dimmed)

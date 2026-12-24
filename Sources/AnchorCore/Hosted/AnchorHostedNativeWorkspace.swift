@@ -42,20 +42,13 @@ struct AnchorHostedForegroundRetry {
     }
 
     mutating func beginVerification() { waitingForStorage = false }
-    var canRetry: Bool { (1...4).contains(failures) }
 
-    // The short retry budget limits use of a separately verified existing replica.
-    // After that, keep the data hidden and periodically request fresh verification.
+    // Backoff controls polling frequency, never the lifetime of an open planner.
     var needsVerification: Bool { waitingForStorage || failures > 0 }
     var delay: Duration { waitingForStorage ? .seconds(5) : .seconds([5, 5, 10, 20, 30, 30][min(failures, 5)]) }
 
     mutating func recordFailure() { failures = min(failures + 1, 5) }
     mutating func reset() { self = Self() }
-
-    func verifiesActiveReplica(_ grant: HostedJournalAuthority, epoch: String, cursor: Int64) -> Bool {
-        !waitingForStorage && canRetry && grant.isValid && grant.state == .active && grant.nativeAllowed
-            && grant.epoch == epoch && grant.sequence >= cursor
-    }
 
     static func isTransient(_ error: any Error) -> Bool {
         if let hosted = error as? HostedJournalError {
@@ -84,7 +77,8 @@ struct AnchorHostedForegroundRetry {
     private static let log = Logger(subsystem: "com.significanthobbies.anchor", category: "HostedAccess")
     public private(set) var status: Status = .checking {
         didSet {
-            if status == .ready && oldValue != .ready { Self.log.notice("Verified planner ready") }
+            if status != .ready { focusPending = false; pendingFocus = nil }
+            if status == .ready && oldValue != .ready { Self.log.notice("Planner ready") }
         }
     }
     private var awaitingActivation = false
@@ -292,7 +286,7 @@ struct AnchorHostedForegroundRetry {
         guard token == generation, !Task.isCancelled, !isBusy else { return }
         awaitingActivation = false
         if status == .suspended, foregroundRetry.needsVerification, rejectedLocalDraft == nil {
-            await runForegroundSync(background: true)
+            await runForegroundSync()
         } else {
             await restoreConnection(retry: nil)
         }
@@ -307,6 +301,8 @@ struct AnchorHostedForegroundRetry {
         }
         // Never carry any old owner's draft references into a new account proof.
         rejectedLocalDraft = nil
+        authority = nil
+        privateAnnotationsReady = false
         ledger = nil
         replication = nil
         applier = nil
@@ -325,6 +321,17 @@ struct AnchorHostedForegroundRetry {
                 guard let deviceID = try await client.localDeviceID(), retry?.deviceID == nil || retry?.deviceID == deviceID
                 else { throw HostedJournalError.nativeAccessDisabled }
                 restoreRetryBinding = .init(owner: owner, deviceID: deviceID, epoch: retry?.epoch)
+                // localDeviceID checks the current Apple owner against the enrolled signer.
+                // Never wait on the hosted service or migration marker for a complete replica.
+                try Task.checkCancellation()
+                if let epoch = try AnchorHostedStartupGate.localEpoch(ownerFingerprint: owner),
+                   retry?.epoch == nil || retry?.epoch == epoch,
+                   try openLocalReplica(owner: owner, epoch: epoch, deviceID: deviceID,
+                       location: .init(base: Self.workspaceURL(owner, epoch: epoch, deviceID: deviceID))) {
+                    restoreRetryBinding?.epoch = epoch
+                    try await synchronizeActive(initial: false)
+                    return
+                }
             }
             if let draft = try Self.readDraft(owner),
                 !(try await AnchorHostedAuthorityFence().exists(ownerFingerprint: owner))
@@ -403,6 +410,44 @@ struct AnchorHostedForegroundRetry {
         }
     }
 
+    /// Reopen only the selected generation. Never create a new empty store from
+    /// a stale ledger, resurrect a rejected draft, or replay a partial feed.
+    func openLocalReplica(owner: String, epoch: String, deviceID: String,
+                          location: AnchorHostedReplicaLocation) throws -> Bool {
+        let root = try location.current()
+        let url = root.appending(path: "ledger.json")
+        let store = root.appending(path: "replica.store")
+        guard FileManager.default.fileExists(atPath: url.path),
+              FileManager.default.fileExists(atPath: store.path) else { return false }
+        let local = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch,
+                                                  deviceID: deviceID, frozenSnapshot: nil)
+        guard local.phase == .active, local.bootstrapComplete, local.privateBootstrapComplete,
+              local.pendingPage == nil, local.rejectedCommitCode == nil else { return false }
+        let applier = try AnchorHostedReplicaApplier(replicaURL: store)
+        attach(local, applier: applier, owner: owner,
+               privateStore: AnchorPrivateAnnotations(container: applier.container), root: root)
+        backgroundOperation = true
+        showsSyncProgress = false
+        container = applier.container
+        status = .ready
+        updateFocusDisplay()
+        message = "Syncing changes…"
+        Self.log.notice("Local planner opened before hosted sync")
+        return true
+    }
+
+    private func attach(_ local: AnchorHostedReplicaLedger, applier: AnchorHostedReplicaApplier,
+                        owner: String, privateStore: AnchorPrivateAnnotations, root: URL) {
+        let replication = AnchorHostedReplication(ledger: local, transport: client)
+        self.ledger = local
+        self.replication = replication
+        self.applier = applier
+        self.ownerFingerprint = owner
+        privateSync = AnchorPrivateAnnotationSync(
+            annotations: privateStore, ownerFingerprint: owner,
+            bookkeepingURL: root.appending(path: "private-mirror.json"))
+    }
+
     private func open(owner: String, current: HostedJournalAuthority) async throws {
         guard current.isValid, current.nativeAllowed, try await Self.appleOwnerFingerprint() == owner,
             current.state == .active || current.state == .staging
@@ -442,15 +487,9 @@ struct AnchorHostedForegroundRetry {
         let applier = try AnchorHostedReplicaApplier(replicaURL: root.appending(path: "replica.store"))
         let privateStore = AnchorPrivateAnnotations(container: applier.container)
         if let draft { try privateStore.retain(draft.privateRevisions) }
-        let replication = AnchorHostedReplication(ledger: local, transport: client)
-        self.ledger = local
-        self.replication = replication
-        self.applier = applier
-        self.ownerFingerprint = owner
+        attach(local, applier: applier, owner: owner, privateStore: privateStore, root: root)
         authority = current
-        privateSync = AnchorPrivateAnnotationSync(
-            annotations: privateStore, ownerFingerprint: owner,
-            bookkeepingURL: root.appending(path: "private-mirror.json"))
+        guard let replication else { throw WorkspaceError.sourceNotReady }
         _ = try await replication.recover()
         if local.rejectedCommitCode != nil {
             try exposeRejectedLocalDraft()
@@ -499,27 +538,27 @@ struct AnchorHostedForegroundRetry {
             showsSyncProgress = true
             return
         }
-        await runForegroundSync(background: false)
+        await runForegroundSync()
     }
 
     /// One quiet scheduler owns automatic checks and bounded recovery.
     public func checkHostedInForeground() async {
-        await runForegroundSync(background: true)
+        await runForegroundSync()
     }
 
-    private func runForegroundSync(background: Bool) async {
+    private func runForegroundSync() async {
         #if DEBUG
         if ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" { return }
         #endif
         guard !isBusy, !waitingForExplicitOperation else { return }
         let shouldVerify = status == .suspended && foregroundRetry.needsVerification && rejectedLocalDraft == nil
-        if shouldVerify, ledger?.phase != .active, let retry = restoreRetryBinding {
-            await restoreConnection(retry: retry)
+        if shouldVerify, ledger?.phase != .active {
+            await restoreConnection(retry: restoreRetryBinding)
             return
         }
         let recovering = shouldVerify && ledger?.phase == .active
         guard status == .ready || status == .bootstrapping || recovering else { return }
-        await perform(background: background && status == .ready, recoverOnTransient: true) { [self] in
+        await perform(background: status == .ready, recoverOnTransient: true) { [self] in
             try await synchronizeActive(initial: status != .ready)
         }
         guard !waitingForExplicitOperation, status == .ready else { return }
@@ -548,7 +587,7 @@ struct AnchorHostedForegroundRetry {
     // Wait for a retiring operation before deciding whether to reopen.
     public func checkPlannerAccess(onActivation: Bool) async {
         let token = generation
-        if onActivation { await operationTask?.value }
+        if onActivation && status != .ready { await operationTask?.value }
         guard !Task.isCancelled, generation == token else { return }
         let check = Task { @MainActor in
             guard generation == token, rejectedLocalDraft == nil else { return }
@@ -693,7 +732,7 @@ struct AnchorHostedForegroundRetry {
         userRejectionNotice = nil
         var applied = false
         var submissionAttempted = false
-        await perform(allowRejectedAction: true, recoverOnTransient: true) { [self] in
+        await perform(allowRejectedAction: true, background: true, recoverOnTransient: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
             try await settleBeforeExplicitSemantic()
             var wireArguments = arguments
@@ -920,6 +959,7 @@ struct AnchorHostedForegroundRetry {
             guard revoked.epoch == current.epoch, !revoked.nativeAllowed else {
                 throw HostedJournalError.invalidResponse
             }
+            try ledger?.suspend()
             container = nil
             status = .suspended
             message = "Hosted access is revoked on this device. Other devices retain their own access."
@@ -949,11 +989,90 @@ struct AnchorHostedForegroundRetry {
         return try annotations.recoveryItems()
     }
 
+    public private(set) var focusPending = false
+    public private(set) var pendingFocus: HostedFocusDisplay?
+    @ObservationIgnored private var drainingFocus = false
+
+    private func updateFocusDisplay() {
+        let queue = status == .ready ? ledger?.focusQueue : nil
+        focusPending = queue != nil
+        pendingFocus = queue?.display
+    }
+
+    /// Publish only after the exact action and its private draft are durable.
+    /// The projection survives switching tabs and does not dirty SwiftData.
+    @discardableResult
+    public func submitFocus(_ action: HostedFocusAction, expected: UUID?, privateNote: String? = nil) -> Bool {
+        guard status == .ready, let ledger, let container else { return false }
+        do {
+            var current: HostedFocusDisplay?
+            if ledger.focusQueue == nil {
+                let timer = try logicalTimerState()
+                guard timer.sessionID == expected else { throw WorkspaceError.missingDraft }
+                if let id = timer.sessionID {
+                    let query = FetchDescriptor<FocusSession>(predicate: #Predicate { $0.id == id })
+                    guard let session = try container.mainContext.fetch(query).first, session.isActive else {
+                        throw WorkspaceError.missingDraft
+                    }
+                    current = .init(id: id, intent: session.intent, account: session.account, capturePending: timer.capturePending)
+                }
+            }
+            try ledger.enqueueFocus(action, current: current, expected: expected, privateNote: privateNote, now: Date())
+            updateFocusDisplay()
+            scheduleFocusDelivery()
+            return true
+        } catch {
+            message = "Couldn’t save this Focus action. Check the timer and try again."
+            return false
+        }
+    }
+
+    private func scheduleFocusDelivery() {
+        guard status == .ready, !drainingFocus, replication != nil, ledger?.focusQueue?.commands.isEmpty == false else { return }
+        drainingFocus = true
+        let token = generation
+        Task { @MainActor [self] in
+            defer {
+                drainingFocus = false
+                updateFocusDisplay()
+            }
+            while generation == token, status == .ready, !Task.isCancelled,
+                  let ledger, let replication, let head = ledger.focusQueue?.commands.first {
+                if isBusy || waitingForExplicitOperation {
+                    if let task = operationTask { await task.value }
+                    else { try? await Task.sleep(for: .milliseconds(30)) }
+                    continue
+                }
+                userRejectionNotice = nil
+                await perform(allowRejectedAction: true, background: true, recoverOnTransient: true) { [self] in
+                    try await settleBeforeExplicitSemantic()
+                    guard generation == token, self.ledger === ledger else { throw CancellationError() }
+                    // Chain quick actions from exact receipts without a full
+                    // journal refresh between every click.
+                    while let queue = ledger.focusQueue, let command = queue.commands.first,
+                          ledger.appliedPrivateSemanticNote == nil {
+                        try Task.checkCancellation()
+                        guard generation == token, self.ledger === ledger else { throw CancellationError() }
+                        _ = try await replication.semantic(name: "anchor_hosted_timer_command",
+                            arguments: queue.arguments(), confirmed: true, privateNote: command.privateNote)
+                    }
+                    try await synchronizeActive(initial: false, through: ledger.focusQueue?.sequence ?? 0)
+                }
+                // A blocked draft or transient error must not spin or replay
+                // an ambiguous request. Foreground recovery owns that case.
+                if ledger.focusQueue?.commands.first?.requestID == head.requestID { break }
+            }
+        }
+    }
+
     public struct LogicalTimerState: Equatable {
         public let sessionID: UUID?
         public let capturePending: Bool
     }
     public func logicalTimerState() throws -> LogicalTimerState {
+        if focusPending {
+            return LogicalTimerState(sessionID: pendingFocus?.id, capturePending: pendingFocus?.capturePending ?? false)
+        }
         // This continuity domain is not a SwiftData @Query. Observe completed
         // sync so timer-only changes refresh even without a session-row write.
         _ = lastSync
@@ -1567,6 +1686,17 @@ struct AnchorHostedForegroundRetry {
     /// Hide only provider events with an exact current private mapping to a
     /// shared block. Unmapped cross-device EventKit entries are explicitly
     /// previews, never silently matched against a title or time.
+    public func mappedCalendarKey(for id: UUID, publisher: CalendarPublisherStatus?) -> String? {
+        guard let fingerprint = publisher?.mappingFingerprint, let container, let epoch = authority?.epoch,
+              let installation = try? AnchorHostedCalendarMapping.installationIdentity(),
+              let map = try? AnchorHostedCalendarMapping.recover(epoch: epoch, fingerprint: fingerprint,
+                  installation: installation, revisions: AnchorPrivateAnnotations(container: container).revisions()),
+              let key = map.links.first(where: { $0.blockID == id })?.eventKey else { return nil }
+        if GoogleCalendarEvent.linkedCalendar(key)?.accountID == "apple-eventkit",
+           map.baseline.appleInstallation != installation { return nil }
+        return key
+    }
+
     public func unrepresentedCalendarEvents(_ events: [GoogleCalendarEvent], publisher: CalendarPublisherStatus?) -> [GoogleCalendarEvent] {
         guard let publisher, let fingerprint = publisher.mappingFingerprint, let container, let epoch = authority?.epoch,
               let installation = try? AnchorHostedCalendarMapping.installationIdentity(),
@@ -1975,7 +2105,10 @@ struct AnchorHostedForegroundRetry {
         status = .ready
         foregroundRetry.reset()
         restoreRetryBinding = nil
-        if initial || !backgroundOperation || startCursor != ledger.cursor || checkedPrivate { lastSync = Date() }
+        try ledger.reconcileFocus()
+        updateFocusDisplay()
+        scheduleFocusDelivery()
+        if lastSync == nil || initial || !backgroundOperation || startCursor != ledger.cursor || checkedPrivate { lastSync = Date() }
         if let userRejectionNotice { message = userRejectionNotice }
         else if pendingLocalChanges { message = "Local edits are awaiting hosted sync." }
         else {
@@ -2031,7 +2164,7 @@ struct AnchorHostedForegroundRetry {
 
     private static let definitiveUserRejections = ["conflict", "invalid_input", "protected_record", "reference_missing", "invalid_record"]
 
-    private func perform(
+    func perform(
         allowRejectedAction: Bool = false, background: Bool = false, recoverOnTransient: Bool = false,
         preserveCalendarOnCancellation: Bool = false,
         _ action: @escaping @MainActor () async throws -> Void
@@ -2134,31 +2267,29 @@ struct AnchorHostedForegroundRetry {
             return
         }
         if recoverOnTransient, token == generation, !Task.isCancelled,
-            (ledger?.phase == .active || restoreRetryBinding?.deviceID != nil),
+            (ledger?.phase == .active || ledger == nil),
             AnchorHostedForegroundRetry.isTransient(error)
         {
             foregroundRetry.recordFailure()
-            // A failed poll cannot authorize access. Keep the open planner only
-            // after a separate signed read verifies this exact active replica.
-            if foregroundRetry.canRetry, backgroundOperation, status == .ready,
-                let ledger, ledger.phase == .active, ledger.bootstrapComplete,
-                ledger.pendingPage == nil, ledger.pendingCommit == nil, ledger.pendingSemantic == nil,
-                let owner = ownerFingerprint, let device = ledger.deviceID,
-                let verified = try? await client.authority(),
-                foregroundRetry.verifiesActiveReplica(verified, epoch: ledger.epoch, cursor: ledger.cursor),
-                (try? await client.localDeviceID()) == device,
-                (try? await Self.appleOwnerFingerprint()) == owner,
-                token == generation, !Task.isCancelled
-            {
-                authority = verified
+            // A connectivity failure cannot invalidate an already-open local
+            // session. Explicit denial, account changes and lock still close it.
+            if status == .ready, container != nil, ledger?.phase == .active,
+               ledger?.rejectedCommitCode == nil, ledger?.pendingPage == nil {
                 privateAnnotationsReady = false
-                message = userRejectionNotice ?? "Sync delayed. Retrying…"
+                message = userRejectionNotice ?? "Offline. Sync will retry automatically."
                 return
             }
-            guard token == generation else { return }
         } else {
             foregroundRetry.reset()
             restoreRetryBinding = nil
+        }
+        if ledger?.phase == .active, let hosted = error as? HostedJournalError {
+            switch hosted {
+            case .nativeAccessDisabled, .identity(.deviceNotAuthorized), .server(code: "invalid_device", _),
+                 .server(code: "authority_changed", _), .server(code: "account_mismatch", _):
+                try? ledger?.suspend()
+            default: break
+            }
         }
         privateAnnotationsReady = false
         container = nil

@@ -8,6 +8,59 @@ import Testing
 @MainActor
 @Suite("Calendar sync coordinator")
 struct CalendarCoordinatorTests {
+    @Test func removingAnImportedOccurrenceHidesItsMirrorAndPreservesHistory() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "schedule.store")
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let event = GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: "team", eventID: "1",
+            title: "Standup", start: start, end: start.addingTimeInterval(1800))
+        var google = event
+        google.accountID = "google"
+        google.eventID = "2"
+        var later = event
+        later.start.addTimeInterval(86400)
+        later.end.addTimeInterval(86400)
+        later.eventID = "3"
+        let events = [event, google, later]
+        let id = UUID()
+        do {
+            let container = try AnchorStore.makeContainer(kind: .localOnly, url: url)
+            let edited = PlanBlock(id: id, title: "Moved standup", plannedStart: start.addingTimeInterval(600), plannedSeconds: 600)
+            edited.actualStartedAt = start
+            edited.actualEndedAt = event.end
+            container.mainContext.insert(edited)
+            try container.mainContext.save()
+            let keys = CalendarBlockVisibility.removalKeys(for: edited, preview: false, mappedKey: event.linkKey,
+                events: events, plans: [edited])
+            #expect(keys == [CalendarBlockVisibility.marker(id), event.linkKey, google.linkKey])
+            try CalendarBlockVisibility.remember(keys, in: container)
+            try CalendarBlockVisibility.remember(keys, in: container)
+        }
+        let reopened = try AnchorStore.makeContainer(kind: .localOnly, url: url)
+        let markers = try reopened.mainContext.fetch(FetchDescriptor<RemovedCalendarOccurrence>())
+        #expect(markers.count == 3)
+        let removed = Set(markers.map(\.eventKey))
+        let plans = try reopened.mainContext.fetch(FetchDescriptor<PlanBlock>())
+        #expect(plans.first?.actualStartedAt == start && plans.first?.actualEndedAt == event.end)
+        #expect(CalendarBlockVisibility.filter(plans, accounts: [], disconnected: [], removed: removed).isEmpty)
+        let visible = CalendarBlockVisibility.previews(events, excluding: removed)
+        #expect(visible.map(\.externalEventKey) == [later.linkKey])
+    }
+
+    @Test func removingAPreviewUsesOccurrenceIdentityRatherThanTransientUUID() throws {
+        let start = Date()
+        let event = GoogleCalendarEvent(accountID: AppleCalendarStore.account, calendarID: "home", eventID: "1",
+            title: "Review", start: start, end: start.addingTimeInterval(1800))
+        var other = event
+        other.eventID = "another"
+        let block = try #require(CalendarBlockVisibility.previews([event], excluding: []).first)
+        let keys = CalendarBlockVisibility.removalKeys(for: block, preview: true, mappedKey: nil,
+                                                       events: [event, other], plans: [])
+        #expect(keys == [event.linkKey])
+        #expect(CalendarBlockVisibility.previews([event, other], excluding: keys).map(\.externalEventKey) == [other.linkKey])
+    }
+
     @Test func editingAPreviewCreatesOnePlanAndKeepsSourceIdentifiersPrivate() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         let context = container.mainContext

@@ -115,10 +115,11 @@ struct AppArchitectureTests {
         #expect(macTarget.contains("CFBundleDisplayName: $(PRODUCT_NAME)"))
     }
 
-    @Test("Today, Schedule, Focus, Checklist, Goals, and Analysis are first-class destinations")
+    @Test("Focus and Checklist live in Today on both platforms")
     func checklistNavigation() {
-        #expect(AnchorTab.destinations == [.today, .schedule, .focus, .checklist, .goals, .history])
-        #expect(AnchorTab.demoValue("checklist") == .checklist)
+        #expect(AnchorTab.destinations == [.today, .schedule, .goals, .history])
+        #expect(AnchorTab.demoValue("checklist") == .today)
+        #expect(AnchorTab.demoValue("focus") == .today)
         #expect(AnchorTab.demoValue("today") == .today)
         #expect(AnchorTab.demoValue("day") == .schedule)
     }

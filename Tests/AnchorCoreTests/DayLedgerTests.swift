@@ -9,6 +9,33 @@ struct DayLedgerTests {
                        end: midnight.addingTimeInterval(Double(end * 60)))
     }
 
+    @MainActor @Test func focusRecordsOnceOnFinishWithOrWithoutAScheduledBlock() throws {
+        let session = FocusSession(goal: nil, intent: "Read", plannedSeconds: 1500, startedAt: midnight)
+        func recorded(_ blocks: [PlanBlock]) -> [DayLedgerEntry] {
+            DayLedgerActuals.materialize(saved: [], blocks: blocks, sessions: [session], allBlocks: blocks)
+        }
+        #expect(recorded([]).isEmpty)
+        session.endedAt = midnight.addingTimeInterval(600)
+        session.stateRaw = SessionState.finished.rawValue
+        let standalone = recorded([])
+        #expect(standalone.count == 1)
+        let entry = try #require(standalone.first)
+        #expect(entry.id == session.id)
+        #expect(entry.title == "Read")
+        #expect(entry.start == midnight)
+        #expect(entry.end == session.endedAt)
+        #expect(entry.sourcePlanID == nil)
+
+        let block = PlanBlock(title: "Reading", plannedStart: midnight, plannedSeconds: 1500)
+        block.sessionID = session.id
+        block.actualStartedAt = midnight
+        block.actualEndedAt = session.endedAt
+        let linked = recorded([block])
+        #expect(linked.count == 1)
+        #expect(linked.first?.sourcePlanID == block.id)
+        #expect(linked.first?.sourceSessionID == session.id)
+    }
+
     @Test func editsSurviveReopeningAndRejectStaleCopies() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

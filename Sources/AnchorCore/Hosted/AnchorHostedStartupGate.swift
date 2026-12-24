@@ -16,6 +16,16 @@ public enum AnchorHostedStartupGate {
         let epoch: String?
     }
 
+    static func localEpoch(ownerFingerprint: String, at file: URL? = nil) throws -> String? {
+        let url = file ?? localFenceURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let fence = try JSONDecoder().decode(LocalFence.self, from: Data(contentsOf: url))
+        guard fence.ownerFingerprint == ownerFingerprint else { throw CocoaError(.fileReadNoPermission) }
+        guard let epoch = fence.epoch else { return nil }
+        guard UUID(uuidString: epoch)?.uuidString.lowercased() == epoch else { throw CocoaError(.fileReadCorruptFile) }
+        return epoch
+    }
+
     static func persistPreparation(ownerFingerprint: String, at file: URL? = nil) throws {
         let url = file ?? localFenceURL
         guard ownerFingerprint.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {

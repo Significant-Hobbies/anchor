@@ -53,6 +53,41 @@ struct CalendarBlockVisibility: DynamicProperty {
         }
     }
 
+    /// Suppress the displayed occurrence and its paired provider copy. A preview
+    /// gets a fresh UUID on every refresh, so only its provider key is durable.
+    static func removalKeys(for block: PlanBlock, preview: Bool, mappedKey: String?,
+                            events: [GoogleCalendarEvent], plans: [PlanBlock]) -> Set<String> {
+        var keys: Set<String> = preview ? [] : [marker(block.id)]
+        let source = block.externalEventKey ?? mappedKey
+        if let source { keys.insert(source) }
+        let timed = events.filter { !$0.isAllDay && !$0.isCancelled }
+        let exact = timed.first { $0.linkKey == source }
+        let matching = timed.filter {
+            $0.start == (exact?.start ?? block.plannedStart) &&
+            normalized($0.title) == normalized(exact?.title ?? block.title)
+        }
+        if let exact {
+            let mirrors = matching.filter {
+                $0.end == exact.end && ($0.accountID == AppleCalendarStore.account) != (exact.accountID == AppleCalendarStore.account)
+            }
+            if mirrors.count == 1 { keys.insert(mirrors[0].linkKey) }
+        } else if source == nil {
+            let sameDuration = matching.filter { $0.end == block.plannedEnd }
+            let candidates = sameDuration.isEmpty ? matching : sameDuration
+            // Imported replicas may lack a private provider map. Never guess
+            // between unrelated meetings in the same slot.
+            if candidates.count == 1 || (candidates.count == 2 && candidates[0].end == candidates[1].end &&
+                (candidates[0].accountID == AppleCalendarStore.account) != (candidates[1].accountID == AppleCalendarStore.account)) {
+                keys.formUnion(candidates.map(\.linkKey))
+            }
+        }
+        if !preview, let copy = mirrors(plans)[block.id] {
+            keys.insert(marker(copy.id))
+            if let key = copy.externalEventKey { keys.insert(key) }
+        }
+        return keys
+    }
+
     static func remember(_ keys: Set<String>, in container: ModelContainer) throws {
         let context = ModelContext(container)
         context.autosaveEnabled = false

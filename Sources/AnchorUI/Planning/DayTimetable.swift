@@ -236,6 +236,8 @@ struct DayTimetable: View {
         var edit: (() -> Void)?
         var focus: (() -> Void)?
         var remove: (() -> Void)?
+        var calendarRemoval: (() -> HostedCalendarRemoval)?
+        var removeCalendar: ((HostedCalendarRemoval) -> Void)?
         var preview = false
     }
 
@@ -686,6 +688,7 @@ private struct TimetableBlockCard: View {
     @Environment(\.anchorTheme) private var theme
     @State private var showsActions = false
     @State private var showsMore = false
+    @State private var pendingRemoval: HostedCalendarRemoval?
 
     let interaction: CalendarEntryInteraction
     let entry: DayTimetable.Entry
@@ -775,70 +778,99 @@ private struct TimetableBlockCard: View {
         .help(category.rawValue.capitalized)
         .foregroundStyle(theme.textPrimary.opacity(0.91))
         .opacity(cardOpacity)
-        .popover(isPresented: $showsActions, arrowEdge: actionsArrow) {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                if !showsMore {
-                    VStack(alignment: .leading, spacing: Space.xxs) {
-                        Text(block.title).font(.headline)
-                        SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
-                        ScheduleEntryDetails(title: block.title, category: category)
-                        if entry.hostedActions?.preview != true { metaLine }
-                    }.padding(Space.xxs)
-                    Divider()
-                }
-                if let actions = entry.hostedActions {
-                    if let edit = actions.edit { actionRow("Edit entry", icon: "pencil") { choose(edit) } }
-                    if !actions.preview {
-                        if let focus = actions.focus { actionRow("Start focus", icon: "play") { choose(focus) } }
-                        actionRow(actuals.recordedIDs.contains(block.id) ? "Recorded time" : "Log actual time…", icon: "clock") {
-                            choose { actuals.check(block) }
-                        }.disabled(!actuals.available)
-                    }
-                    if let remove = actions.remove {
-                        actionRow(block.templateID == nil ? "Remove from Anchor…" : "Delete this occurrence…", icon: "trash") {
-                            choose(remove)
-                        }.foregroundStyle(theme.negative)
-                    }
-                } else {
-                    if showsMore {
-                        actionRow("Back", icon: "chevron.left") { showsMore = false }
-                        Divider()
-                        secondaryChoices
-                    } else {
-                        if entry.linkedSession?.isActive == true {
-                            actionRow("Open timer", icon: "timer") { choose(onOpenFocus) }
-                        } else if block.state == .inProgress {
-                            actionRow("Finish now", icon: "checkmark") { choose(onComplete) }
-                        }
-                        let recorded = actuals.recordedIDs.contains(block.id)
-                        actionRow(recorded ? "Edit done entry" : "Mark as done", icon: "checkmark.square") {
-                            choose { actuals.check(block) }
-                        }.disabled(!actuals.available)
-                        actionRow(block.externalEventKey == nil ? "Edit entry" : "Edit event", icon: "pencil") { choose(onEdit) }
-                        actionRow("More", icon: "ellipsis") { showsMore = true }
-                    }
-                    Divider()
-                    let locked = entry.linkedSession?.isActive == true || block.state == .inProgress
-                    actionRow(block.externalEventKey != nil ? "Remove from Anchor…" :
-                              block.templateID == nil ? "Delete entry…" : "Delete this occurrence…", icon: "trash") {
-                        choose(onRemove)
-                    }
-                    .foregroundStyle(theme.negative)
-                    .disabled(locked)
-                    .accessibilityIdentifier("anchor.plan.delete")
-                    if locked {
-                        Text("Finish the timer before deleting.").font(.caption)
-                    }
+        .contextMenu {
+            if let request = entry.hostedActions?.calendarRemoval {
+                Button("Remove from Anchor…", systemImage: "trash", role: .destructive) {
+                    pendingRemoval = request()
+                    showsActions = true
                 }
             }
-            .padding(Space.xs)
-            .frame(width: 254)
-            .anchorTheme()
-            .presentationCompactAdaptation(.popover)
         }
-        .onChange(of: showsActions) { _, open in if !open { showsMore = false } }
+        .popover(isPresented: $showsActions, arrowEdge: actionsArrow) {
+            actionPanel
+        }
+        .onChange(of: showsActions) { _, open in if !open { showsMore = false; pendingRemoval = nil } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("anchor.today.block.\(block.id.uuidString)")
+    }
+
+    private var actionPanel: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            if !showsMore {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(block.title).font(.headline)
+                    SlotTimeRange(category: category, start: block.plannedStart, end: block.plannedEnd)
+                    ScheduleEntryDetails(title: block.title, category: category)
+                    if entry.hostedActions?.preview != true { metaLine }
+                }.padding(Space.xxs)
+                Divider()
+            }
+            if let request = pendingRemoval, let remove = entry.hostedActions?.removeCalendar {
+                Text("Your calendar and recorded time stay unchanged.")
+                    .font(.caption).foregroundStyle(theme.textSecondary).padding(Space.xxs)
+                actionRow("Cancel", icon: "xmark") { pendingRemoval = nil }
+                actionRow("Remove from Anchor", icon: "trash") {
+                    showsActions = false
+                    pendingRemoval = nil
+                    remove(request)
+                }
+                .foregroundStyle(theme.negative)
+                .accessibilityIdentifier("anchor.calendar.confirm-remove")
+            } else if let actions = entry.hostedActions {
+                if let edit = actions.edit { actionRow("Edit entry", icon: "pencil") { choose(edit) } }
+                if !actions.preview {
+                    if let focus = actions.focus { actionRow("Start focus", icon: "play") { choose(focus) } }
+                    actionRow(actuals.recordedIDs.contains(block.id) ? "Recorded time" : "Log actual time…", icon: "clock") {
+                        choose { actuals.check(block) }
+                    }.disabled(!actuals.available)
+                }
+                if let request = actions.calendarRemoval {
+                    actionRow("Remove from Anchor…", icon: "trash") {
+                        pendingRemoval = request()
+                    }
+                    .foregroundStyle(theme.negative)
+                    .accessibilityIdentifier("anchor.calendar.remove")
+                } else if let remove = actions.remove {
+                    actionRow(block.templateID == nil ? "Remove from Anchor…" : "Delete this occurrence…", icon: "trash") {
+                        choose(remove)
+                    }.foregroundStyle(theme.negative)
+                }
+            } else {
+                if showsMore {
+                    actionRow("Back", icon: "chevron.left") { showsMore = false }
+                    Divider()
+                    secondaryChoices
+                } else {
+                    if entry.linkedSession?.isActive == true {
+                        actionRow("Open timer", icon: "timer") { choose(onOpenFocus) }
+                    } else if block.state == .inProgress {
+                        actionRow("Finish now", icon: "checkmark") { choose(onComplete) }
+                    }
+                    let recorded = actuals.recordedIDs.contains(block.id)
+                    actionRow(recorded ? "Edit done entry" : "Mark as done", icon: "checkmark.square") {
+                        choose { actuals.check(block) }
+                    }.disabled(!actuals.available)
+                    actionRow(block.externalEventKey == nil ? "Edit entry" : "Edit event", icon: "pencil") { choose(onEdit) }
+                    actionRow("More", icon: "ellipsis") { showsMore = true }
+                }
+                Divider()
+                let locked = entry.linkedSession?.isActive == true || block.state == .inProgress
+                actionRow(block.externalEventKey != nil ? "Remove from Anchor…" :
+                          block.templateID == nil ? "Delete entry…" : "Delete this occurrence…", icon: "trash") {
+                    choose(onRemove)
+                }
+                .foregroundStyle(theme.negative)
+                .disabled(locked)
+                .accessibilityIdentifier("anchor.plan.delete")
+                if locked {
+                    Text("Finish the timer before deleting.").font(.caption)
+                }
+            }
+        }
+        .padding(Space.xs)
+        .frame(width: 254)
+        .anchorTheme()
+        .presentationCompactAdaptation(.popover)
     }
 
     @ViewBuilder

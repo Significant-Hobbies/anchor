@@ -6,7 +6,7 @@ import PersonalSyncKit
 @MainActor
 final class AnchorPrivateAnnotationSync {
     private let annotations: AnchorPrivateAnnotations
-    private let runtime: MirrorRuntime
+    private let bookkeepingURL: URL
     private let ownerFingerprint: String
     private var lastCheck: ContinuousClock.Instant?
     private var lastLocalFingerprint: String?
@@ -15,13 +15,18 @@ final class AnchorPrivateAnnotationSync {
     init(annotations: AnchorPrivateAnnotations, ownerFingerprint: String, bookkeepingURL: URL) {
         self.annotations = annotations
         self.ownerFingerprint = ownerFingerprint
+        self.bookkeepingURL = bookkeepingURL
+    }
+
+    // Reading the saved planner does not need a private CloudKit transport.
+    private lazy var runtime: MirrorRuntime = {
         let cloud = CloudKitMirrorTransport(
             containerIdentifier: AnchorStore.cloudKitIdentifier, zoneName: "AnchorPrivateAnnotations-v1",
             recordType: "AnchorPrivateAnnotation", payloadProtection: .encrypted, appendOnly: { _ in true })
-        runtime = MirrorRuntime(
+        return MirrorRuntime(
             transports: [AnchorOwnerBoundPrivateTransport(base: cloud, ownerFingerprint: ownerFingerprint)],
             store: MirrorBookkeepingStore(fileURL: bookkeepingURL))
-    }
+    }()
 
     /// Healthy hosted status polls run more frequently than the independent
     /// private CloudKit mirror. Local edits or retained editions bypass the

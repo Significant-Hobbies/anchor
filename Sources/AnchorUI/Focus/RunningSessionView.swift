@@ -13,57 +13,29 @@ public struct RunningSessionView: View {
     @Query(sort: \SavedTag.createdAt) private var savedTags: [SavedTag]
     private let controller: FocusController
 
-    private let nextBlock: PlanBlock?
     @State private var replacing = false
     @State private var replacementTitle = ""
 
-    public init(controller: FocusController, nextBlock: PlanBlock? = nil) {
-        self.nextBlock = nextBlock
+    public init(controller: FocusController) {
         self.controller = controller
     }
 
     private var session: FocusSession? { controller.session }
 
     public var body: some View {
-        ScrollView {
-            VStack(spacing: Space.lg) {
+        Card {
+            VStack(spacing: Space.sm) {
                 title
-                if let nextBlock {
-                    Text("Up next · " + nextBlock.title + " · " + nextBlock.plannedStart.formatted(date: Calendar.current.isDateInToday(nextBlock.plannedStart) ? .omitted : .abbreviated, time: .shortened))
-                        .font(.subheadline).foregroundStyle(theme.textSecondary)
-                } else {
-                    Text("Nothing else scheduled").font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
-                }
-
-                FocusRing(
-                    fraction: controller.fraction,
-                    isRunning: controller.isRunning,
-                    isOpenEnded: session?.account.isOpenEnded ?? false
-                ) {
-                    FocusClock(
-                        seconds: (session?.account.isOpenEnded ?? false) ? controller.elapsed : controller.remaining,
-                        caption: clockCaption,
-                        subcaption: clockSubcaption
-                    )
-                }
-                .frame(maxWidth: 340)
-                .padding(.vertical, Space.xs)
-
+                Text(Duration.seconds(session?.account.isOpenEnded == true ? controller.elapsed : controller.remaining)
+                    .formatted(.time(pattern: .hourMinuteSecond)))
+                    .font(.title.monospacedDigit())
+                Text(clockCaption).font(.caption)
                 transport
 
                 parkedList
             }
-            .padding(Space.lg)
-            #if os(iOS)
-            // Preserve a clear scroll landing above the floating tab bar so the
-            // main distraction action never reads as tucked underneath it.
-            .padding(.bottom, Space.xxl)
-            #endif
-            .frame(maxWidth: 620)
             .frame(maxWidth: .infinity)
-            .containerRelativeFrame(.vertical, alignment: .center)
         }
-        .background(theme.canvas)
     }
 
     // MARK: Pieces
@@ -125,12 +97,6 @@ public struct RunningSessionView: View {
         if controller.isPaused { return "Paused" }
         if session?.account.isOpenEnded == true { return "Elapsed" }
         return "Remaining"
-    }
-
-    private var clockSubcaption: String? {
-        let count = controller.parked.count
-        guard count > 0 else { return nil }
-        return count == 1 ? "1 thing parked" : "\(count) things parked"
     }
 
     private var transport: some View {

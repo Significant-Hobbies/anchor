@@ -6,7 +6,11 @@ import PersonalSyncKit
 enum AnchorHostedAppleOwner {
     static func fingerprint() async throws -> String {
         let container = CKContainer(identifier: AnchorStore.cloudKitIdentifier)
-        guard try await container.accountStatus() == .available else { throw HostedJournalError.accountMismatch }
+        switch try await container.accountStatus() {
+        case .available: break
+        case .couldNotDetermine, .temporarilyUnavailable: throw HostedJournalError.serviceUnavailable
+        default: throw HostedJournalError.accountMismatch
+        }
         let owner = try await container.userRecordID()
         try Task.checkCancellation()
         return SHA256.hash(data: Data(owner.recordName.utf8)).map { String(format: "%02x", $0) }.joined()
