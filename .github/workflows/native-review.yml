@@ -3,6 +3,10 @@ name: Anchor native review
 on:
   workflow_dispatch:
     inputs:
+      intel_runner:
+        description: Use the Intel macOS 26 pool when Arm runners are at capacity
+        type: boolean
+        default: false
       ios_only:
         description: Run only iPhone simulator qualification; skip Mac and Watch
         type: boolean
@@ -17,13 +21,13 @@ on:
         default: false
 
 concurrency:
-  group: anchor-native-review-${{ github.ref }}-${{ inputs.ios_only }}-${{ inputs.focused_mac_ui }}-${{ inputs.focused_ios_390 }}
+  group: anchor-native-review-${{ inputs.intel_runner }}-${{ github.ref }}-${{ inputs.ios_only }}-${{ inputs.focused_mac_ui }}-${{ inputs.focused_ios_390 }}
   cancel-in-progress: true
 
 jobs:
   review:
     name: Isolated Mac and iPhone journeys
-    runs-on: macos-26
+    runs-on: ${{ inputs.intel_runner && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
