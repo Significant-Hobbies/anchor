@@ -99,7 +99,7 @@ struct TodayScreen<Focus: View>: View {
             }
             .onChange(of: dates.todayKey) { priorityDay = .today }
             .task(id: dates.todayKey) {
-                if scenePhase == .active { refresh() }
+                if hostedReplica || scenePhase == .active { refresh() }
             }
         }
         .background(theme.canvas)

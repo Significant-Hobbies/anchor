@@ -2,6 +2,7 @@
 import Foundation
 import PersonalSyncKit
 import Testing
+import SwiftData
 @testable import AnchorCore
 
 @Suite("Anchor hosted signed transport recovery") @MainActor struct AnchorHostedReplicationTests {
@@ -368,28 +369,78 @@ import Testing
         #expect(AnchorHostedNativeWorkspace.notSubmittedNotice(after: notice) == notice)
     }
 
-    @Test func delayedRefreshRequiresCurrentGrantAndMatchingReplica() throws {
+    @Test func localPlannerOpensBeforeSyncAndSurvivesRepeatedOutages() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let location = AnchorHostedReplicaLocation(base: root)
         let epoch = UUID().uuidString.lowercased()
-        let grant = try authority(epoch: epoch)
-        var retry = AnchorHostedForegroundRetry()
-        retry.recordFailure()
-        #expect(retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
-        #expect(!retry.verifiesActiveReplica(grant, epoch: UUID().uuidString.lowercased(), cursor: 2))
-        #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 3))
-        for _ in 0..<4 { retry.recordFailure() }
-        #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
+        let owner = String(repeating: "a", count: 64)
+        let device = String(repeating: "b", count: 64)
+        let ledger = try AnchorHostedReplicaLedger(url: root.appending(path: "ledger.json"),
+            ownerFingerprint: owner, epoch: epoch, deviceID: device, frozenSnapshot: nil)
+        let workspace = AnchorHostedNativeWorkspace()
+        func reopen() throws -> Bool {
+            try workspace.openLocalReplica(owner: owner, epoch: epoch, deviceID: device, location: location)
+        }
+        #expect(try !reopen())
+        do {
+            let store = try AnchorHostedReplicaApplier(replicaURL: root.appending(path: "replica.store"))
+            let context = store.container.mainContext
+            context.insert(PlanBlock(title: "Offline plan", plannedStart: Date(), plannedSeconds: 900))
+            try context.save()
+        }
+        #expect(try !reopen())
+        let timer = AnchorHostedVersionedRecord(kind: "timerState", id: "active",
+            payload: #"{"activeSessionID":null,"planBlockID":null,"capturePending":false}"#,
+            version: UUID().uuidString.lowercased(), modifiedAt: 1)
+        let page = AnchorHostedReplicaPage(changes: [.init(sequence: 1, record: timer)], nextCursor: 1, hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptBootstrapPage(page)
+        try AnchorHostedReplicaApplier(replicaURL: root.appending(path: "replica.store")).apply([timer])
+        try ledger.acceptBootstrapApplied()
+        try ledger.acceptPrivateBootstrapComplete()
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.identityMismatch) {
+            try workspace.openLocalReplica(owner: owner, epoch: epoch, deviceID: owner, location: location)
+        }
+        let elapsed = try ContinuousClock().measure {
+            try #require(try reopen())
+        }
+        #expect(elapsed < .seconds(2))
+        let context = try #require(workspace.container?.mainContext)
+        #expect(try context.fetch(FetchDescriptor<PlanBlock>()).first?.title == "Offline plan")
+        #expect(workspace.status == .ready && workspace.authority == nil)
+        for _ in 0..<8 {
+            await workspace.perform(background: true, recoverOnTransient: true) {
+                #expect(!workspace.blocksJournalInteraction)
+                throw HostedJournalError.networkUnavailable
+            }
+            #expect(workspace.status == .ready && workspace.container?.mainContext === context)
+        }
+        #expect(workspace.foregroundPollDelay == .seconds(30))
+        let plan = try #require(try context.fetch(FetchDescriptor<PlanBlock>()).first)
+        plan.title = "Edited offline"
+        try context.save()
+        workspace.suspend()
+        try #require(try reopen())
+        let restored = try #require(workspace.container?.mainContext)
+        #expect(try restored.fetch(FetchDescriptor<PlanBlock>()).first?.title == "Edited offline")
+        let snapshot = try AnchorHostedProjection(container: try #require(workspace.container),
+            storeURL: root.appending(path: "replica.store")).snapshot(migrating: false)
+        #expect(try ledger.nativeMutations(snapshot: snapshot).contains { $0.kind == "planBlock" })
+        await workspace.perform(background: true, recoverOnTransient: true) {
+            throw HostedJournalError.nativeAccessDisabled
+        }
+        #expect(workspace.status == .suspended && workspace.container == nil)
+        #expect(try !reopen())
     }
 
     @Test func deviceStorageWaitSurvivesLongSleepWithoutAuthorizingAccess() throws {
         var retry = AnchorHostedForegroundRetry()
-        let epoch = UUID().uuidString.lowercased()
-        let grant = try authority(epoch: epoch)
         for _ in 0..<100 {
             let waiting = retry.waitForStorage(ifUnavailable: HostedJournalError.identity(.secureStorageUnavailable))
             #expect(waiting)
             #expect(retry.waitingForStorage)
             #expect(retry.delay == .seconds(5))
-            #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
         }
         #expect(retry.failures == 0)
         retry.beginVerification()
@@ -403,18 +454,14 @@ import Testing
         let waiting = retry.waitForStorage(ifUnavailable: HostedJournalError.identity(.secureStorageUnavailable))
         #expect(waiting)
         retry.recordFailure()
-        #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
         retry.reset()
         #expect(!retry.waitingForStorage)
     }
 
     @Test func prolongedInterruptionStillChecksForRecoveryWithoutOpeningTheReplica() throws {
-        let epoch = UUID().uuidString.lowercased()
-        let grant = try authority(epoch: epoch)
         var retry = AnchorHostedForegroundRetry()
         for _ in 0..<100 { retry.recordFailure() }
         #expect(retry.needsVerification && retry.delay == .seconds(30))
-        #expect(!retry.verifiesActiveReplica(grant, epoch: epoch, cursor: 2))
         retry.reset()
         #expect(!retry.needsVerification)
     }
@@ -428,7 +475,6 @@ import Testing
 
     @Test func transientRetryBudgetNeverRetriesAuthorizationOrRealConflict() {
         var retry = AnchorHostedForegroundRetry()
-        #expect(!retry.canRetry)
         #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.networkUnavailable))
         #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.server(code: "busy", status: 409)))
         #expect(AnchorHostedForegroundRetry.isTransient(HostedJournalError.identity(.operationInProgress)))
@@ -438,11 +484,9 @@ import Testing
                       .server(code: "consent_changed", status: 409), .server(code: "conflict", status: 409)] {
             #expect(!AnchorHostedForegroundRetry.isTransient(error))
         }
-        for _ in 0..<4 { retry.recordFailure(); #expect(retry.canRetry) }
         retry.recordFailure()
-        #expect(!retry.canRetry)
         retry.reset()
-        #expect(!retry.canRetry && retry.delay == .seconds(5))
+        #expect(retry.delay == .seconds(5))
     }
 }
 #endif

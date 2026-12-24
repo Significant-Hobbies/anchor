@@ -36,6 +36,10 @@ struct AnchorHostedStartupGateTests {
         let epoch = UUID().uuidString.lowercased()
         try AnchorHostedStartupGate.persistMigrationIntent(ownerFingerprint: owner, epoch: epoch, at: url)
         try AnchorHostedStartupGate.persistMigrationIntent(ownerFingerprint: owner, epoch: epoch, at: url)
+        #expect(try AnchorHostedStartupGate.localEpoch(ownerFingerprint: owner, at: url) == epoch)
+        #expect(throws: CocoaError.self) {
+            try AnchorHostedStartupGate.localEpoch(ownerFingerprint: String(repeating: "b", count: 64), at: url)
+        }
         #expect(FileManager.default.fileExists(atPath: url.path))
         #expect(throws: CocoaError.self) {
             try AnchorHostedStartupGate.clearAfterVerifiedPreactivationAbort(

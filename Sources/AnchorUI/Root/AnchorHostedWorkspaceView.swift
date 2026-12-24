@@ -53,18 +53,10 @@ public struct AnchorHostedWorkspaceView: View {
     public var body: some View {
         workspaceContent.task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            #if os(macOS)
             await workspace.checkPlannerAccess(onActivation: true)
-            #else
-            if workspace.status != .ready { await workspace.restore() }
-            #endif
             while !Task.isCancelled {
                 do { try await Task.sleep(for: workspace.foregroundPollDelay) } catch { return }
-                #if os(macOS)
                 await workspace.checkPlannerAccess(onActivation: false)
-                #else
-                if !Task.isCancelled { await workspace.checkHostedInForeground() }
-                #endif
             }
         }.onChange(of: scenePhase) { _, phase in if phase == .background { workspace.suspend() } }.onReceive(
             NotificationCenter.default.publisher(for: .CKAccountChanged)
@@ -299,7 +291,7 @@ private struct HostedJournalContent: View {
             #if os(macOS)
             MacAppShell(selection: $tab, controller: nil, isSettingsSelected: showingSettings, onSettings: { showingSettings.toggle() }) {
                 VStack(spacing: 0) {
-                    if workspace.message != "Hosted journal is synced." {
+                    if workspace.message != "Hosted journal is synced." && workspace.message != "Syncing changes…" {
                         Text(workspace.message).font(.caption).foregroundStyle(theme.textSecondary).padding(Space.xs)
                     }
                     destination
