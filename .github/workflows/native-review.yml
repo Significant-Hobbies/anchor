@@ -87,26 +87,41 @@ jobs:
           CATALOG_OUTPUT: ${{ runner.temp }}/anchor-visual-catalog
         run: scripts/render-visual-catalog.sh "$CATALOG_OUTPUT"
 
+      - name: Build macOS UI tests
+        id: mac-build
+        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
+        timeout-minutes: 20
+        run: |
+          xcodebuild build-for-testing -project Apps/Anchor.xcodeproj \
+            -scheme "Anchor (macOS)" -configuration DebugLocal \
+            -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData-Mac-UI" \
+            -quiet
+
       - name: Run complete macOS UI suite
         id: mac-ui
-        if: ${{ !inputs.ios_only && !inputs.focused_mac_ui && !inputs.focused_ios_390 }}
+        if: ${{ steps.mac-build.outcome == 'success' }}
         continue-on-error: true
+        timeout-minutes: 20
         run: |
-          npx -y xcodebuildmcp@2.7.0 macos test \
-            --project-path Apps/Anchor.xcodeproj \
-            --scheme "Anchor (macOS)" \
-            --configuration DebugLocal \
-            --derived-data-path "$RUNNER_TEMP/DerivedData-Mac-UI" \
-            --output json > "$RUNNER_TEMP/anchor-mac-test.json"
-          python3 - <<'PY'
-          import json, os
-          record = json.loads(open(os.environ["RUNNER_TEMP"] + "/anchor-mac-test.json").read())
-          assert record["didError"] is False, record.get("error")
-          summary = record["data"]["summary"]
-          counts = summary["counts"]
-          assert summary["status"] == "SUCCEEDED"
-          assert counts["failed"] == 0 and counts["passed"] > 0
-          PY
+          set -o pipefail
+          evidence="$RUNNER_TEMP/anchor-native-evidence"
+          mkdir -p "$evidence"
+          xcodebuild test-without-building -project Apps/Anchor.xcodeproj \
+            -scheme "Anchor (macOS)" -configuration DebugLocal \
+            -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/DerivedData-Mac-UI" \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 180 \
+            -resultBundlePath "$evidence/mac.xcresult" 2>&1 | tee "$evidence/mac.log"
+          grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$evidence/mac.log"
+
+      - name: Upload Mac results before simulator tests
+        if: ${{ always() && steps.mac-ui.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: anchor-mac-ui-${{ github.run_id }}
+          path: ${{ runner.temp }}/anchor-native-evidence/mac.*
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Run focused Today block-action macOS UI journeys
         id: mac-ui-focused
@@ -376,11 +391,9 @@ jobs:
           if [ -f "$RUNNER_TEMP/anchor-mac-focused-test.json" ]; then
             cp "$RUNNER_TEMP/anchor-mac-focused-test.json" "$evidence_root/anchor-mac-focused-test.json"
           fi
-          for test_json in anchor-mac-test.json anchor-ios-test.json; do
-            if [ -f "$RUNNER_TEMP/$test_json" ]; then
-              cp "$RUNNER_TEMP/$test_json" "$evidence_root/$test_json"
-            fi
-          done
+          if [ -f "$RUNNER_TEMP/anchor-ios-test.json" ]; then
+            cp "$RUNNER_TEMP/anchor-ios-test.json" "$evidence_root/"
+          fi
           if [ -d "$workspace_root" ]; then
             find "$workspace_root" -type d \( -name logs -o -name result-bundles \) -prune -print0 |
               while IFS= read -r -d '' evidence_dir; do
