@@ -163,11 +163,9 @@ struct GoalItemMenu: View {
                 Button("Forget title rule") { remember(nil) }
             }
         } label: {
-            HStack(spacing: 3) {
-                GoalBadge(title, itemID: itemID).frame(maxWidth: 122)
-                Image(systemName: "chevron.down").font(.caption2)
-            }
-            .contentShape(Rectangle())
+            GoalBadge(title, itemID: itemID)
+                .frame(minWidth: 44, maxWidth: 122, alignment: .trailing)
+                .contentShape(Rectangle())
         }
         #if os(macOS)
         .menuStyle(.button)
