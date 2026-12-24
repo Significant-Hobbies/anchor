@@ -29,7 +29,7 @@ export const journalAction = z.discriminatedUnion('action', [
     themeRaw:z.enum(['building','writing','learning','planning','communication','admin','creative','other']).nullable()}),
   z.strictObject({...base, expectedVersion:version, action:z.literal('archive_metadata'), kind:z.enum(['savedTag','project','goal'])}),
   z.strictObject({...base, expectedVersion:version, action:z.literal('restore_metadata'), kind:z.enum(['savedTag','project','goal'])}),
-  z.strictObject({...base, action:z.literal('save_plan_block'), ...schedule,privateDeletionProtected:z.literal(true).optional()}),
+  z.strictObject({...base, action:z.literal('save_plan_block'), ...schedule,calendarOverride:z.literal(true).optional(),privateDeletionProtected:z.literal(true).optional()}),
   z.strictObject({...base, expectedVersion:version, action:z.literal('delete_plan_block'),preservePrivate:z.literal(true).optional()}),
 ]);
 type Action = z.infer<typeof journalAction>;
@@ -142,6 +142,7 @@ export class AnchorHostedJournal {
         });
     }
     const input = parsed.data;
+    if(input.action==='save_plan_block'&&input.calendarOverride&&!allowPrivatePreservation) protectedRecord();
     if('preservePrivate' in input&&input.preservePrivate&&!allowPrivatePreservation) protectedRecord();
     const now = this.clock();
     return this.store.mutate(principal,async owner=>{requireActive(owner,input.epoch);await authorize(owner);},
@@ -224,8 +225,12 @@ export class AnchorHostedJournal {
     }
     const prior = await this.prior(owner,'planBlock',input);
     const data = prior ? parsePayload({...prior,kind:'planBlock'}) : null;
+    // An explicit native edit claims this occurrence in Anchor. Keep its original
+    // identity, history, private protection and publisher mapping intact.
+    const override=input.action==='save_plan_block'&&input.calendarOverride===true;
+    if(override&&(!allowPrivatePreservation||data?.integrationProtection!=='calendar')) protectedRecord();
     if (data && (data.stateRaw!=='planned'||data.sessionID||data.actualStartedAt||data.actualEndedAt||data.templateID||
-      data.templateOccurrenceDay||data.isTemplateOverride||data.isUnplannedTimeLog||data.integrationProtection!=='none')) protectedRecord();
+      data.templateOccurrenceDay||data.isUnplannedTimeLog||(!override&&(data.isTemplateOverride||data.integrationProtection!=='none')))) protectedRecord();
     if (input.action === 'delete_plan_block') {
       if (!prior) conflict();
       if(data?.privateDeletionProtected!==false&&!(allowPrivatePreservation&&input.preservePrivate===true)) protectedRecord();
@@ -250,8 +255,8 @@ export class AnchorHostedJournal {
     }
     const next: Payload<'planBlock'> = {title:input.title,plannedStart:input.plannedStart,plannedSeconds:input.plannedSeconds,
       kindRaw:input.kindRaw,flexibilityRaw:input.flexibilityRaw,projectID:input.projectID,createdAt:data?.createdAt??at,updatedAt:at,
-      stateRaw:'planned',templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,
-      actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:'none',
+      stateRaw:'planned',templateID:null,templateOccurrenceDay:null,isTemplateOverride:override,sessionID:null,actualStartedAt:null,
+      actualEndedAt:null,isUnplannedTimeLog:false,integrationProtection:override?'calendar':'none',
       privateDeletionProtected:input.privateDeletionProtected===true||(data?data.privateDeletionProtected!==false:false)};
     const writes: RecordWrite<AnchorKind>[] = [this.write('planBlock',input.id,next,prior,now)];
     if (data && (Date.parse(data.plannedStart)!==Date.parse(next.plannedStart)||data.plannedSeconds!==next.plannedSeconds)) {

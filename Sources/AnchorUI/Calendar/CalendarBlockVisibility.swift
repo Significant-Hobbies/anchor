@@ -17,6 +17,12 @@ struct CalendarBlockVisibility: DynamicProperty {
 
     static func marker(_ id: UUID) -> String { "hidden-calendar/" + id.uuidString.lowercased() }
 
+    static func editedKey(_ key: String) -> String { "edited-calendar/" + key }
+
+    static func isHidden(_ key: String, in markers: Set<String>) -> Bool {
+        markers.contains(key) || markers.contains(editedKey(key))
+    }
+
     static func normalized(_ title: String) -> String {
         title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
@@ -30,7 +36,7 @@ struct CalendarBlockVisibility: DynamicProperty {
     // Device previews never enter the shared store.
     static func previews(_ events: [GoogleCalendarEvent], excluding removed: Set<String>) -> [PlanBlock] {
         events.compactMap { event in
-            guard !removed.contains(event.linkKey), !event.isAllDay, !event.isCancelled,
+            guard !isHidden(event.linkKey, in: removed), !event.isAllDay, !event.isCancelled,
                   event.end > event.start else { return nil }
             let block = PlanBlock(title: event.title, plannedStart: event.start,
                                   plannedSeconds: Int(event.end.timeIntervalSince(event.start)), kind: .commitment)
