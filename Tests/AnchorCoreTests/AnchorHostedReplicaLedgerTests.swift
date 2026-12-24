@@ -13,6 +13,96 @@ import Testing
         FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "replica.json")
     }
 
+
+    private func focusLedger(url: URL, epoch: String) throws -> AnchorHostedReplicaLedger {
+        let ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let timer = row(kind: "timerState", id: "active", payload: "{}", modifiedAt: 1)
+        let page = AnchorHostedReplicaPage(changes: [.init(sequence: 1, record: timer)], nextCursor: 1, hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptBootstrapPage(page)
+        try ledger.acceptBootstrapApplied()
+        return ledger
+    }
+
+    @Test func focusActionsAreVisibleBeforeAnyResponseAndSurviveReopen() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let epoch = uuid()
+        var ledger = try focusLedger(url: url, epoch: epoch)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let plan = UUID()
+        let planVersion = uuid()
+        let action = HostedFocusAction.start(intent: "Read", minutes: 25, goal: nil, project: nil, tags: [],
+                                             block: plan, planVersion: planVersion)
+        try ledger.enqueueFocus(action, current: nil, expected: nil, privateNote: nil, now: start)
+        let active = try #require(ledger.focusQueue?.display)
+        #expect(active.account.remaining(at: start.addingTimeInterval(4)) == 1496)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.invalidState) {
+            try ledger.enqueueFocus(action, current: nil, expected: nil, privateNote: nil, now: start)
+        }
+        func send(_ change: HostedFocusAction, _ offset: Double, note: String? = nil) throws {
+            try ledger.enqueueFocus(change, current: nil, expected: active.id, privateNote: note,
+                                    now: start.addingTimeInterval(offset))
+        }
+        try send(.pause, 10)
+        #expect(ledger.focusQueue?.display?.account.elapsed(at: start.addingTimeInterval(20)) == 10)
+        try send(.resume, 20)
+        #expect(ledger.focusQueue?.display?.capturePending == true)
+        #expect(throws: AnchorHostedReplicaLedger.LedgerError.invalidState) { try send(.end, 21) }
+        try send(.dismissCapture, 21)
+        try send(.extend, 22)
+        #expect(ledger.focusQueue?.display?.account.remaining(at: start.addingTimeInterval(25)) == 1785)
+        try send(.capture(id: UUID(), kind: nil, tags: [], continuing: true), 25, note: "LOCAL_NOTE")
+        try send(.end, 30)
+        #expect(ledger.focusQueue?.display == nil)
+        #expect(ledger.pendingSemantic == nil)
+        ledger = try AnchorHostedReplicaLedger(url: url, ownerFingerprint: owner, epoch: epoch, frozenSnapshot: nil)
+        let queue = try #require(ledger.focusQueue)
+        #expect(queue.commands.count == 7)
+        let args = try queue.arguments()
+        #expect(args["planBlockID"] as? String == plan.uuidString.lowercased())
+        #expect(args["expectedPlanVersion"] as? String == planVersion)
+        let pending = try ledger.reserveSemantic(name: "anchor_hosted_timer_command", arguments: args)
+        #expect(!String(decoding: pending.bytes, as: UTF8.self).contains("LOCAL_NOTE"))
+        let timer = row(kind: "timerState", id: "active", payload: "{}", modifiedAt: 2)
+        let session = row(kind: "focusSession", id: active.id.uuidString.lowercased(), payload: "{}", modifiedAt: 2)
+        try ledger.acceptSemantic(.init(state: "applied", records: [session, timer], sequence: 3,
+                                         logicalTimer: true, deviceEffectsConfirmed: false))
+        let pause = try #require(ledger.focusQueue).arguments()
+        #expect(pause["action"] as? String == "pause_focus")
+        #expect(pause["expectedTimerVersion"] as? String == timer.version)
+        #expect(pause["expectedSessionVersion"] as? String == session.version)
+        let rejected = try ledger.reserveSemantic(name: "anchor_hosted_timer_command", arguments: pause)
+        try ledger.rejectSemantic(requestID: rejected.requestId)
+        #expect(ledger.focusQueue == nil)
+        #expect(ledger.rejectedPrivateSemanticNotes.map(\.note) == ["LOCAL_NOTE"])
+    }
+
+    @Test func focusProjectionRetiresOnlyAfterTheReceiptReachesTheReplica() throws {
+        let url = fixtureURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let ledger = try focusLedger(url: url, epoch: uuid())
+        let start = HostedFocusAction.start(intent: "Write", minutes: 0, goal: nil, project: nil, tags: [],
+                                            block: nil, planVersion: nil)
+        try ledger.enqueueFocus(start, current: nil, expected: nil, privateNote: nil, now: Date())
+        let queue = try #require(ledger.focusQueue)
+        let active = try #require(queue.display)
+        #expect(active.account.isOpenEnded)
+        _ = try ledger.reserveSemantic(name: "anchor_hosted_timer_command", arguments: queue.arguments())
+        let timer = row(kind: "timerState", id: "active", payload: "{}", modifiedAt: 2)
+        let session = row(kind: "focusSession", id: active.id.uuidString.lowercased(), payload: "{}", modifiedAt: 2)
+        try ledger.acceptSemantic(.init(state: "applied", records: [session, timer], sequence: 3,
+                                         logicalTimer: true, deviceEffectsConfirmed: false))
+        try ledger.reconcileFocus()
+        #expect(ledger.focusQueue?.display == active)
+        let page = AnchorHostedReplicaPage(changes: [.init(sequence: 2, record: session), .init(sequence: 3, record: timer)],
+                                            nextCursor: 3, hasMore: false)
+        try ledger.reservePage(page)
+        try ledger.acceptAppliedPage(page)
+        try ledger.reconcileFocus()
+        #expect(ledger.focusQueue == nil)
+    }
+
     @Test func privateBootstrapPersistsObservedRuleBaselineAtomically() throws {
         let url = fixtureURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

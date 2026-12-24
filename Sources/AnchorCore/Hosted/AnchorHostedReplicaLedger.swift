@@ -129,11 +129,34 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         var suspendedFrom: Phase?
         var pendingCommit: CommitRequest?
         var rejectedCommitCode: String?
+        var focusQueue: HostedFocusQueue?
         var pendingSemantic: SemanticRequest?
         var materializationContinuation: MaterializationContinuation?
         var appliedPrivateSemanticNote: PrivateSemanticNote?
         var rejectedPrivateSemanticNotes: [PrivateSemanticNote]?
         var pendingPage: AnchorHostedReplicaPage?
+    }
+
+    var focusQueue: HostedFocusQueue? { state.focusQueue }
+
+    func enqueueFocus(_ action: HostedFocusAction, current: HostedFocusDisplay?, expected: UUID?,
+                      privateNote: String?, now: Date) throws {
+        guard state.phase == .active, state.bootstrapComplete, state.rejectedCommitCode == nil,
+              let timer = version(kind: "timerState", id: "active") else { throw LedgerError.invalidState }
+        let session = current.flatMap { version(kind: "focusSession", id: $0.id.uuidString.lowercased()) }
+        guard state.focusQueue != nil || current == nil || session != nil else { throw LedgerError.invalidState }
+        var queue = state.focusQueue ?? HostedFocusQueue(display: current, timerVersion: timer, sessionVersion: session)
+        try queue.append(action, expected: expected, note: privateNote, now: now)
+        var next = state
+        next.focusQueue = queue
+        try persist(next)
+    }
+
+    func reconcileFocus() throws {
+        guard let queue = state.focusQueue, queue.commands.isEmpty, state.cursor >= queue.sequence else { return }
+        var next = state
+        next.focusQueue = nil
+        try persist(next)
     }
 
     private let url: URL
@@ -522,6 +545,9 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
             }
             next.appliedPrivateSemanticNote = draft
         }
+        if next.focusQueue?.commands.first?.requestID == pending.requestId {
+            try next.focusQueue?.acknowledge(receipt)
+        }
         next.pendingSemantic = nil
         try persist(next)
     }
@@ -533,6 +559,17 @@ struct AnchorHostedReplicaReceipt: Codable, Equatable, Sendable {
         var next = state
         if let draft = state.pendingSemantic?.privateSemanticNote {
             next.rejectedPrivateSemanticNotes = (next.rejectedPrivateSemanticNotes ?? []) + [draft]
+        }
+        if let queue = state.focusQueue, queue.commands.first?.requestID == requestID {
+            // A rejected predecessor invalidates the dependent actions. Retain
+            // their unsent private notes for the existing local recovery UI.
+            for command in queue.commands.dropFirst() {
+                if case .capture(let id, _, _, _) = command.action, let note = command.privateNote {
+                    let draft = PrivateSemanticNote(requestID: command.requestID, kind: "distraction", recordID: id, note: note)
+                    next.rejectedPrivateSemanticNotes = (next.rejectedPrivateSemanticNotes ?? []) + [draft]
+                }
+            }
+            next.focusQueue = nil
         }
         next.materializationContinuation = nil
         next.pendingSemantic = nil

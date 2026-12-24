@@ -549,6 +549,12 @@ private struct HostedLogicalFocus: View {
                 HStack {
                     Label("Focus", systemImage: "scope").font(AnchorTypography.sectionTitle)
                     Spacer()
+                    if workspace.focusPending {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(theme.textSecondary)
+                            .accessibilityLabel("Syncing Focus")
+                            .help("Syncing Focus")
+                    }
                     if timer?.sessionID == nil {
                         Button(showDetails ? "Hide details" : "Details", systemImage: "slider.horizontal.3") {
                             showDetails.toggle()
@@ -559,9 +565,7 @@ private struct HostedLogicalFocus: View {
                         .accessibilityValue(showDetails ? "Expanded" : "Collapsed")
                     }
                 }
-                if let timer, let id = timer.sessionID,
-                    let session = sessions.first(where: { $0.id == id })
-                {
+                if let session = displayedSession(timer) {
                     Text(session.intent).font(.title2.weight(.semibold))
                     HStack {
                         TimelineView(.periodic(from: .now, by: 1)) { clock in
@@ -572,12 +576,12 @@ private struct HostedLogicalFocus: View {
                             Text(duration(seconds)).font(.system(size: 30, weight: .semibold, design: .monospaced))
                                 .monospacedDigit()
                         }
-                        Text(session.state == .paused ? "Paused" : "Focusing").foregroundStyle(
+                        Text(session.account.isRunning ? "Focusing" : "Paused").foregroundStyle(
                             theme.textSecondary)
                     }
                     ViewThatFits(in: .horizontal) {
-                        HStack { controls(session, pending: timer.capturePending) }
-                        VStack(alignment: .leading) { controls(session, pending: timer.capturePending) }
+                        HStack { controls(session) }
+                        VStack(alignment: .leading) { controls(session) }
                     }
                 } else {
                     ViewThatFits(in: .horizontal) {
@@ -603,9 +607,15 @@ private struct HostedLogicalFocus: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.sheet(item: $captureTarget) { target in HostedDistractionEditor(workspace: workspace, target: target) }
             .confirmationDialog("End this focus session?", isPresented: $showEnd, titleVisibility: .visible) {
-                Button("End", role: .destructive) { if let endTarget { submit("end_focus", target: endTarget) } }
+                Button("End", role: .destructive) { if let endTarget { workspace.submitFocus(.end, expected: endTarget.id) } }
             }
     }
+    private func displayedSession(_ timer: AnchorHostedNativeWorkspace.LogicalTimerState?) -> HostedFocusDisplay? {
+        if workspace.focusPending { return workspace.pendingFocus }
+        guard let timer, let id = timer.sessionID, let session = sessions.first(where: { $0.id == id }) else { return nil }
+        return .init(id: id, intent: session.intent, account: session.account, capturePending: timer.capturePending)
+    }
+
     private var activity: some View {
         TextField("What are you working on?", text: $intent)
             .textFieldStyle(.plain)
@@ -616,7 +626,7 @@ private struct HostedLogicalFocus: View {
     }
 
     private var canStart: Bool {
-        !workspace.isBusy && !intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var startControls: some View {
@@ -662,60 +672,37 @@ private struct HostedLogicalFocus: View {
     }
 
     @ViewBuilder
-    private func controls(_ session: FocusSession, pending: Bool) -> some View {
-        Button("Log distraction") { captureTarget = target(for: session.id) }
-        if pending {
+    private func controls(_ session: HostedFocusDisplay) -> some View {
+        Button("Log distraction") { captureTarget = .init(id: session.id) }
+        if session.capturePending {
             Text("Returning from a pause")
-            Button("Nothing — just a break") { command("dismiss_capture", session: session) }
+            Button("Nothing — just a break") { workspace.submitFocus(.dismissCapture, expected: session.id) }
                 .buttonStyle(.borderedProminent)
         } else {
-            Button(session.state == .paused ? "Resume" : "Pause") {
-                command(session.state == .paused ? "resume_focus" : "pause_focus", session: session)
+            Button(session.account.isRunning ? "Pause" : "Resume") {
+                if session.account.isRunning {
+                    workspace.submitFocus(.pause, expected: session.id)
+                } else if workspace.submitFocus(.resume, expected: session.id) {
+                    captureTarget = .init(id: session.id, returning: true)
+                }
             }.buttonStyle(.borderedProminent)
-            if session.state == .running, !session.account.isOpenEnded {
-                Button("Add 5 minutes") { command("extend_focus", session: session, minutes: 5) }
+            if session.account.isRunning, !session.account.isOpenEnded {
+                Button("Add 5 minutes") { workspace.submitFocus(.extend, expected: session.id) }
             }
             Button("End session", role: .destructive) {
-                endTarget = target(for: session.id)
-                showEnd = endTarget != nil
+                endTarget = .init(id: session.id)
+                showEnd = true
             }
         }
     }
 
-    private func target(for sessionID: UUID) -> HostedTimerTarget? {
-        guard let timerVersion = workspace.version(kind: "timerState", id: "active"),
-            let sessionVersion = workspace.version(kind: "focusSession", id: sessionID.uuidString.lowercased())
-        else { return nil }
-        return .init(id: sessionID, sessionVersion: sessionVersion, timerVersion: timerVersion)
-    }
     private func start() {
-        guard let version = workspace.version(kind: "timerState", id: "active") else { return }
-        var args: [String: Any] = [
-            "requestId": UUID().uuidString.lowercased(), "confirm": true, "action": "start_focus",
-            "expectedTimerVersion": version, "sessionID": UUID().uuidString.lowercased(), "intent": intent,
-            "minutes": minutes, "tagIDStrings": tagIDs.map { $0.uuidString.lowercased() }.sorted(),
-        ]
-        if let goalID { args["goalID"] = goalID.uuidString.lowercased() }
-        if let projectID { args["projectID"] = projectID.uuidString.lowercased() }
-        Task {
-            if await workspace.semantic(name: "anchor_hosted_timer_command", arguments: args, confirmed: true) {
-                intent = ""
-            }
-        }
+        let action = HostedFocusAction.start(intent: intent.trimmingCharacters(in: .whitespacesAndNewlines),
+            minutes: minutes, goal: goalID, project: projectID, tags: tagIDs.map { $0.uuidString.lowercased() }.sorted(),
+            block: nil, planVersion: nil)
+        if workspace.submitFocus(action, expected: nil) { intent = "" }
     }
-    private func command(_ action: String, session: FocusSession, minutes: Int? = nil) {
-        guard let target = target(for: session.id) else { return }
-        submit(action, target: target, minutes: minutes)
-    }
-    private func submit(_ action: String, target: HostedTimerTarget, minutes: Int? = nil) {
-        var args: [String: Any] = [
-            "requestId": UUID().uuidString.lowercased(), "confirm": true, "action": action,
-            "expectedTimerVersion": target.timerVersion, "sessionID": target.id.uuidString.lowercased(),
-            "expectedSessionVersion": target.sessionVersion,
-        ]
-        if let minutes { args["minutes"] = minutes }
-        Task { await workspace.semantic(name: "anchor_hosted_timer_command", arguments: args, confirmed: true) }
-    }
+
     private func duration(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded(.down)))
         return String(format: "%02d:%02d", total / 60, total % 60)
@@ -748,8 +735,7 @@ private struct HostedTagChoices: View {
 
 private struct HostedTimerTarget: Identifiable {
     let id: UUID
-    let sessionVersion: String
-    let timerVersion: String
+    var returning = false
 }
 
 private struct HostedDistractionEditor: View {
@@ -774,7 +760,11 @@ private struct HostedDistractionEditor: View {
                 Toggle("Park and continue the session", isOn: $returnToFocus)
                 Text(workspace.message).font(.caption).foregroundStyle(.secondary)
             }.navigationTitle("Capture a distraction").toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(target.returning ? "Nothing — just a break" : "Cancel") {
+                        if !target.returning || workspace.submitFocus(.dismissCapture, expected: target.id) { dismiss() }
+                    }.keyboardShortcut(.cancelAction)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(returnToFocus ? "Park" : "Capture and end") { save() }.disabled(workspace.blocksJournalInteraction)
                 }
@@ -782,20 +772,9 @@ private struct HostedDistractionEditor: View {
         }.frame(minWidth: 320, minHeight: 400)
     }
     private func save() {
-        var args: [String: Any] = [
-            "action": "record_distraction", "requestId": UUID().uuidString.lowercased(), "confirm": true,
-            "sessionID": target.id.uuidString.lowercased(), "expectedSessionVersion": target.sessionVersion,
-            "expectedTimerVersion": target.timerVersion, "distractionID": id.uuidString.lowercased(),
-            "didReturnToFocus": returnToFocus, "tagIDStrings": tagIDs.map { $0.uuidString.lowercased() }.sorted(),
-        ]
-        if let category { args["kind"] = category.rawValue }
-        Task {
-            if await workspace.semantic(
-                name: "anchor_hosted_timer_command", arguments: args, confirmed: true, privateNote: note)
-            {
-                dismiss()
-            }
-        }
+        let action = HostedFocusAction.capture(id: id, kind: category?.rawValue,
+            tags: tagIDs.map { $0.uuidString.lowercased() }.sorted(), continuing: returnToFocus)
+        if workspace.submitFocus(action, expected: target.id, privateNote: note) { dismiss() }
     }
 }
 
@@ -1536,22 +1515,10 @@ private struct HostedPlanner: View {
         }
     }
     private func start(_ block: PlanBlock) {
-        guard let timer = workspace.version(kind: "timerState", id: "active"),
-            let version = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
-        else { return }
-        Task {
-            if await workspace.semantic(
-                name: "anchor_hosted_timer_command",
-                arguments: [
-                    "action": "start_focus", "requestId": UUID().uuidString.lowercased(), "confirm": true,
-                    "sessionID": UUID().uuidString.lowercased(), "expectedTimerVersion": timer, "intent": block.title,
-                    "minutes": max(1, block.plannedSeconds / 60), "planBlockID": block.id.uuidString.lowercased(),
-                    "expectedPlanVersion": version,
-                ], confirmed: true)
-            {
-                onOpenFocus()
-            }
-        }
+        guard let version = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()) else { return }
+        let action = HostedFocusAction.start(intent: block.title, minutes: max(1, block.plannedSeconds / 60),
+            goal: nil, project: nil, tags: [], block: block.id, planVersion: version)
+        if workspace.submitFocus(action, expected: nil) { onOpenFocus() }
     }
     private func delete(_ block: PlanBlock, version: String, occurrenceDay: String, exclusionVersion: String?) {
         var arguments: [String: Any] = [

@@ -84,6 +84,7 @@ struct AnchorHostedForegroundRetry {
     private static let log = Logger(subsystem: "com.significanthobbies.anchor", category: "HostedAccess")
     public private(set) var status: Status = .checking {
         didSet {
+            if status != .ready { focusPending = false; pendingFocus = nil }
             if status == .ready && oldValue != .ready { Self.log.notice("Verified planner ready") }
         }
     }
@@ -949,11 +950,90 @@ struct AnchorHostedForegroundRetry {
         return try annotations.recoveryItems()
     }
 
+    public private(set) var focusPending = false
+    public private(set) var pendingFocus: HostedFocusDisplay?
+    @ObservationIgnored private var drainingFocus = false
+
+    private func updateFocusDisplay() {
+        let queue = status == .ready ? ledger?.focusQueue : nil
+        focusPending = queue != nil
+        pendingFocus = queue?.display
+    }
+
+    /// Publish only after the exact action and its private draft are durable.
+    /// The projection survives switching tabs and does not dirty SwiftData.
+    @discardableResult
+    public func submitFocus(_ action: HostedFocusAction, expected: UUID?, privateNote: String? = nil) -> Bool {
+        guard status == .ready, let ledger, let container else { return false }
+        do {
+            var current: HostedFocusDisplay?
+            if ledger.focusQueue == nil {
+                let timer = try logicalTimerState()
+                guard timer.sessionID == expected else { throw WorkspaceError.missingDraft }
+                if let id = timer.sessionID {
+                    let query = FetchDescriptor<FocusSession>(predicate: #Predicate { $0.id == id })
+                    guard let session = try container.mainContext.fetch(query).first, session.isActive else {
+                        throw WorkspaceError.missingDraft
+                    }
+                    current = .init(id: id, intent: session.intent, account: session.account, capturePending: timer.capturePending)
+                }
+            }
+            try ledger.enqueueFocus(action, current: current, expected: expected, privateNote: privateNote, now: Date())
+            updateFocusDisplay()
+            scheduleFocusDelivery()
+            return true
+        } catch {
+            message = "Couldn’t save this Focus action. Check the timer and try again."
+            return false
+        }
+    }
+
+    private func scheduleFocusDelivery() {
+        guard status == .ready, !drainingFocus, replication != nil, ledger?.focusQueue?.commands.isEmpty == false else { return }
+        drainingFocus = true
+        let token = generation
+        Task { @MainActor [self] in
+            defer {
+                drainingFocus = false
+                updateFocusDisplay()
+            }
+            while generation == token, status == .ready, !Task.isCancelled,
+                  let ledger, let replication, let head = ledger.focusQueue?.commands.first {
+                if isBusy || waitingForExplicitOperation {
+                    if let task = operationTask { await task.value }
+                    else { try? await Task.sleep(for: .milliseconds(30)) }
+                    continue
+                }
+                userRejectionNotice = nil
+                await perform(allowRejectedAction: true, background: true, recoverOnTransient: true) { [self] in
+                    try await settleBeforeExplicitSemantic()
+                    guard generation == token, self.ledger === ledger else { throw CancellationError() }
+                    // Chain quick actions from exact receipts without a full
+                    // journal refresh between every click.
+                    while let queue = ledger.focusQueue, let command = queue.commands.first,
+                          ledger.appliedPrivateSemanticNote == nil {
+                        try Task.checkCancellation()
+                        guard generation == token, self.ledger === ledger else { throw CancellationError() }
+                        _ = try await replication.semantic(name: "anchor_hosted_timer_command",
+                            arguments: queue.arguments(), confirmed: true, privateNote: command.privateNote)
+                    }
+                    try await synchronizeActive(initial: false, through: ledger.focusQueue?.sequence ?? 0)
+                }
+                // A blocked draft or transient error must not spin or replay
+                // an ambiguous request. Foreground recovery owns that case.
+                if ledger.focusQueue?.commands.first?.requestID == head.requestID { break }
+            }
+        }
+    }
+
     public struct LogicalTimerState: Equatable {
         public let sessionID: UUID?
         public let capturePending: Bool
     }
     public func logicalTimerState() throws -> LogicalTimerState {
+        if focusPending {
+            return LogicalTimerState(sessionID: pendingFocus?.id, capturePending: pendingFocus?.capturePending ?? false)
+        }
         // This continuity domain is not a SwiftData @Query. Observe completed
         // sync so timer-only changes refresh even without a session-row write.
         _ = lastSync
@@ -1975,6 +2055,9 @@ struct AnchorHostedForegroundRetry {
         status = .ready
         foregroundRetry.reset()
         restoreRetryBinding = nil
+        try ledger.reconcileFocus()
+        updateFocusDisplay()
+        scheduleFocusDelivery()
         if initial || !backgroundOperation || startCursor != ledger.cursor || checkedPrivate { lastSync = Date() }
         if let userRejectionNotice { message = userRejectionNotice }
         else if pendingLocalChanges { message = "Local edits are awaiting hosted sync." }
