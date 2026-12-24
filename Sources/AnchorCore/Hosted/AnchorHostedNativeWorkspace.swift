@@ -694,7 +694,7 @@ struct AnchorHostedForegroundRetry {
         userRejectionNotice = nil
         var applied = false
         var submissionAttempted = false
-        await perform(allowRejectedAction: true, recoverOnTransient: true) { [self] in
+        await perform(allowRejectedAction: true, background: name == "anchor_hosted_calendar_remove", recoverOnTransient: true) { [self] in
             guard let replication else { throw WorkspaceError.missingDraft }
             try await settleBeforeExplicitSemantic()
             var wireArguments = arguments
@@ -1647,6 +1647,17 @@ struct AnchorHostedForegroundRetry {
     /// Hide only provider events with an exact current private mapping to a
     /// shared block. Unmapped cross-device EventKit entries are explicitly
     /// previews, never silently matched against a title or time.
+    public func mappedCalendarKey(for id: UUID, publisher: CalendarPublisherStatus?) -> String? {
+        guard let fingerprint = publisher?.mappingFingerprint, let container, let epoch = authority?.epoch,
+              let installation = try? AnchorHostedCalendarMapping.installationIdentity(),
+              let map = try? AnchorHostedCalendarMapping.recover(epoch: epoch, fingerprint: fingerprint,
+                  installation: installation, revisions: AnchorPrivateAnnotations(container: container).revisions()),
+              let key = map.links.first(where: { $0.blockID == id })?.eventKey else { return nil }
+        if GoogleCalendarEvent.linkedCalendar(key)?.accountID == "apple-eventkit",
+           map.baseline.appleInstallation != installation { return nil }
+        return key
+    }
+
     public func unrepresentedCalendarEvents(_ events: [GoogleCalendarEvent], publisher: CalendarPublisherStatus?) -> [GoogleCalendarEvent] {
         guard let publisher, let fingerprint = publisher.mappingFingerprint, let container, let epoch = authority?.epoch,
               let installation = try? AnchorHostedCalendarMapping.installationIdentity(),

@@ -846,42 +846,52 @@ private struct HostedPlanner: View {
     @State private var archiveTemplate: ScheduleTemplate?
     @State private var archiveVersion: String?
     @State private var confirmDelete = false
-    @State private var confirmCalendarDelete = false
-    @State private var confirmHide = false
-    @State private var pendingKeys = Set<String>()
+    @State private var calendarRemoval: HostedCalendarRemoval?
+    @State private var hiddenKeys = Set<String>()
     @Query private var removals: [RemovedCalendarOccurrence]
 
     private var visibleBlocks: [PlanBlock] {
-        let keys = Set(removals.map(\.eventKey))
+        let keys = hiddenKeys.union(removals.map(\.eventKey))
         return blocks.filter {
             !keys.contains(CalendarBlockVisibility.marker($0.id)) && !keys.contains($0.externalEventKey ?? "")
         }
     }
 
-    private func removalKeys(_ block: PlanBlock) -> Set<String> {
-        var keys: Set<String> = [CalendarBlockVisibility.marker(block.id)]
-        if let key = block.externalEventKey { keys.insert(key) }
-        let matches = calendar.selectedEvents(day: block.plannedStart).filter {
-            $0.start == block.plannedStart && !$0.isAllDay && !$0.isCancelled &&
-            CalendarBlockVisibility.normalized($0.title) == CalendarBlockVisibility.normalized(block.title)
-        }
-        if let exact = matches.first(where: { $0.linkKey == block.externalEventKey }) {
-            for event in matches where event.end == exact.end && (event.linkKey == exact.linkKey ||
-                (event.accountID == AppleCalendarStore.account) != (exact.accountID == AppleCalendarStore.account)) {
-                keys.insert(event.linkKey)
-            }
-        } else if block.externalEventKey == nil {
-            for event in matches where event.end == block.plannedEnd || matches.count == 1 {
-                keys.insert(event.linkKey)
-            }
-        }
-        return keys
+    private func removal(for block: PlanBlock, preview: Bool) -> HostedCalendarRemoval {
+        let mapped = preview || block.externalEventKey != nil ? nil
+            : workspace.mappedCalendarKey(for: block.id, publisher: calendar.publisher)
+        let keys = CalendarBlockVisibility.removalKeys(for: block, preview: preview, mappedKey: mapped,
+            events: calendar.selectedEvents(day: block.plannedStart), plans: visibleBlocks)
+        let version = !preview && workspace.canRemoveCalendarBlock(block)
+            ? workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()) : nil
+        return HostedCalendarRemoval(id: block.id, title: block.title, keys: keys, version: version)
     }
 
-    private func rememberRemoval(_ keys: Set<String>) {
-        do { try CalendarBlockVisibility.remember(keys, in: calendarContext.container) }
-        catch { notice = "Couldn’t save calendar visibility. Try again." }
+    private func removeCalendar(_ request: HostedCalendarRemoval) {
+        let container = calendarContext.container
+        guard workspace.container === container, !request.keys.isEmpty else {
+            notice = "Reopen the calendar entry and try again."
+            return
+        }
+        do {
+            try CalendarBlockVisibility.remember(request.keys, in: container)
+            hiddenKeys.formUnion(request.keys)
+        } catch {
+            notice = "Couldn’t save calendar visibility. Try again."
+            return
+        }
+        Task {
+            guard workspace.container === container else { return }
+            if let version = request.version {
+                if !(await workspace.removeCalendarBlock(request.id, expectedVersion: version, confirmed: true)) {
+                    notice = "Hidden here. Shared removal couldn’t be confirmed."
+                }
+            } else {
+                await workspace.checkHostedInForeground()
+            }
+        }
     }
+
     @State private var confirmArchive = false
     @State private var showCopy = false
     @State private var notice: String?
@@ -936,8 +946,9 @@ private struct HostedPlanner: View {
                         editing = calendarDraft(block, preview: true)
                     }
                 }, onRemove: { event in
-                    pendingKeys = [event.linkKey]
-                    confirmHide = true
+                    if let block = CalendarBlockVisibility.previews([event], excluding: []).first {
+                        calendarRemoval = removal(for: block, preview: true)
+                    }
                 })
                 if calendar.publisher?.isPublisher == true, calendar.hasCalendarSelection {
                     Button("Sync calendars for this day") {
@@ -994,16 +1005,9 @@ private struct HostedPlanner: View {
                                 Text(block.stateRaw).font(.caption).foregroundStyle(theme.textSecondary)
                                     .accessibilityIdentifier("anchor.hosted.plan.state." + block.id.uuidString.lowercased())
                             }
-                            if workspace.canRemoveCalendarBlock(block) {
+                            if workspace.isCalendarProtected(blockID: block.id) || block.externalEventKey != nil {
                                 Button(role: .destructive) {
-                                    deleting = block
-                                    deletingVersion = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
-                                    confirmCalendarDelete = true
-                                } label: { Image(systemName: "trash") }.accessibilityLabel("Remove imported calendar block")
-                            } else if workspace.isCalendarProtected(blockID: block.id) || block.externalEventKey != nil {
-                                Button(role: .destructive) {
-                                    pendingKeys = removalKeys(block)
-                                    confirmHide = true
+                                    calendarRemoval = removal(for: block, preview: false)
                                 } label: { Image(systemName: "trash") }.accessibilityLabel("Remove from Anchor")
                             } else if deletable(block) {
                                 Button(role: .destructive) {
@@ -1025,7 +1029,7 @@ private struct HostedPlanner: View {
             }.padding(Space.lg).frame(maxWidth: 780, alignment: .leading).frame(maxWidth: .infinity)
         }
             #endif
-        }.sheet(item: $editing) { draft in HostedPlanEditor(workspace: workspace, calendar: calendar, draft: draft) }.sheet(
+        }.sheet(item: $editing) { draft in HostedPlanEditor(workspace: workspace, calendar: calendar, draft: draft, onRemove: removeCalendar) }.sheet(
             item: $editingLog
         ) { draft in
             HostedTimeEditor(workspace: workspace, draft: draft, onDelete: {
@@ -1048,21 +1052,8 @@ private struct HostedPlanner: View {
                     delete(deleting, version: deletingVersion, occurrenceDay: deletingOccurrenceDay, exclusionVersion: deletingExclusionVersion)
                 }
             }
-        }.confirmationDialog("Remove this imported calendar block from shared Anchor?", isPresented: $confirmCalendarDelete, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) {
-                if let deleting, let deletingVersion {
-                    let keys = removalKeys(deleting)
-                    Task {
-                        if await workspace.removeCalendarBlock(deleting.id, expectedVersion: deletingVersion, confirmed: true) {
-                            rememberRemoval(keys)
-                        }
-                    }
-                }
-            }
-        }.confirmationDialog("Remove this occurrence from Anchor?", isPresented: $confirmHide, titleVisibility: .visible) {
-            Button("Remove from Anchor", role: .destructive) { rememberRemoval(pendingKeys) }
-        } message: {
-            Text("Your calendar and recorded time stay unchanged.")
+        }.alert(item: $calendarRemoval) { request in
+            request.alert { removeCalendar(request) }
         }.task(id: dayKey) {
             if calendar.hasCalendarSelection, let interval = Calendar.current.dateInterval(of: .day, for: day) {
                 _ = await calendar.sync(context: calendarContext, window: interval, publish: false)
@@ -1143,7 +1134,7 @@ private struct HostedPlanner: View {
     @State private var refreshing = false
 
     private var macSchedule: some View {
-        let removed = Set(removals.map(\.eventKey))
+        let removed = hiddenKeys.union(removals.map(\.eventKey))
         let events = calendar.preview(day: day).filter { !CalendarBlockVisibility.isHidden($0.linkKey, in: removed) }
         return VStack(spacing: Space.xs) {
             macToolbar
@@ -1279,7 +1270,8 @@ private struct HostedPlanner: View {
         let mirrors = Set(CalendarBlockVisibility.mirrors(candidates).values.map(\.id))
         let plans = candidates.filter { !mirrors.contains($0.id) }
         let calendarIDs = workspace.calendarBlockIDs
-        let previews = CalendarBlockVisibility.additional(previewBlocks, alongside: plans, imported: calendarIDs)
+        let visiblePreviews = previewBlocks.filter { !CalendarBlockVisibility.isHidden($0.externalEventKey ?? "", in: hiddenKeys) }
+        let previews = CalendarBlockVisibility.additional(visiblePreviews, alongside: plans, imported: calendarIDs)
             .filter { $0.plannedStart < period.end && $0.plannedEnd > period.start }
         let timer = try? workspace.logicalTimerState()
         let entries = (plans + previews).map { block in
@@ -1292,14 +1284,8 @@ private struct HostedPlanner: View {
                 if let timer, timer.sessionID == nil { actions.focus = { start(block) } }
             }
             if preview || calendarIDs.contains(block.id) || block.externalEventKey != nil {
-                actions.remove = {
-                    if !preview && workspace.canRemoveCalendarBlock(block) {
-                        removeBlock(block)
-                    } else {
-                        pendingKeys = removalKeys(block)
-                        confirmHide = true
-                    }
-                }
+                actions.calendarRemoval = { removal(for: block, preview: preview) }
+                actions.removeCalendar = removeCalendar
             } else if deletable(block) {
                 actions.remove = { removeBlock(block) }
             }
@@ -1412,27 +1398,26 @@ private struct HostedPlanner: View {
     private func removeBlock(_ block: PlanBlock) {
         deleting = block
         deletingVersion = workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased())
-        if workspace.canRemoveCalendarBlock(block) {
-            confirmCalendarDelete = true
-        } else {
-            let original = hostedDayKey(block.templateOccurrenceDay ?? block.plannedStart)
-            deletingOccurrenceDay = original
-            deletingExclusionVersion = block.templateID.flatMap {
-                workspace.version(kind: "routineOccurrenceExclusion", id: $0.uuidString.lowercased() + "/" + original)
-            }
-            confirmDelete = true
+        let original = hostedDayKey(block.templateOccurrenceDay ?? block.plannedStart)
+        deletingOccurrenceDay = original
+        deletingExclusionVersion = block.templateID.flatMap {
+            workspace.version(kind: "routineOccurrenceExclusion", id: $0.uuidString.lowercased() + "/" + original)
         }
+        confirmDelete = true
     }
     #endif
 
     private func calendarDraft(_ block: PlanBlock, preview: Bool) -> PlanDraft {
         var draft = PlanDraft(block: block, expectedVersion: workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()))
+        let request = removal(for: block, preview: preview)
+        draft.calendarRemoval = request
+        let providerKeys = request.keys.filter { GoogleCalendarEvent.linkedCalendar($0) != nil }
         if preview {
             draft.previewStart = block.plannedStart
-            draft.previewKeys = removalKeys(block).subtracting([CalendarBlockVisibility.marker(block.id)])
+            draft.previewKeys = providerKeys
         } else {
             draft.calendarOverride = true
-            draft.sourceKeys = removalKeys(block).subtracting([CalendarBlockVisibility.marker(block.id)])
+            draft.sourceKeys = providerKeys
         }
         return draft
     }
@@ -1612,7 +1597,21 @@ struct HostedRecordedEditor: View {
 }
 #endif
 
+struct HostedCalendarRemoval: Identifiable {
+    let id: UUID
+    let title: String
+    let keys: Set<String>
+    let version: String?
+
+    func alert(confirmed: @escaping () -> Void) -> Alert {
+        Alert(title: Text("Remove “\(title)” from Anchor?"),
+              message: Text("Your source calendar and recorded time stay unchanged."),
+              primaryButton: .destructive(Text("Remove from Anchor"), action: confirmed), secondaryButton: .cancel())
+    }
+}
+
 struct PlanDraft: Identifiable {
+    var calendarRemoval: HostedCalendarRemoval?
     var calendarOverride = false
     var previewKeys: Set<String> = []
     var sourceKeys: Set<String> = []
@@ -1729,6 +1728,8 @@ private struct HostedPlanEditor: View {
     let workspace: AnchorHostedNativeWorkspace
     @ObservedObject var calendar: CalendarSyncCoordinator
     @State var draft: PlanDraft
+    let onRemove: (HostedCalendarRemoval) -> Void
+    @State private var removalRequest: HostedCalendarRemoval?
     @State private var saving = false
     @State private var failure: String?
     @Query private var plans: [PlanBlock]
@@ -1767,6 +1768,11 @@ private struct HostedPlanEditor: View {
                         Text($0.name).tag(Optional($0.id))
                     }
                 }
+                if let removal = draft.calendarRemoval {
+                    Button("Remove from Anchor…", systemImage: "trash", role: .destructive) {
+                        removalRequest = removal
+                    }.accessibilityIdentifier("anchor.calendar.remove")
+                }
                 if !workspace.blocksJournalInteraction && workspace.message != "Hosted journal is synced." { Text(workspace.message).font(.caption).foregroundStyle(.secondary) }
             }
             #if os(macOS)
@@ -1782,6 +1788,12 @@ private struct HostedPlanEditor: View {
                 }
             }
         }.disabled(saving).frame(minWidth: 320, minHeight: 360)
+        .alert(item: $removalRequest) { request in
+            request.alert {
+                dismiss()
+                onRemove(request)
+            }
+        }
     }
     private func save() {
         guard conflict == nil, !saving else { return }
