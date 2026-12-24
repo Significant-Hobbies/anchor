@@ -787,8 +787,8 @@ private struct TimetableBlockCard: View {
                     Divider()
                 }
                 if let actions = entry.hostedActions {
+                    if let edit = actions.edit { actionRow("Edit entry", icon: "pencil") { choose(edit) } }
                     if !actions.preview {
-                        if let edit = actions.edit { actionRow("Edit entry", icon: "pencil") { choose(edit) } }
                         if let focus = actions.focus { actionRow("Start focus", icon: "play") { choose(focus) } }
                         actionRow(actuals.recordedIDs.contains(block.id) ? "Recorded time" : "Log actual time…", icon: "clock") {
                             choose { actuals.check(block) }

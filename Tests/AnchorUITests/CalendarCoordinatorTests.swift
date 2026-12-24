@@ -8,6 +8,36 @@ import Testing
 @MainActor
 @Suite("Calendar sync coordinator")
 struct CalendarCoordinatorTests {
+    @Test func editingAPreviewCreatesOnePlanAndKeepsSourceIdentifiersPrivate() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let context = container.mainContext
+        let start = Calendar.current.startOfDay(for: Date())
+        let event = GoogleCalendarEvent(accountID: "apple-eventkit", calendarID: "home", eventID: "provider-only-id",
+            title: "Meeting", start: start, end: start.addingTimeInterval(1800))
+        let block = try #require(CalendarBlockVisibility.previews([event], excluding: []).first)
+        var draft = PlanDraft(block: block, expectedVersion: nil)
+        draft.previewKeys = [event.linkKey]
+        draft.title = "Planning"
+        draft.start = start.addingTimeInterval(600)
+        #expect(draft.arguments == nil)
+        try draft.savePreview(in: container)
+        #expect(throws: CocoaError.self) { try draft.savePreview(in: container) }
+        let plans = try context.fetch(FetchDescriptor<PlanBlock>())
+        #expect(plans.count == 1 && plans.first?.title == "Planning" && plans.first?.plannedStart == draft.start)
+        #expect(plans.first?.externalEventKey == nil && event.title == "Meeting")
+        let keys = Set(try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).map(\.eventKey))
+        #expect(CalendarBlockVisibility.previews([event], excluding: keys).isEmpty)
+        #expect(CalendarBlockVisibility.previews([event], excluding: [CalendarBlockVisibility.editedKey(event.linkKey)]).isEmpty)
+        var linked = PlanDraft(block: block, expectedVersion: "original")
+        linked.calendarOverride = true
+        linked.sourceKeys = [event.linkKey]
+        let args = try #require(linked.arguments)
+        #expect(args["calendarOverride"] as? Bool == true && args["expectedVersion"] as? String == "original")
+        #expect(args["id"] as? String == block.id.uuidString.lowercased())
+        let wire = try JSONSerialization.data(withJSONObject: args)
+        #expect(!String(decoding: wire, as: UTF8.self).contains("provider-only-id"))
+    }
+
     @Test func nextIncludesOnlyVisibleUnrepresentedPreviews() {
         let now = Calendar.current.startOfDay(for: Date())
         let meeting = GoogleCalendarEvent(accountID: "apple-eventkit", calendarID: "a", eventID: "1",

@@ -1279,6 +1279,15 @@ struct AnchorHostedForegroundRetry {
         return Set(rows.compactMap { UUID(uuidString: $0.0.id) })
     }
 
+    public func canEditCalendarBlock(_ block: PlanBlock) -> Bool {
+        guard block.state == .planned, block.sessionID == nil, block.templateID == nil,
+              block.templateOccurrenceDay == nil, block.actualStartedAt == nil, block.actualEndedAt == nil,
+              !block.isUnplannedTimeLog, block.reminderExternalIdentifier == nil,
+              let row = try? calendarRows().first(where: { $0.0.id == block.id.uuidString.lowercased() })
+        else { return false }
+        return row.1["integrationProtection"] as? String == "calendar"
+    }
+
     public func isCalendarProtected(blockID: UUID) -> Bool {
         (try? calendarRows().contains { $0.0.id == blockID.uuidString.lowercased() }) ?? false
     }
@@ -1569,6 +1578,8 @@ struct AnchorHostedForegroundRetry {
             if event.accountID == "apple-eventkit" && map.baseline.appleInstallation != installation { return true }
             return !map.links.contains { link in
                 guard link.eventKey == event.linkKey, let fields = current[link.blockID.uuidString.lowercased()] else { return false }
+                // A deliberate owner edit still represents this exact occurrence at its new time.
+                if fields["isTemplateOverride"] as? Bool == true { return true }
                 return fields["title"] as? String == event.title
                     && fields["plannedStart"] as? String == AnchorNativeRecords.date(event.start) as? String
                     && fields["plannedSeconds"] as? Int == max(60, Int(event.end.timeIntervalSince(event.start)))

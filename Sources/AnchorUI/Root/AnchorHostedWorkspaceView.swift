@@ -744,11 +744,12 @@ private func hostedISO(_ date: Date) -> String {
 private struct HostedCalendarPreview: View {
     @Environment(\.anchorTheme) private var theme
     let events: [GoogleCalendarEvent]
+    var onEdit: ((GoogleCalendarEvent) -> Void)?
     var onRemove: ((GoogleCalendarEvent) -> Void)?
     @Query private var removals: [RemovedCalendarOccurrence]
     var body: some View {
         let removed = Set(removals.map(\.eventKey))
-        let events = self.events.filter { !removed.contains($0.linkKey) }
+        let events = self.events.filter { !CalendarBlockVisibility.isHidden($0.linkKey, in: removed) }
         if !events.isEmpty {
             DisclosureGroup("Local calendar preview (\(events.count))") {
                 ForEach(Array(events.enumerated()), id: \.offset) { _, event in
@@ -756,6 +757,7 @@ private struct HostedCalendarPreview: View {
                         Text(event.title)
                         Spacer()
                         Text(event.start.formatted(date: .omitted, time: .shortened))
+                        if let onEdit { Button("Edit") { onEdit(event) } }
                         if let onRemove {
                             Button(role: .destructive) { onRemove(event) } label: {
                                 Image(systemName: "trash")
@@ -878,7 +880,11 @@ private struct HostedPlanner: View {
                     }
                 }
                 DatePicker("Day", selection: $day, displayedComponents: .date)
-                HostedCalendarPreview(events: calendar.preview(day: day), onRemove: { event in
+                HostedCalendarPreview(events: calendar.preview(day: day), onEdit: { event in
+                    if let block = CalendarBlockVisibility.previews([event], excluding: []).first {
+                        editing = calendarDraft(block, preview: true)
+                    }
+                }, onRemove: { event in
                     pendingKeys = [event.linkKey]
                     confirmHide = true
                 })
@@ -910,7 +916,9 @@ private struct HostedPlanner: View {
                                 Text(blockSummary(block)).foregroundStyle(theme.textSecondary)
                             }
                             Spacer()
-                            if editable(block) || manual(block) {
+                            if workspace.canEditCalendarBlock(block) {
+                                Button("Edit") { editing = calendarDraft(block, preview: false) }
+                            } else if editable(block) || manual(block) {
                                 if block.isUnplannedTimeLog {
                                     Button("Edit") {
                                         editingLog = HostedTimeLogDraft(
@@ -1085,7 +1093,7 @@ private struct HostedPlanner: View {
 
     private var macSchedule: some View {
         let removed = Set(removals.map(\.eventKey))
-        let events = calendar.preview(day: day).filter { !removed.contains($0.linkKey) }
+        let events = calendar.preview(day: day).filter { !CalendarBlockVisibility.isHidden($0.linkKey, in: removed) }
         return VStack(spacing: Space.xs) {
             macToolbar
             if let notice {
@@ -1226,7 +1234,9 @@ private struct HostedPlanner: View {
         let entries = (plans + previews).map { block in
             let preview = previews.contains { $0.id == block.id }
             var actions = DayTimetable.HostedActions(preview: preview)
-            if !preview && editable(block) {
+            if preview || workspace.canEditCalendarBlock(block) {
+                actions.edit = { editing = calendarDraft(block, preview: preview) }
+            } else if editable(block) {
                 actions.edit = { editPlan(block) }
                 if let timer, timer.sessionID == nil { actions.focus = { start(block) } }
             }
@@ -1262,8 +1272,16 @@ private struct HostedPlanner: View {
                 else { entry.end = time.addingTimeInterval(entry.end.timeIntervalSince(entry.start)); entry.start = time }
                 return record(entry, immediately: true, original: data.entries.first { $0.id == entry.id })
             }
+            if drag.source == .plan, column == .scheduled, let preview = previews.first(where: { $0.id == drag.id }) {
+                // A local-only preview requires an explicit Save before sharing it with the planner.
+                var draft = calendarDraft(preview, preview: true)
+                if drag.resizing { draft.minutes = PlannerGrid.minutes(Int(time.timeIntervalSince(draft.start) / 60)) }
+                else { draft.start = PlannerGrid.floor(time) }
+                editing = draft
+                return true
+            }
             guard let block = blocks.first(where: { $0.id == drag.id }) else {
-                notice = "Move this event in Calendar."
+                notice = "Open the preview to save it in Anchor first."
                 return false
             }
             if drag.source == .plan && column == .scheduled {
@@ -1273,6 +1291,15 @@ private struct HostedPlanner: View {
                                                     plans: blocks, removals: removals) {
                     notice = "Overlaps \(conflict.title). Next free at \(conflict.free.formatted(date: .abbreviated, time: .shortened))."
                     return false
+                }
+                if workspace.canEditCalendarBlock(block) {
+                    var draft = calendarDraft(block, preview: false)
+                    draft.start = PlannerGrid.floor(start)
+                    draft.minutes = PlannerGrid.minutes(seconds / 60)
+                    Task {
+                        if !(await draft.save(in: workspace)) { notice = "Couldn’t move this event. Check for changes and retry." }
+                    }
+                    return true
                 }
                 Task {
                     if !(await workspace.moveScheduledBlock(block, start: start, seconds: seconds)) {
@@ -1346,6 +1373,18 @@ private struct HostedPlanner: View {
         }
     }
     #endif
+
+    private func calendarDraft(_ block: PlanBlock, preview: Bool) -> PlanDraft {
+        var draft = PlanDraft(block: block, expectedVersion: workspace.version(kind: "planBlock", id: block.id.uuidString.lowercased()))
+        if preview {
+            draft.previewStart = block.plannedStart
+            draft.previewKeys = removalKeys(block).subtracting([CalendarBlockVisibility.marker(block.id)])
+        } else {
+            draft.calendarOverride = true
+            draft.sourceKeys = removalKeys(block).subtracting([CalendarBlockVisibility.marker(block.id)])
+        }
+        return draft
+    }
 
     private func editable(_ block: PlanBlock) -> Bool {
         block.stateRaw == "planned" && block.sessionID == nil && block.templateID == nil && !block.isUnplannedTimeLog
@@ -1534,7 +1573,11 @@ struct HostedRecordedEditor: View {
 }
 #endif
 
-private struct PlanDraft: Identifiable {
+struct PlanDraft: Identifiable {
+    var calendarOverride = false
+    var previewKeys: Set<String> = []
+    var sourceKeys: Set<String> = []
+    var previewStart: Date?
     let id: UUID
     let existing: Bool
     let expectedVersion: String?
@@ -1566,20 +1609,69 @@ private struct PlanDraft: Identifiable {
         flexibility = block.flexibility
         projectID = block.projectID
     }
+
+    var arguments: [String: Any]? {
+        guard previewKeys.isEmpty, !existing || expectedVersion != nil else { return nil }
+        var args: [String: Any] = [
+            "requestId": UUID().uuidString.lowercased(), "confirm": true, "action": "save_plan_block",
+            "id": id.uuidString.lowercased(), "expectedVersion": expectedVersion as Any? ?? NSNull(),
+            "title": title, "plannedStart": hostedISO(start), "plannedSeconds": minutes * 60,
+            "kindRaw": kind.rawValue, "flexibilityRaw": flexibility.rawValue,
+            "projectID": projectID?.uuidString.lowercased() as Any? ?? NSNull(),
+        ]
+        if calendarOverride { args["calendarOverride"] = true }
+        return args
+    }
+
+    @MainActor func save(in workspace: AnchorHostedNativeWorkspace) async -> Bool {
+        guard workspace.status == .ready, !workspace.blocksJournalInteraction else { return false }
+        if !previewKeys.isEmpty {
+            guard let container = workspace.container else { return false }
+            do { try savePreview(in: container) } catch { return false }
+            Task { await workspace.checkHostedInForeground() }
+            return true
+        }
+        guard let arguments else { return false }
+        let container = workspace.container
+        let saved = await workspace.semantic(name: "anchor_hosted_execute", arguments: arguments, confirmed: true)
+        if saved, calendarOverride, let container, workspace.container === container, !sourceKeys.isEmpty {
+            // Preview aliases must not count as removal requests for the publisher.
+            try? CalendarBlockVisibility.remember(Set(sourceKeys.map(CalendarBlockVisibility.editedKey)), in: container)
+        }
+        return saved
+    }
+
+    // A preview has no shared ID. Save its edited copy and hide the provider
+    // occurrence atomically. The provider keys stay in private annotations.
+    @MainActor func savePreview(in container: ModelContainer) throws {
+        let context = container.mainContext
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !previewKeys.isEmpty, previewKeys.allSatisfy({ GoogleCalendarEvent.linkedCalendar($0) != nil }),
+              !name.isEmpty, name.utf16.count <= 240, (5...1440).contains(minutes),
+              !context.hasChanges, expectedVersion == nil,
+              try context.fetch(FetchDescriptor<RemovedCalendarOccurrence>()).allSatisfy({ !previewKeys.contains($0.eventKey) }),
+              try context.fetch(FetchDescriptor<PlanBlock>()).allSatisfy({ $0.id != id && !previewKeys.contains($0.externalEventKey ?? "") })
+        else { throw CocoaError(.fileWriteFileExists) }
+        let copy = PlanBlock(id: id, projectID: projectID, title: name, plannedStart: start,
+                             plannedSeconds: minutes * 60, kind: kind, flexibility: flexibility)
+        context.insert(copy)
+        for key in previewKeys { context.insert(RemovedCalendarOccurrence(eventKey: key)) }
+        do { try context.save() } catch { context.rollback(); throw error }
+    }
 }
 
 private extension CalendarSyncCoordinator {
-    func conflict(start: Date, minutes: Int, excluding id: UUID?, plans: [PlanBlock],
+    func conflict(start: Date, minutes: Int, excluding id: UUID?, excludingKeys: Set<String> = [], plans: [PlanBlock],
                   removals: [RemovedCalendarOccurrence]) -> PlannerGrid.Conflict? {
         let removed = Set(removals.map(\.eventKey))
         let visible = plans.filter {
             !removed.contains(CalendarBlockVisibility.marker($0.id)) && !removed.contains($0.externalEventKey ?? "")
         }
         let days = Set([start, start.addingTimeInterval(TimeInterval(minutes * 60))].map { Calendar.current.startOfDay(for: $0) })
-        let events = days.flatMap { selectedEvents(day: $0) }
+        let events = days.flatMap { preview(day: $0) }.filter { !excludingKeys.contains($0.linkKey) }
         let imported = hostedCalendarIDs
         let local = events.compactMap { event -> PlanBlock? in
-            guard !event.isCancelled, !event.isAllDay, event.end > start, !removed.contains(event.linkKey) else { return nil }
+            guard !event.isCancelled, !event.isAllDay, event.end > start, !CalendarBlockVisibility.isHidden(event.linkKey, in: removed) else { return nil }
             let preview = PlanBlock(title: event.title, plannedStart: event.start, plannedSeconds: Int(event.end.timeIntervalSince(event.start)))
             preview.externalEventKey = event.linkKey
             // Use the same interval the user sees, including shortened imports.
@@ -1598,18 +1690,26 @@ private struct HostedPlanEditor: View {
     let workspace: AnchorHostedNativeWorkspace
     @ObservedObject var calendar: CalendarSyncCoordinator
     @State var draft: PlanDraft
+    @State private var saving = false
+    @State private var failure: String?
     @Query private var plans: [PlanBlock]
     @Query private var removals: [RemovedCalendarOccurrence]
 
     private var conflict: PlannerGrid.Conflict? {
         if let original = plans.first(where: { $0.id == draft.id }),
            original.plannedStart == draft.start && original.plannedSeconds == draft.minutes * 60 { return nil }
-        return calendar.conflict(start: draft.start, minutes: draft.minutes, excluding: draft.id, plans: plans, removals: removals)
+        return calendar.conflict(start: draft.start, minutes: draft.minutes, excluding: draft.id, excludingKeys: draft.previewKeys.union(draft.sourceKeys), plans: plans, removals: removals)
     }
     var body: some View {
         NavigationStack {
             Form {
+                if !draft.previewKeys.isEmpty {
+                    Text("Saves to your shared Anchor schedule only.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if draft.calendarOverride {
+                    Text("Only this occurrence changes in Anchor.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 TextField("Activity", text: $draft.title)
+                if let failure { Text(failure).foregroundStyle(.secondary).font(.caption) }
                 DatePicker("Starts", selection: $draft.start.plannerTime)
                 if let conflict {
                     Text("Overlaps \(conflict.title)").foregroundStyle(.secondary)
@@ -1633,33 +1733,28 @@ private struct HostedPlanEditor: View {
             #if os(macOS)
             .padding(.horizontal, Space.lg)
             .padding(.vertical, Space.md)
-            .frame(minWidth: 460)
+            .frame(minWidth: 360, idealWidth: 480, maxWidth: 540)
             #endif
             .navigationTitle(draft.existing ? "Edit block" : "New block").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }.disabled(
-                        conflict != nil || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.blocksJournalInteraction)
+                    Button(saving ? "Saving…" : "Save") { save() }.disabled(
+                        saving || conflict != nil || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || workspace.blocksJournalInteraction)
                 }
             }
-        }.frame(minWidth: 320, minHeight: 360)
+        }.disabled(saving).frame(minWidth: 320, minHeight: 360)
     }
     private func save() {
-        guard conflict == nil else { return }
-        let id = draft.id.uuidString.lowercased()
-        let version = draft.expectedVersion
-        guard !draft.existing || version != nil else { return }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let args: [String: Any] = [
-            "requestId": UUID().uuidString.lowercased(), "confirm": true, "action": "save_plan_block", "id": id,
-            "expectedVersion": version as Any? ?? NSNull(), "title": draft.title,
-            "plannedStart": formatter.string(from: draft.start), "plannedSeconds": draft.minutes * 60,
-            "kindRaw": draft.kind.rawValue, "flexibilityRaw": draft.flexibility.rawValue,
-            "projectID": draft.projectID?.uuidString.lowercased() as Any? ?? NSNull(),
-        ]
+        guard conflict == nil, !saving else { return }
+        if !draft.previewKeys.isEmpty, let original = draft.previewStart, !calendar.preview(day: original).contains(where: { draft.previewKeys.contains($0.linkKey) }) {
+            failure = "This event changed. Reopen it from Schedule."
+            return
+        }
+        saving = true
         Task {
-            if await workspace.semantic(name: "anchor_hosted_execute", arguments: args, confirmed: true) { dismiss() }
+            defer { saving = false }
+            if await draft.save(in: workspace) { dismiss() }
+            else { failure = "Couldn’t save. Check the latest schedule and retry." }
         }
     }
 }

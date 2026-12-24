@@ -133,6 +133,25 @@ describe('Native owner-bound calendar publication',()=>{
     templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,isUnplannedTimeLog:false,
     integrationProtection:'calendar',privateDeletionProtected:false,...extra});
   const mapped=(status:{calendarBlockCount:number;calendarBlockDigest:string})=>({mappedBlockCount:status.calendarBlockCount,mappedBlockDigest:status.calendarBlockDigest,mappingFingerprint:'f'.repeat(64)});
+  it('only accepts an explicit native edit of the same imported occurrence and preserves its links',async()=>{
+    const id=requestId(),other=requestId();
+    const {journal,principal,epoch,staged}=await qualify([fixtureRecord('planBlock',id,calendarBlock({privateDeletionProtected:true})),
+      fixtureRecord('planBlock',other,calendarBlock({integrationProtection:'both'}))]);
+    const version=(key:string)=>staged.records.find(row=>row.id===key)!.version;
+    const args={...plan,epoch,requestId:requestId(),id,expectedVersion:version(id),confirm:true,action:'save_plan_block',
+      title:'Replanned',plannedStart:date(4000000),calendarOverride:true};
+    await expect(journal.execute(principal,args,mcp)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.execute(principal,{...args,id:other,expectedVersion:version(other)},authorized,true)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.execute(principal,{...args,calendarOverride:undefined},authorized,true)).rejects.toMatchObject({code:'protected_record'});
+    const result=await journal.execute(principal,args,authorized,true);
+    expect(await journal.execute(principal,args,authorized,true)).toEqual(result);
+    expect(result.records.map(row=>row.kind)).toEqual(['planBlock','divergenceEvent']);
+    expect(parsePayload({...result.records[0]!,kind:'planBlock'})).toMatchObject({title:'Replanned',isTemplateOverride:true,
+      integrationProtection:'calendar',privateDeletionProtected:true});
+    await expect(journal.execute(principal,{...args,requestId:requestId()},authorized,true)).rejects.toMatchObject({code:'conflict'});
+    const again=await journal.execute(principal,{...args,requestId:requestId(),expectedVersion:result.records[0]!.version,title:'Edited again'},authorized,true);
+    expect(again.records[0]!.id).toBe(id);
+  });
   it('claims one publisher only with complete exact migrated IDs, applies idempotent safe imports and prevents stale resurrection',async()=>{
     const existing=requestId(),newID=requestId();
     const {journal,principal,epoch,staged}=await qualify([fixtureRecord('planBlock',existing,calendarBlock())]);
