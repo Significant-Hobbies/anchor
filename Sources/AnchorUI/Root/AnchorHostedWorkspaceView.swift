@@ -1312,7 +1312,7 @@ private struct HostedPlanner: View {
             }
         }, record: { entry in
             record(entry, immediately: true)
-        }, available: data.available, ongoing: data.ongoing, storedLogIDs: data.storedLogIDs).matching(plans)
+        }, available: data.available, ongoing: data.ongoing, storedLogIDs: data.storedLogIDs, exclusions: data.exclusions).matching(plans)
         return DayTimetable(day: day, entries: entries, actuals: actuals, onDropEntry: { drag, column, time in
             if drag.source == .actual, column == .done, var entry = data.entries.first(where: { $0.id == drag.id }),
                !data.storedLogIDs.contains(entry.id) {
@@ -1630,6 +1630,7 @@ struct PlanDraft: Identifiable {
     let id: UUID
     let existing: Bool
     let expectedVersion: String?
+    private var originalUpdate: Date?
     var title: String
     var start: Date
     var minutes: Int
@@ -1650,6 +1651,7 @@ struct PlanDraft: Identifiable {
     init(block: PlanBlock, expectedVersion: String?) {
         id = block.id
         existing = true
+        originalUpdate = block.updatedAt
         self.expectedVersion = expectedVersion
         title = block.title
         start = PlannerGrid.floor(block.plannedStart)
@@ -1679,6 +1681,14 @@ struct PlanDraft: Identifiable {
             do { try savePreview(in: container) } catch { return false }
             Task { await workspace.checkHostedInForeground() }
             return true
+        }
+        if !calendarOverride {
+            do {
+                try workspace.saveScheduledBlock(id: id, expectedVersion: expectedVersion, originalUpdate: originalUpdate,
+                                                 title: title, start: start, minutes: minutes, kind: kind,
+                                                 flexibility: flexibility, projectID: projectID)
+                return true
+            } catch { return false }
         }
         guard let arguments else { return false }
         let container = workspace.container

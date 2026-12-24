@@ -44,8 +44,7 @@ private struct DailyChecklistView: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
     let store: DailyChecklistStore
-    @Query private var templates: [ScheduleTemplate]
-    @Query private var completions: [HabitCompletion]
+
     @State private var checklist: DailyChecklist?
     @State private var yesterday = false
     @State var isEditing = false
@@ -72,16 +71,7 @@ private struct DailyChecklistView: View {
             VStack(alignment: .leading, spacing: Space.md) {
                 header(day)
                 if !yesterday, let openHabits {
-                    let done = Set(completions.filter { $0.isCompleted && calendar.isDate($0.day, inSameDayAs: day) }.map(\.habitID))
-                    let due = templates.filter { $0.isActiveBehaviorHabit && $0.applies(to: day) && !done.contains($0.id) }
-                    if !due.isEmpty {
-                        Button(action: openHabits) {
-                            HStack {
-                                Label(due.count == 1 ? "1 habit due" : "\(due.count) habits due", systemImage: "repeat")
-                                Image(systemName: "chevron.right").font(.caption)
-                            }
-                        }.buttonStyle(.plain).help("Open today’s habits in Schedule")
-                    }
+                    DueHabitsButton(day: day, openHabits: openHabits)
                 }
                 if let checklist {
                     Card(padding: Space.md) {
@@ -827,6 +817,26 @@ private struct ChecklistRowStyle: ButtonStyle {
                 in: RoundedRectangle(cornerRadius: Radius.sm)
             )
             .onHover { isHovering = $0 }
+    }
+}
+struct DueHabitsButton: View {
+    let day: Date
+    let openHabits: () -> Void
+    @Query private var templates: [ScheduleTemplate]
+    @Query private var completions: [HabitCompletion]
+
+    var body: some View {
+        let calendar = Calendar.current
+        let done = Set(completions.filter { $0.isCompleted && calendar.isDate($0.day, inSameDayAs: day) }.map(\.habitID))
+        let due = templates.filter { $0.isActiveBehaviorHabit && $0.applies(to: day) && !done.contains($0.id) }
+        if !due.isEmpty {
+            Button(action: openHabits) {
+                HStack {
+                    Label(due.count == 1 ? "1 habit due" : "\(due.count) habits due", systemImage: "repeat")
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+            }.buttonStyle(.plain).help("Open today’s habits in Schedule")
+        }
     }
 }
 #endif

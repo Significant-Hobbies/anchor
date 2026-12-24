@@ -310,6 +310,24 @@ struct AnchorHostedForegroundRetry {
         ownerFingerprint = nil
         container = nil
         await perform(recoverOnTransient: true) { [self] in
+            // The account gate has already unlocked this app. Require both a
+            // live local enrollment and the OS identity bound by a signed sync.
+            // All network operations still require fresh owner and signer proof.
+            if let token = AnchorHostedStartupGate.accountTokenHash(),
+               let local = AnchorHostedStartupGate.verifiedReplica(token: token),
+               retry == nil || retry?.owner == local.owner,
+               retry?.epoch == nil || retry?.epoch == local.epoch,
+               retry?.deviceID == nil || retry?.deviceID == local.device,
+               try await client.localIdentityStatus() == .enrolled,
+               AnchorHostedStartupGate.accountTokenHash() == token {
+                try Task.checkCancellation()
+                let base = Self.workspaceURL(local.owner, epoch: local.epoch, deviceID: local.device)
+                if try openLocalReplica(owner: local.owner, epoch: local.epoch, deviceID: local.device, location: .init(base: base)) {
+                    restoreRetryBinding = .init(owner: local.owner, deviceID: local.device, epoch: local.epoch)
+                    try await synchronizeActive(initial: false)
+                    return
+                }
+            }
             let owner = try await Self.appleOwnerFingerprint()
             guard retry == nil || retry?.owner == owner else { throw HostedJournalError.accountMismatch }
             ownerFingerprint = owner
@@ -1347,21 +1365,91 @@ struct AnchorHostedForegroundRetry {
         }
     }
 
+    // Save to the same durable replica that the next sync projects, even
+    // when the previous projection is still awaiting its receipt.
+    public func saveScheduledBlock(id: UUID, expectedVersion: String?, originalUpdate: Date?,
+                                   title: String, start: Date, minutes: Int, kind: PlanBlockKind,
+                                   flexibility: ScheduleFlexibility, projectID: UUID?) throws {
+        let key = id.uuidString.lowercased()
+        guard status == .ready, let container, !blocksJournalInteraction else { throw AnchorCommandError.stale }
+        if let ledger {
+            guard ledger.bootstrapComplete, ledger.pendingPage == nil, ledger.rejectedCommitCode == nil,
+                  ledger.version(kind: "planBlock", id: key) == expectedVersion,
+                  originalUpdate == nil ? expectedVersion == nil : (ledger.pendingSemantic == nil && !isIntegrationProtected(blockID: id))
+            else { throw AnchorCommandError.stale }
+        } else {
+            #if DEBUG
+            guard ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" else { throw AnchorCommandError.stale }
+            #else
+            throw AnchorCommandError.stale
+            #endif
+        }
+        let context = container.mainContext
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf16.count <= 240, (5...1440).contains(minutes), minutes % 5 == 0,
+              start.timeIntervalSince(Calendar.current.startOfDay(for: start)).truncatingRemainder(dividingBy: 300) == 0 else { throw AnchorCommandError.invalidArguments }
+        guard !context.hasChanges else { throw AnchorCommandError.stale }
+        if let projectID {
+            let projects = try context.fetch(FetchDescriptor<Project>(predicate: #Predicate { $0.id == projectID }))
+            guard projects.count == 1, projects.first?.isArchived == false else { throw AnchorCommandError.stale }
+        }
+        let rows = try context.fetch(FetchDescriptor<PlanBlock>(predicate: #Predicate { $0.id == id }))
+        do {
+            if let originalUpdate {
+                guard rows.count == 1, let block = rows.first, block.updatedAt == originalUpdate,
+                      block.state == .planned, block.sessionID == nil, block.templateID == nil,
+                      block.templateOccurrenceDay == nil, !block.isUnplannedTimeLog, block.actualStartedAt == nil,
+                      block.actualEndedAt == nil, block.externalEventKey == nil, block.reminderExternalIdentifier == nil
+                else { throw AnchorCommandError.stale }
+                if block.plannedStart != start || block.plannedSeconds != minutes * 60 {
+                    context.insert(DivergenceEvent(blockID: id, kind: .deliberateReplan, evidence: .scheduleChange, userConfirmed: false))
+                }
+                block.title = name
+                block.plannedStart = start
+                block.plannedSeconds = minutes * 60
+                block.kind = kind
+                block.flexibility = flexibility
+                block.projectID = projectID
+                block.updatedAt = .now
+            } else {
+                guard rows.isEmpty else { throw AnchorCommandError.stale }
+                context.insert(PlanBlock(id: id, projectID: projectID, title: name, plannedStart: start,
+                                         plannedSeconds: minutes * 60, kind: kind, flexibility: flexibility))
+                try AnchorContinuityRecords(container: container).transaction(
+                    in: .hostedIntegrationProtection, keys: [key], context: context, save: false
+                ) { $0.put(try AnchorContinuityRecords.encode("none"), for: key) }
+            }
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+        scheduleReplicaSync()
+    }
+
+    private func scheduleReplicaSync() {
+        guard ledger != nil else { return }
+        let token = generation
+        Task { [weak self] in
+            guard let self, token == generation else { return }
+            await checkHostedInForeground()
+        }
+    }
+
     // Native replica edits retain the integration fields. The generic save_plan_block
     // operation cannot update linked rows. Never write back to EventKit here.
     public func moveScheduledBlock(_ block: PlanBlock, start: Date, seconds: Int) async -> Bool {
         let id = block.id.uuidString.lowercased()
-        let expected = version(kind: "planBlock", id: id)
-        guard status == .ready, await reserveExplicitOperation() else { return false }
-        defer { waitingForExplicitOperation = false }
-        guard let context = container?.mainContext else { return false }
+        guard status == .ready, !blocksJournalInteraction, let context = container?.mainContext else { return false }
         if let ledger {
-            guard expected != nil, ledger.version(kind: "planBlock", id: id) == expected,
-                  ledger.pendingPage == nil, ledger.pendingCommit == nil, ledger.pendingSemantic == nil,
-                  let payload = ledger.currentRecords(kinds: ["planBlock"]).first(where: { $0.id == id })?.payload,
-                  let fields = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
-                  let link = fields["integrationProtection"] as? String, ["none", "reminder"].contains(link)
-            else { return false }
+            guard ledger.bootstrapComplete, ledger.pendingPage == nil, ledger.rejectedCommitCode == nil,
+                  ledger.pendingSemantic == nil else { return false }
+            if ledger.version(kind: "planBlock", id: id) != nil {
+                guard let payload = ledger.currentRecords(kinds: ["planBlock"]).first(where: { $0.id == id })?.payload,
+                      let fields = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+                      let link = fields["integrationProtection"] as? String, ["none", "reminder"].contains(link)
+                else { return false }
+            } else if isIntegrationProtected(blockID: block.id) { return false }
         } else {
             #if DEBUG
             guard ProcessInfo.processInfo.environment["ANCHOR_HOSTED_FIXTURE"] == "1" else { return false }
@@ -1372,11 +1460,7 @@ struct AnchorHostedForegroundRetry {
         guard start != block.plannedStart || seconds != block.plannedSeconds else { return true }
         guard Self.persistScheduleMove(block, start: start, seconds: seconds, context: context) else { return false }
         userRejectionNotice = nil
-        if ledger != nil {
-            await perform(background: true, recoverOnTransient: true) { [self] in
-                try await synchronizeActive(initial: false)
-            }
-        }
+        scheduleReplicaSync()
         return true
     }
 
@@ -1854,6 +1938,7 @@ struct AnchorHostedForegroundRetry {
     }
 
     private func synchronizeActive(initial: Bool, through minimumSequence: Int64 = 0) async throws {
+        let localIdentity = AnchorHostedStartupGate.accountTokenHash()
         guard let replication, let ledger, let applier, let privateSync, let ownerFingerprint,
             try await Self.appleOwnerFingerprint() == ownerFingerprint
         else { throw HostedJournalError.accountMismatch }
@@ -2100,6 +2185,11 @@ struct AnchorHostedForegroundRetry {
         }
         guard try await Self.appleOwnerFingerprint() == ownerFingerprint else { throw HostedJournalError.accountMismatch }
         try Task.checkCancellation()
+        if let localIdentity, localIdentity == AnchorHostedStartupGate.accountTokenHash(),
+           ledger.privateBootstrapComplete, ledger.phase == .active {
+            try? AnchorHostedStartupGate.rememberVerifiedReplica(owner: ownerFingerprint, epoch: current.epoch,
+                device: replicaDeviceID, token: localIdentity)
+        }
         privateAnnotationsReady = !privatePending && !pendingLocalChanges && !ledger.privateRuleInvalidationPending
         if container !== applier.container { container = applier.container }
         status = .ready

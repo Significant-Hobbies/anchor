@@ -28,6 +28,26 @@ struct AnchorHostedStartupGateTests {
         #expect(racing == .hosted)
     }
 
+    @Test func localResumeRequiresVerifiedAccountDeviceAndEpoch() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "authority.json")
+        let owner = String(repeating: "a", count: 64)
+        let device = String(repeating: "b", count: 64)
+        let epoch = UUID().uuidString.lowercased()
+        typealias Gate = AnchorHostedStartupGate
+        try Gate.persistMigrationIntent(ownerFingerprint: owner, epoch: epoch, at: file)
+        #expect(Gate.verifiedReplica(token: "same", at: file) == nil)
+        #expect(throws: CocoaError.self) {
+            try Gate.rememberVerifiedReplica(owner: owner, epoch: "stale", device: device, token: "same", at: file)
+        }
+        try Gate.rememberVerifiedReplica(owner: owner, epoch: epoch, device: device, token: "same", at: file)
+        #expect(Gate.verifiedReplica(token: nil, at: file) == nil)
+        #expect(Gate.verifiedReplica(token: "different", at: file) == nil)
+        let match = try #require(Gate.verifiedReplica(token: "same", at: file))
+        #expect(match.owner == owner && match.device == device && match.epoch == epoch)
+    }
+
     @Test func migrationIntentCanOnlyClearForExactVerifiedOwnerAndEpoch() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -11,6 +11,39 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
     public let text: String
 }
 
+/// Exclude only this inferred pair. No entry or explicit link is rewritten.
+public struct DriftMatch: Hashable, Sendable {
+    public let plan: UUID
+    public let log: UUID
+    public init(plan: UUID, log: UUID) {
+        self.plan = plan
+        self.log = log
+    }
+
+    private var key: String { "driftMatch/\(plan)/\(log)" }
+
+    @MainActor public static func exclusions(in container: ModelContainer) throws -> Set<Self> {
+        let latest = AnchorPrivateAnnotations.latest(try AnchorPrivateAnnotations(container: container).revisions())
+        return Set(latest.values.compactMap { revision in
+            guard revision.key.hasPrefix("driftMatch/"), revision.payload == Data([1]) else { return nil }
+            let parts = revision.key.split(separator: "/")
+            guard parts.count == 3, let plan = UUID(uuidString: String(parts[1])),
+                  let log = UUID(uuidString: String(parts[2])) else { return nil }
+            return Self(plan: plan, log: log)
+        })
+    }
+
+    @MainActor public func setExcluded(_ value: Bool, in container: ModelContainer) throws {
+        let annotations = AnchorPrivateAnnotations(container: container)
+        let prior = AnchorPrivateAnnotations.latest(try annotations.revisions())[key]
+        let now = Date()
+        let date = max(now, prior?.modifiedAt.addingTimeInterval(0.001) ?? now)
+        let exact = Date(timeIntervalSince1970: (date.timeIntervalSince1970 * 1000).rounded() / 1000)
+        try annotations.retain([.init(key: key, id: UUID(), modifiedAt: exact, payload: Data([value ? 1 : 0]))])
+        NotificationCenter.default.post(name: .actualEntriesChanged, object: nil)
+    }
+}
+
 /// Private annotation values are never part of a hosted journal record. The
 /// direct encrypted iCloud annotation zone stores immutable revisions, while
 /// a local-only copy keeps previous versions recoverable on every replica.
@@ -238,7 +271,7 @@ public struct AnchorHostedPrivateRecoveryItem: Identifiable, Sendable {
         }
     }
 
-    private static func latest(_ revisions: [Revision]) -> [String: Revision] {
+    fileprivate static func latest(_ revisions: [Revision]) -> [String: Revision] {
         Dictionary(
             revisions.map { ($0.key, $0) },
             uniquingKeysWith: { first, second in

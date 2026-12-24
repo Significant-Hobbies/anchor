@@ -489,6 +489,7 @@ struct TodayScreen<Focus: View>: View {
                         .help("Edit checklist")
                         .accessibilityIdentifier("anchor.day-brief.open-checklist")
                 }
+                if let openHabits { DueHabitsButton(day: Date(), openHabits: openHabits) }
                 if let checklist {
                     if checklist.items.isEmpty {
                         PlannerHint(symbol: "checklist", title: "No checklist items yet.",

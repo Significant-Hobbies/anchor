@@ -31,7 +31,7 @@ struct TimetableLayoutTests {
         #expect(PlannerGrid.conflict(start: t, seconds: 2100, excluding: first.id, in: items) == nil)
     }
 
-    @MainActor @Test func nearbyStandaloneLogsAreMatchedOnlyWhenUnambiguous() {
+    @MainActor @Test func nearbyStandaloneLogsAreMatchedOnlyWhenUnambiguous() throws {
         let t = Calendar.current.startOfDay(for: Date())
         let gym = PlanBlock(title: "Gym", plannedStart: t, plannedSeconds: 3600)
         let other = PlanBlock(title: "Gym", plannedStart: t.addingTimeInterval(300), plannedSeconds: 600)
@@ -43,6 +43,17 @@ struct TimetableLayoutTests {
         }, available: true, storedLogIDs: [log.id])
         data.matching([gym]).check(gym)
         #expect(edited == log.id)
+        let store = try ModelContainer(for: AnchorContinuityRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let pair = DriftMatch(plan: gym.id, log: log.id)
+        var corrected = data
+        try pair.setExcluded(true, in: store)
+        corrected.exclusions = try DriftMatch.exclusions(in: store)
+        #expect(corrected.matching([gym]).comparisonEntries == [log])
+        #expect(corrected.matching([gym]).rejectedLogs[log.id] == gym.id)
+        #expect(corrected.matching([other]).recordedEntry(for: other.id) == log)
+        try pair.setExcluded(false, in: store)
+        corrected.exclusions = try DriftMatch.exclusions(in: store)
+        #expect(corrected.matching([gym]).recordedEntry(for: gym.id) == log)
         let period = DateInterval(start: t, duration: 86400)
         let comparison = DayLedgerComparison(period: period, plans: [DayLedgerEntry(plan: gym)],
                                              actuals: data.matching([gym]).comparisonEntries)

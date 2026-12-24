@@ -258,7 +258,9 @@ struct CalendarActualData {
     let storedLogIDs: Set<UUID>
     let ongoing: [DayLedgerEntry]
     private(set) var recordedIDs: Set<UUID>
-    private var matchedLogs: [UUID: UUID] = [:]
+    var exclusions: Set<DriftMatch> = []
+    private(set) var rejectedLogs: [UUID: UUID] = [:]
+    private(set) var matchedLogs: [UUID: UUID] = [:]
 
     /// A nearby standalone log can explain a plan, but never create a persistent link.
     @MainActor func matching(_ plans: [PlanBlock]) -> Self {
@@ -277,6 +279,10 @@ struct CalendarActualData {
         let byLog = Dictionary(grouping: pairs, by: { $0.1 })
         let byPlan = Dictionary(grouping: pairs, by: { $0.0 })
         for (plan, log) in pairs where byLog[log]?.count == 1 && byPlan[plan]?.count == 1 {
+            if exclusions.contains(DriftMatch(plan: plan, log: log)) {
+                copy.rejectedLogs[log] = plan
+                continue
+            }
             copy.matchedLogs[plan] = log
             copy.recordedIDs.insert(plan)
         }
@@ -301,8 +307,9 @@ struct CalendarActualData {
     }
 
     init(entries: [DayLedgerEntry], edit: @escaping (DayLedgerEntry) -> Void,
-         record: @escaping (DayLedgerEntry) -> Bool, available: Bool, ongoing: [DayLedgerEntry] = [], storedLogIDs: Set<UUID> = [], move: @escaping (DayLedgerEntry, Bool) -> Bool = { _, _ in false }) {
+         record: @escaping (DayLedgerEntry) -> Bool, available: Bool, ongoing: [DayLedgerEntry] = [], storedLogIDs: Set<UUID> = [], exclusions: Set<DriftMatch> = [], move: @escaping (DayLedgerEntry, Bool) -> Bool = { _, _ in false }) {
         self.move = move
+        self.exclusions = exclusions
         self.storedLogIDs = storedLogIDs
         self.ongoing = ongoing
         self.entries = entries
@@ -334,6 +341,7 @@ struct CalendarActuals<Content: View>: View {
     @ViewBuilder let content: (CalendarActualData) -> Content
     @Environment(\.modelContext) private var context
     @Environment(\.anchorTheme) private var theme
+    @State private var exclusions: Set<DriftMatch> = []
     @State private var saved: [DayLedgerEntry] = []
     @State private var legacyAlternates: [DayLedgerEntry] = []
     @State private var error: String?
@@ -386,7 +394,7 @@ struct CalendarActuals<Content: View>: View {
                 }
             }
             content(CalendarActualData(entries: actuals, edit: edit, record: { persist($0, replacing: nil) }, available: !unavailable, ongoing: ongoing,
-                                       storedLogIDs: Set(blocks.filter(\.isUnplannedTimeLog).map(\.id)), move: move))
+                                       storedLogIDs: Set(blocks.filter(\.isUnplannedTimeLog).map(\.id)), exclusions: exclusions, move: move))
         }
         .onAppear(perform: reload)
         .onReceive(NotificationCenter.default.publisher(for: .actualEntriesChanged)) { _ in reload() }
@@ -452,6 +460,7 @@ struct CalendarActuals<Content: View>: View {
 
     private func reload() {
         do {
+            exclusions = try DriftMatch.exclusions(in: context.container)
             guard let store else { throw CocoaError(.fileReadUnknown) }
             let result = try store.load()
             saved = result.entries
