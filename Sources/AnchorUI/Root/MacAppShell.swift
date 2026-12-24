@@ -120,7 +120,7 @@ private struct AnchorNavigationRail: View {
                         item: item,
                         presentation: metrics.presentation,
                         isSelected: !isSettingsSelected && selection == item,
-                        carriesLiveSession: item == .focus && controller?.hasSession == true
+                        carriesLiveSession: item == .today && controller?.hasSession == true
                     ) {
                         selection = item
                     }
@@ -180,7 +180,7 @@ private struct AnchorNavigationRail: View {
 
     private func sessionStatus(_ controller: FocusController) -> some View {
         let sessionClock = Format.clock(controller.session?.account.isOpenEnded == true ? controller.elapsed : controller.remaining)
-        return Button { selection = .focus } label: {
+        return Button { selection = .today } label: {
             if metrics.showsSessionClock {
                 HStack(spacing: Space.xs) {
                     Circle()

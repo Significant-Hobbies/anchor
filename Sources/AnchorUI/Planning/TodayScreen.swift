@@ -8,7 +8,7 @@ extension Notification.Name {
     static let threeThingsChanged = Self("anchor.threeThings.changed")
 }
 
-public struct TodayScreen: View {
+struct TodayScreen<Focus: View>: View {
     @Environment(\.anchorTheme) private var theme
     @Environment(\.anchorWorkspaceMaxWidth) private var workspaceMaxWidth
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -28,22 +28,44 @@ public struct TodayScreen: View {
 
     private var calendarVisibility = CalendarBlockVisibility()
     @State private var showAllReminders = false
-    private let previews: [GoogleCalendarEvent]
-    private let imported: Set<UUID>
-    private let reminders: [SyncedReminder]
-    private let onOpenSchedule: () -> Void
-    private let onOpenChecklist: () -> Void
+    @ObservedObject var coordinator: RemindersSyncCoordinator
+    let enabled: Bool
+    let suspended: Bool
+    @Binding var drafts: [ChecklistEntryDraftKey: String]
+    let previews: [GoogleCalendarEvent]
+    let imported: Set<UUID>
+    let onSync: () -> Void
+    let onConnect: () -> Void
+    let onOpenSchedule: () -> Void
+    let openHabits: (() -> Void)?
+    @ViewBuilder let focus: () -> Focus
 
-    public init(reminders: [SyncedReminder] = [], previews: [GoogleCalendarEvent] = [],
-                imported: Set<UUID> = [], onOpenSchedule: @escaping () -> Void, onOpenChecklist: @escaping () -> Void) {
+    init(coordinator: RemindersSyncCoordinator, enabled: Bool, suspended: Bool = false,
+         drafts: Binding<[ChecklistEntryDraftKey: String]>, previews: [GoogleCalendarEvent] = [],
+         imported: Set<UUID> = [], onSync: @escaping () -> Void, onConnect: @escaping () -> Void,
+         onOpenSchedule: @escaping () -> Void, openHabits: (() -> Void)? = nil,
+         @ViewBuilder focus: @escaping () -> Focus) {
+        self.coordinator = coordinator
+        self.enabled = enabled
+        self.suspended = suspended
+        _drafts = drafts
         self.previews = previews
         self.imported = imported
-        self.reminders = reminders
+        self.onSync = onSync
+        self.onConnect = onConnect
         self.onOpenSchedule = onOpenSchedule
-        self.onOpenChecklist = onOpenChecklist
+        self.openHabits = openHabits
+        self.focus = focus
     }
 
-    public var body: some View {
+    private enum ChecklistMode: String, Identifiable {
+        case edit, log
+        var id: String { rawValue }
+    }
+    @State private var checklistMode: ChecklistMode?
+    private var reminders: [SyncedReminder] { coordinator.openItems }
+
+    var body: some View {
         TimelineView(.everyMinute) { clock in
             let dates = BriefDates(clock.date)
             GeometryReader { viewport in
@@ -51,6 +73,7 @@ public struct TodayScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.md) {
                         heading(dates.today)
+                        focus()
                         nextBlock(at: clock.date)
                         if wide {
                             HStack(alignment: .top, spacing: Space.md) {
@@ -102,6 +125,24 @@ public struct TodayScreen: View {
             loadChecklist()
             loadPriorities()
             loadRecordedSchedule()
+        }
+        .sheet(item: $checklistMode, onDismiss: loadChecklist) { mode in
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    Button("Close", systemImage: "xmark.circle.fill") { checklistMode = nil }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).font(.title2)
+                        .keyboardShortcut(.cancelAction)
+                }.padding(.horizontal, Space.md).padding(.top, Space.sm)
+                DailyChecklistScreen(textDrafts: $drafts, openHabits: openHabits.map { open in
+                    { checklistMode = nil; open() }
+                }, startsEditing: mode == .edit)
+            }
+            .background(theme.canvas)
+            .anchorTheme()
+            #if os(macOS)
+            .frame(minWidth: 540, idealWidth: 740, minHeight: 420, idealHeight: 560)
+            #endif
         }
         .sheet(item: $editor) { editor in
             ThreeThingsEditor(editor: editor) { titles, baseline in
@@ -328,46 +369,61 @@ public struct TodayScreen: View {
 
     @ViewBuilder
     private var remindersCard: some View {
-        if !reminders.isEmpty {
-            Card {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    sectionTitle("Apple Reminders", progress: "Read only")
-                    ForEach(reminders.prefix(showAllReminders ? reminders.count : 3)) { item in
-                        if item.id != reminders.first?.id { Divider() }
-                        VStack(alignment: .leading, spacing: Space.xxs) {
-                            Text(item.title.isEmpty ? "Untitled reminder" : item.title)
-                                .font(AnchorTypography.detail)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let due = item.dueDate {
-                                Text(due.formatted(date: .abbreviated, time: item.hasTime ? .shortened : .omitted))
-                                    .font(.caption)
-                                    .foregroundStyle(theme.textSecondary)
-                            }
-                        }
-                        .padding(.vertical, Space.xxs)
-                        .accessibilityElement(children: .combine)
-                    }
-                    if reminders.count > 3 {
-                        Button(showAllReminders ? "Show less" : "Show all \(reminders.count)") {
-                            showAllReminders.toggle()
-                        }
-                        .buttonStyle(BriefAction(symbol: showAllReminders ? "chevron.up" : "chevron.down"))
-                    }
+        Card {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack {
+                    sectionTitle("Apple Reminders", progress: nil)
+                    Spacer(minLength: 0)
+                    Button(enabled ? "Sync" : "Connect", systemImage: "arrow.clockwise",
+                           action: enabled ? onSync : onConnect)
+                        .disabled(suspended || coordinator.isRefreshing)
+                        .help("Pull from Apple Reminders")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                if enabled, let status = coordinator.isRefreshing ? "Syncing…" : coordinator.status {
+                    Text(status).font(.caption).foregroundStyle(theme.textSecondary)
+                }
+                ForEach(reminders.prefix(showAllReminders ? reminders.count : 3)) { item in
+                    if item.id != reminders.first?.id { Divider() }
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(item.title.isEmpty ? "Untitled reminder" : item.title)
+                            .font(AnchorTypography.detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let due = item.dueDate {
+                            Text(due.formatted(date: .abbreviated, time: item.hasTime ? .shortened : .omitted))
+                                .font(.caption)
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                    }
+                    .padding(.vertical, Space.xxs)
+                    .accessibilityElement(children: .combine)
+                }
+                if reminders.count > 3 {
+                    Button(showAllReminders ? "Show less" : "Show all \(reminders.count)") {
+                        showAllReminders.toggle()
+                    }
+                    .buttonStyle(BriefAction(symbol: showAllReminders ? "chevron.up" : "chevron.down"))
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func checklistCard(_ key: String) -> some View {
         Card {
             VStack(alignment: .leading, spacing: Space.xs) {
-                sectionTitle("Checklist", progress: checklist.flatMap { loaded in
-                    guard !loaded.items.isEmpty else { return nil }
-                    let count = loaded.items.count { $0.isLogged(on: key) }
-                    let status = loaded.items.allSatisfy { $0.kind == .checkbox } ? "done" : "logged"
-                    return "\(count) of \(loaded.items.count) \(status)"
-                })
+                HStack {
+                    sectionTitle("Checklist", progress: checklist.flatMap { loaded in
+                        guard !loaded.items.isEmpty else { return nil }
+                        let count = loaded.items.count { $0.isLogged(on: key) }
+                        let status = loaded.items.allSatisfy { $0.kind == .checkbox } ? "done" : "logged"
+                        return "\(count) of \(loaded.items.count) \(status)"
+                    })
+                    Button("Edit checklist", systemImage: "pencil") { checklistMode = .edit }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless)
+                        .contentShape(Rectangle())
+                        .help("Edit checklist")
+                        .accessibilityIdentifier("anchor.day-brief.open-checklist")
+                }
                 if let checklist {
                     if checklist.items.isEmpty {
                         PlannerHint(symbol: "checklist", title: "No checklist items yet.",
@@ -386,7 +442,7 @@ public struct TodayScreen: View {
                                 .buttonStyle(.plain)
                                 .accessibilityValue(logged ? "Done" : "Open")
                             } else {
-                                Button(action: onOpenChecklist) {
+                                Button { checklistMode = .log } label: {
                                     statusRow(item.title, symbol: item.kind == .number ? "number" : "text.alignleft",
                                               detail: logged ? "Logged" : "Open")
                                 }
@@ -399,9 +455,6 @@ public struct TodayScreen: View {
                 if let checklistNotice {
                     Text(checklistNotice).font(AnchorTypography.detail).foregroundStyle(theme.textSecondary)
                 }
-                Button("Open Checklist", action: onOpenChecklist)
-                    .buttonStyle(BriefAction(symbol: "chevron.right"))
-                    .accessibilityIdentifier("anchor.day-brief.open-checklist")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

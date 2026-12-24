@@ -184,7 +184,7 @@ private struct AnchorNavigationCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Navigate") {
-            Button("Focus timer") { route(to: .focus) }
+            Button("Focus timer") { route(to: .today) }
                 .keyboardShortcut("1", modifiers: .command)
                 .disabled(navigation == nil)
             Button("Today") { route(to: .today) }

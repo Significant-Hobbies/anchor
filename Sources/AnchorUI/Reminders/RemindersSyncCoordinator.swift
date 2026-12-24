@@ -9,6 +9,7 @@ public final class RemindersSyncCoordinator: ObservableObject {
     public static let enabledKey = "anchor.reminders.enabled"
     public static let listIDKey = "anchor.reminders.list-id"
 
+    @Published private(set) var isRefreshing = false
     @Published public private(set) var status: String?
     @Published public private(set) var availableLists: [ReminderListInfo] = []
     @Published public private(set) var openItems: [SyncedReminder] = []
@@ -60,6 +61,7 @@ public final class RemindersSyncCoordinator: ObservableObject {
 
     private func clearOpenItems() {
         request = UUID()
+        isRefreshing = false
         openItems = []
         availableLists = []
         loadedSelection = nil
@@ -114,6 +116,8 @@ public final class RemindersSyncCoordinator: ObservableObject {
         guard isEnabled else { clearOpenItems(); return }
         let token = UUID()
         request = token
+        isRefreshing = true
+        defer { if request == token { isRefreshing = false } }
         let selection = selectedListID
         if selection != loadedSelection { openItems = [] }
         func current() -> Bool {

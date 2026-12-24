@@ -277,20 +277,17 @@ private struct HostedJournalContent: View {
                     #if os(iOS)
                     HostedCalendarPreview(events: calendar.preview(day: Date())).padding(.horizontal, Space.md)
                     #endif
-                    TodayScreen(reminders: remindersCoordinator.openItems, previews: calendar.preview(day: Date()),
-                                imported: workspace.calendarBlockIDs, onOpenSchedule: { tab = .schedule }, onOpenChecklist: { tab = .checklist })
+                    TodayScreen(coordinator: remindersCoordinator, enabled: remindersEnabled,
+                                suspended: remindersAccountSuspended || workspace.status != .ready,
+                                drafts: $checklistDrafts, previews: calendar.preview(day: Date()),
+                                imported: workspace.calendarBlockIDs,
+                                onSync: { remindersRefreshRevision = UUID() },
+                                onConnect: { showReminders = true }, onOpenSchedule: { tab = .schedule },
+                                openHabits: { showRoutines = true; tab = .schedule }) {
+                        HostedLogicalFocus(workspace: workspace)
+                    }
                 }
-            case .focus: HostedLogicalFocus(workspace: workspace)
-            case .schedule: HostedPlanner(workspace: workspace, calendar: calendar, showRoutines: $showRoutines, onCalendars: { showCalendars = true }, onOpenFocus: { tab = .focus })
-            case .checklist:
-                #if os(macOS)
-                DailyChecklistScreen(textDrafts: $checklistDrafts, openHabits: {
-                    showRoutines = true
-                    tab = .schedule
-                })
-                #else
-                DailyChecklistScreen(textDrafts: $checklistDrafts)
-                #endif
+            case .schedule: HostedPlanner(workspace: workspace, calendar: calendar, showRoutines: $showRoutines, onCalendars: { showCalendars = true }, onOpenFocus: { tab = .today })
             case .history: AnalyticsScreen()
             case .goals: GoalsScreen()
             }
@@ -458,13 +455,13 @@ private struct HostedJournalContent: View {
 
     private var segmentedTabs: some View {
         Picker("Journal", selection: $tab) {
-            ForEach([AnchorTab.today, .focus, .schedule, .checklist, .history, .goals], id: \.self) { Text($0.label) }
+            ForEach(AnchorTab.destinations, id: \.self) { Text($0.label) }
         }.pickerStyle(.segmented).accessibilityIdentifier("anchor.hosted.tabs")
     }
 
     private var compactTabs: some View {
         HStack(spacing: 2) {
-            ForEach([AnchorTab.today, .focus, .schedule, .checklist, .history, .goals], id: \.self) { item in
+            ForEach(AnchorTab.destinations, id: \.self) { item in
                 Button { tab = item } label: {
                     Text(item.label).font(.caption.weight(.semibold)).fixedSize()
                         .padding(.horizontal, 4).frame(minWidth: 44, minHeight: 44)
@@ -545,71 +542,95 @@ private struct HostedLogicalFocus: View {
     @State private var endTarget: HostedTimerTarget?
     @State private var captureTarget: HostedTimerTarget?
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                Text("Focus").font(AnchorTypography.pageTitle)
-                Card {
-                    VStack(alignment: .leading, spacing: Space.md) {
-                        if let timer = try? workspace.logicalTimerState(), let id = timer.sessionID,
-                            let session = sessions.first(where: { $0.id == id })
-                        {
-                            Text(session.intent).font(.title2.weight(.semibold))
-                            TimelineView(.periodic(from: .now, by: 1)) { clock in
-                                let seconds =
-                                    session.account.isOpenEnded
-                                    ? session.account.elapsed(at: clock.date)
-                                    : session.account.remaining(at: clock.date)
-                                Text(duration(seconds)).font(.system(size: 56, weight: .semibold, design: .monospaced))
-                                    .monospacedDigit()
-                            }
-                            Text(session.state == .paused ? "Paused" : "Focusing").foregroundStyle(
-                                theme.textSecondary)
-                            Button("Capture a distraction") { captureTarget = target(for: session.id) }
-                            if timer.capturePending {
-                                Text("Returning from a pause")
-                                Button("Nothing — just a break") { command("dismiss_capture", session: session) }
-                                    .buttonStyle(.borderedProminent)
-                            } else {
-                                Button(session.state == .paused ? "Resume" : "Pause") {
-                                    command(session.state == .paused ? "resume_focus" : "pause_focus", session: session)
-                                }.buttonStyle(.borderedProminent)
-                                if session.state == .running, !session.account.isOpenEnded {
-                                    Button("Add 5 minutes") { command("extend_focus", session: session, minutes: 5) }
-                                }
-                                Button("End session", role: .destructive) {
-                                    endTarget = target(for: session.id)
-                                    showEnd = endTarget != nil
-                                }
-                            }
-                        } else {
-                            TextField("What would you like to focus on?", text: $intent)
-                            Stepper(minutes == 0 ? "Open-ended" : "\(minutes) minutes", value: $minutes, in: 0...1440)
-                            DisclosureGroup("Details") {
-                                LabeledContent("Focus goal") {
-                                    Picker("Focus goal", selection: $goalID) {
-                                        Text("None").tag(UUID?.none)
-                                        ForEach(goals.filter { !$0.isArchived }) { Text($0.title).tag(Optional($0.id)) }
-                                    }.labelsHidden().accessibilityLabel("Focus goal")
-                                }
-                                LabeledContent("Project") {
-                                    Picker("Project", selection: $projectID) {
-                                        Text("None").tag(UUID?.none)
-                                        ForEach(projects.filter { !$0.isArchived }) { Text($0.name).tag(Optional($0.id)) }
-                                    }.labelsHidden().accessibilityLabel("Project")
-                                }
-                                HostedTagChoices(tags: tags, selected: $tagIDs)
-                            }
-                            Button("Start focusing") { start() }.buttonStyle(.borderedProminent).disabled(
-                                intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Card {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Label("Focus", systemImage: "scope").font(AnchorTypography.sectionTitle)
+                if let timer = try? workspace.logicalTimerState(), let id = timer.sessionID,
+                    let session = sessions.first(where: { $0.id == id })
+                {
+                    Text(session.intent).font(.title2.weight(.semibold))
+                    HStack {
+                        TimelineView(.periodic(from: .now, by: 1)) { clock in
+                            let seconds =
+                                session.account.isOpenEnded
+                                ? session.account.elapsed(at: clock.date)
+                                : session.account.remaining(at: clock.date)
+                            Text(duration(seconds)).font(.system(size: 30, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
                         }
+                        Text(session.state == .paused ? "Paused" : "Focusing").foregroundStyle(
+                            theme.textSecondary)
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack { controls(session, pending: timer.capturePending) }
+                        VStack(alignment: .leading) { controls(session, pending: timer.capturePending) }
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { activity.frame(minWidth: 240); startControls }
+                        VStack(alignment: .leading) { activity; startControls }
+                    }
+                    DisclosureGroup("Details") {
+                        LabeledContent("Focus goal") {
+                            Picker("Focus goal", selection: $goalID) {
+                                Text("None").tag(UUID?.none)
+                                ForEach(goals.filter { !$0.isArchived }) { Text($0.title).tag(Optional($0.id)) }
+                            }.labelsHidden().accessibilityLabel("Focus goal")
+                        }
+                        LabeledContent("Project") {
+                            Picker("Project", selection: $projectID) {
+                                Text("None").tag(UUID?.none)
+                                ForEach(projects.filter { !$0.isArchived }) { Text($0.name).tag(Optional($0.id)) }
+                            }.labelsHidden().accessibilityLabel("Project")
+                        }
+                        HostedTagChoices(tags: tags, selected: $tagIDs)
                     }
                 }
-            }.padding(Space.lg).frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }.sheet(item: $captureTarget) { target in HostedDistractionEditor(workspace: workspace, target: target) }
             .confirmationDialog("End this focus session?", isPresented: $showEnd, titleVisibility: .visible) {
                 Button("End", role: .destructive) { if let endTarget { submit("end_focus", target: endTarget) } }
             }
     }
+    private var activity: some View {
+        TextField("What are you working on?", text: $intent).textFieldStyle(.roundedBorder)
+            .onSubmit { if canStart { start() } }
+    }
+
+    private var canStart: Bool {
+        !workspace.isBusy && !intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var startControls: some View {
+        HStack(spacing: Space.md) {
+            Stepper(minutes == 0 ? "Open-ended" : "\(minutes) min", value: $minutes, in: 0...1440, step: 5)
+                .fixedSize()
+            Button("Start", systemImage: "play.fill") { start() }
+                .buttonStyle(.borderedProminent).disabled(!canStart)
+        }
+    }
+
+    @ViewBuilder
+    private func controls(_ session: FocusSession, pending: Bool) -> some View {
+        Button("Log distraction") { captureTarget = target(for: session.id) }
+        if pending {
+            Text("Returning from a pause")
+            Button("Nothing — just a break") { command("dismiss_capture", session: session) }
+                .buttonStyle(.borderedProminent)
+        } else {
+            Button(session.state == .paused ? "Resume" : "Pause") {
+                command(session.state == .paused ? "resume_focus" : "pause_focus", session: session)
+            }.buttonStyle(.borderedProminent)
+            if session.state == .running, !session.account.isOpenEnded {
+                Button("Add 5 minutes") { command("extend_focus", session: session, minutes: 5) }
+            }
+            Button("End session", role: .destructive) {
+                endTarget = target(for: session.id)
+                showEnd = endTarget != nil
+            }
+        }
+    }
+
     private func target(for sessionID: UUID) -> HostedTimerTarget? {
         guard let timerVersion = workspace.version(kind: "timerState", id: "active"),
             let sessionVersion = workspace.version(kind: "focusSession", id: sessionID.uuidString.lowercased())

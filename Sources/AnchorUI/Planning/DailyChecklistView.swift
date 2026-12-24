@@ -16,11 +16,13 @@ struct DailyChecklistScreen: View {
     @Binding var textDrafts: [ChecklistEntryDraftKey: String]
     var openHabits: (() -> Void)? = nil
 
+    var startsEditing = false
+
     var body: some View {
         ScrollView {
             Group {
                 if let url = context.plannerSidecarURL {
-                    DailyChecklistView(store: DailyChecklistStore(storeURL: url, container: context.plannerModelContainer), textDrafts: $textDrafts, openHabits: openHabits)
+                    DailyChecklistView(store: DailyChecklistStore(storeURL: url, container: context.plannerModelContainer), isEditing: startsEditing, textDrafts: $textDrafts, openHabits: openHabits)
                 } else {
                     Text("The checklist is unavailable while Anchor is using a temporary planner.")
                         .foregroundStyle(theme.textSecondary)
@@ -46,7 +48,7 @@ private struct DailyChecklistView: View {
     @Query private var completions: [HabitCompletion]
     @State private var checklist: DailyChecklist?
     @State private var yesterday = false
-    @State private var isEditing = false
+    @State var isEditing = false
     @State private var compactGoals = true
     @ScaledMetric(relativeTo: .body) private var valueWidth = 96.0
     @State private var isAdding = false
