@@ -85,7 +85,8 @@ final class AnchorIOSUITests: XCTestCase {
 
         let reminder = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Synthetic reminder")).firstMatch
         reveal(reminder)
-        XCTAssertTrue(app.staticTexts["Read only"].exists)
+        let status = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Read only · Updated ")).firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
         keepScreenshot(app, named: "Hosted read-only Reminders Today")
         let disable = openSettings()
         XCTAssertEqual(disable.value as? String, "1")
@@ -124,7 +125,8 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Shared calendar"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Fixture Calendar"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Publish from this device"].isEnabled)
-        XCTAssertFalse(app.buttons["Connect"].exists)
+        XCTAssertTrue(app.staticTexts["Use Google via Apple Calendar."].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["anchor.calendar.connect"].exists)
         keepScreenshot(app, named: "Hosted Calendar settings without publisher")
         app.buttons["Done"].tap()
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
@@ -145,7 +147,7 @@ final class AnchorIOSUITests: XCTestCase {
         let keyboardIntroduction = app.staticTexts[
             "Speed up your typing by sliding your finger across the letters to compose a word."
         ]
-        if keyboardIntroduction.waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
+        if keyboardIntroduction.waitForExistence(timeout: 2) { app.buttons["Continue"].firstMatch.tap() }
         field.typeText("Write the launch note")
         app.buttons["anchor.three-things.save"].tap()
 
@@ -189,6 +191,12 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(app.buttons.ci("Choose date").waitForExistence(timeout: 5))
     }
 
+    // A timetable card is a button. A similarly named static text can be
+    // the Today-only summary, which is absent on the destination day.
+    private func scheduledEntry(_ title: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Actions for " + title)).firstMatch
+    }
+
     func testDayCanBeCopiedWithoutReplacingTheOriginal() {
         let app = XCUIApplication()
         app.launchEnvironment["ANCHOR_STORE_PATH"] = "/tmp/anchor-copy-day-\(UUID().uuidString).store"
@@ -208,7 +216,7 @@ final class AnchorIOSUITests: XCTestCase {
         ]
         func dismissKeyboardIntroduction() {
             if keyboardIntroduction.exists {
-                app.buttons["Continue"].tap()
+                app.buttons["Continue"].firstMatch.tap()
                 XCTAssertTrue(keyboardIntroduction.waitForNonExistence(timeout: 3))
             }
         }
@@ -245,19 +253,19 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertEqual(title.value as? String, "Read the next chapter",
                        "The entry title must contain the intended text before saving")
         app.buttons.ci("Save").tap()
-        XCTAssertTrue(app.staticTexts.ci("Read the next chapter").waitForExistence(timeout: 4))
+        XCTAssertTrue(scheduledEntry("Read the next chapter", in: app).waitForExistence(timeout: 4))
         app.buttons.ci("anchor.today.tools").tap()
         app.buttons.ci("anchor.today.copy-day").tap()
         XCTAssertTrue(app.buttons.ci("Copy entries").waitForExistence(timeout: 3))
         app.buttons.ci("Copy entries").tap()
         XCTAssertTrue(app.buttons.ci("Copy entries").waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts.ci("Read the next chapter").exists)
+        XCTAssertTrue(scheduledEntry("Read the next chapter", in: app).waitForExistence(timeout: 4))
         app.buttons.ci("Go to today").tap()
-        XCTAssertTrue(app.staticTexts.ci("Read the next chapter").exists)
+        XCTAssertTrue(scheduledEntry("Read the next chapter", in: app).waitForExistence(timeout: 4))
         app.terminate()
         app.launch()
         app.tabBars.buttons.ci("Schedule").tap()
-        XCTAssertTrue(app.staticTexts.ci("Read the next chapter").waitForExistence(timeout: 4))
+        XCTAssertTrue(scheduledEntry("Read the next chapter", in: app).waitForExistence(timeout: 4))
         keepScreenshot(app, named: "anchor-simple-day-copy")
     }
 
@@ -471,7 +479,7 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == %@", entryTitle))
             .firstMatch.waitForExistence(timeout: 3))
         app.buttons.ci("Save").tap()
-        XCTAssertTrue(app.staticTexts.ci(entryTitle).waitForExistence(timeout: 4))
+        XCTAssertTrue(scheduledEntry(entryTitle, in: app).waitForExistence(timeout: 4))
 
         app.terminate()
         launchTodayVariant(app, doublesLabels: true)
@@ -521,7 +529,7 @@ final class AnchorIOSUITests: XCTestCase {
             XCTFail("Cancel must dismiss the Copy day sheet")
             return
         }
-        XCTAssertTrue(app.staticTexts.ci(entryTitle).exists,
+        XCTAssertTrue(scheduledEntry(entryTitle, in: app).exists,
                       "Cancelling Copy day must preserve the original entry")
 
         let reopenedControls = verifyTodayLongLabelControls(app, copyEnabled: true)
@@ -546,12 +554,12 @@ final class AnchorIOSUITests: XCTestCase {
             XCTFail("Copy entries must complete and dismiss its sheet")
             return
         }
-        XCTAssertTrue(app.staticTexts.ci(entryTitle).waitForExistence(timeout: 4),
+        XCTAssertTrue(scheduledEntry(entryTitle, in: app).waitForExistence(timeout: 4),
                       "The destination day must contain the copied entry")
         let goToToday = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Go to today")).firstMatch
         XCTAssertTrue(goToToday.waitForExistence(timeout: 3))
         goToToday.tap()
-        XCTAssertTrue(app.staticTexts.ci(entryTitle).waitForExistence(timeout: 4),
+        XCTAssertTrue(scheduledEntry(entryTitle, in: app).waitForExistence(timeout: 4),
                       "Copying must also preserve the original day")
     }
 
@@ -783,7 +791,7 @@ final class AnchorIOSUITests: XCTestCase {
         app.launch()
         XCTAssertFalse(app.tabBars.buttons.ci("Habits").exists)
         app.tabBars.buttons.ci("Analysis").tap()
-        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Where did my time go?").waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts.ci("Recurring activities").exists)
     }
 

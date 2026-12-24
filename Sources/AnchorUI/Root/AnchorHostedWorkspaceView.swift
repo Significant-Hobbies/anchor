@@ -454,8 +454,8 @@ private struct HostedJournalContent: View {
             ViewThatFits(in: .horizontal) {
                 compactTabs
                 ScrollView(.horizontal, showsIndicators: false) { compactTabs }
+                    .accessibilityIdentifier("anchor.hosted.tabs")
             }
-            .accessibilityIdentifier("anchor.hosted.tabs")
         } else {
             segmentedTabs
         }

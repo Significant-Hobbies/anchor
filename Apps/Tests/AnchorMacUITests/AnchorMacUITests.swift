@@ -142,7 +142,7 @@ final class AnchorMacUITests: XCTestCase {
         finish.click()
 
         app.buttons.ci("Analysis").click()
-        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Where did my time go?").waitForExistence(timeout: 4))
 
         app.terminate()
         app.launch()
@@ -241,7 +241,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launch()
         XCTAssertFalse(app.buttons.ci("Habits").exists)
         app.buttons.ci("Analysis").click()
-        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.ci("Where did my time go?").waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts.ci("Recurring activities").exists)
     }
 
@@ -364,7 +364,7 @@ final class AnchorMacUITests: XCTestCase {
         app.launchEnvironment["ANCHOR_STORE_PATH"] = isolatedStore(named: "history")
         app.launch()
 
-        XCTAssertTrue(app.staticTexts.ci("Plan vs. actual").waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts.ci("Where did my time go?").waitForExistence(timeout: 6))
         XCTAssertFalse(app.radioButtons.ci("Day review").exists)
 
         XCTAssertTrue(
