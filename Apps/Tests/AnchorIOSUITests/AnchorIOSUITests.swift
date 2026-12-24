@@ -154,6 +154,16 @@ final class AnchorIOSUITests: XCTestCase {
         priority.tap()
         XCTAssertEqual(priority.value as? String, "Done")
 
+        let previous = app.buttons["anchor.three-things.previous"]
+        let next = app.buttons["anchor.three-things.next"]
+        previous.tap()
+        XCTAssertFalse(previous.isEnabled)
+        XCTAssertFalse(priority.exists)
+        next.tap()
+        XCTAssertEqual(priority.value as? String, "Done")
+        next.tap()
+        XCTAssertFalse(next.isEnabled)
+        XCTAssertFalse(priority.exists)
         let editTomorrow = app.buttons["anchor.three-things.edit-tomorrow"]
         if !editTomorrow.isHittable { app.swipeUp() }
         XCTAssertTrue(editTomorrow.isHittable)
@@ -169,7 +179,10 @@ final class AnchorIOSUITests: XCTestCase {
         XCTAssertTrue(priority.waitForExistence(timeout: 5))
         XCTAssertEqual(priority.label, "Write the launch note")
         XCTAssertEqual(priority.value as? String, "Done")
+        XCTAssertFalse(app.staticTexts["Read SwiftData docs"].exists)
+        next.tap()
         XCTAssertTrue(app.staticTexts["Read SwiftData docs"].exists)
+        previous.tap()
         keepScreenshot(app, named: "anchor-day-brief")
 
         app.buttons["anchor.day-brief.open-schedule"].tap()

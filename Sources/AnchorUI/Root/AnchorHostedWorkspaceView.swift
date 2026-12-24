@@ -533,6 +533,7 @@ private struct HostedLogicalFocus: View {
     @Query(sort: \Project.name) private var projects: [Project]
     @Query(sort: \SavedTag.name) private var tags: [SavedTag]
     let workspace: AnchorHostedNativeWorkspace
+    @State private var showDetails = false
     @State private var intent = ""
     @State private var minutes = 25
     @State private var goalID: UUID?
@@ -544,8 +545,21 @@ private struct HostedLogicalFocus: View {
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: Space.sm) {
-                Label("Focus", systemImage: "scope").font(AnchorTypography.sectionTitle)
-                if let timer = try? workspace.logicalTimerState(), let id = timer.sessionID,
+                let timer = try? workspace.logicalTimerState()
+                HStack {
+                    Label("Focus", systemImage: "scope").font(AnchorTypography.sectionTitle)
+                    Spacer()
+                    if timer?.sessionID == nil {
+                        Button(showDetails ? "Hide details" : "Details", systemImage: "slider.horizontal.3") {
+                            showDetails.toggle()
+                        }
+                        .buttonStyle(.plain)
+                        .font(AnchorTypography.control)
+                        .foregroundStyle(showDetails ? theme.textPrimary : theme.textSecondary)
+                        .accessibilityValue(showDetails ? "Expanded" : "Collapsed")
+                    }
+                }
+                if let timer, let id = timer.sessionID,
                     let session = sessions.first(where: { $0.id == id })
                 {
                     Text(session.intent).font(.title2.weight(.semibold))
@@ -570,7 +584,7 @@ private struct HostedLogicalFocus: View {
                         HStack { activity.frame(minWidth: 240); startControls }
                         VStack(alignment: .leading) { activity; startControls }
                     }
-                    DisclosureGroup("Details") {
+                    if showDetails {
                         LabeledContent("Focus goal") {
                             Picker("Focus goal", selection: $goalID) {
                                 Text("None").tag(UUID?.none)
@@ -593,7 +607,11 @@ private struct HostedLogicalFocus: View {
             }
     }
     private var activity: some View {
-        TextField("What are you working on?", text: $intent).textFieldStyle(.roundedBorder)
+        TextField("What are you working on?", text: $intent)
+            .textFieldStyle(.plain)
+            .padding(.horizontal, Space.sm)
+            .frame(minHeight: 40)
+            .background(theme.surfaceRaised, in: RoundedRectangle(cornerRadius: Radius.md))
             .onSubmit { if canStart { start() } }
     }
 
@@ -602,12 +620,45 @@ private struct HostedLogicalFocus: View {
     }
 
     private var startControls: some View {
-        HStack(spacing: Space.md) {
-            Stepper(minutes == 0 ? "Open-ended" : "\(minutes) min", value: $minutes, in: 0...1440, step: 5)
+        HStack(spacing: Space.xs) {
+            HStack(spacing: 0) {
+                adjustTime(by: -5)
+                Menu {
+                    ForEach([15, 25, 30, 45, 60, 90, 120, 0], id: \.self) { value in
+                        Button(value == 0 ? "Open-ended" : "\(value) min") { minutes = value }
+                    }
+                } label: {
+                    Text(minutes == 0 ? "Open" : "\(minutes) min")
+                        .font(AnchorTypography.control.monospacedDigit())
+                        .frame(minWidth: 58, minHeight: 40)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
-            Button("Start", systemImage: "play.fill") { start() }
-                .buttonStyle(.borderedProminent).disabled(!canStart)
+                .accessibilityLabel("Focus duration")
+                .accessibilityValue(minutes == 0 ? "Open-ended" : "\(minutes) minutes")
+                adjustTime(by: 5)
+            }
+            .background(theme.surfaceRaised, in: Capsule())
+            Button("Start") { start() }
+                .buttonStyle(PrimaryButtonStyle(expands: false)).disabled(!canStart)
         }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func adjustTime(by delta: Int) -> some View {
+        Button {
+            minutes += delta
+        } label: {
+            Image(systemName: delta < 0 ? "minus" : "plus")
+                .font(.body.weight(.medium))
+                .frame(width: 36, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!(0...1440).contains(minutes + delta))
+        .accessibilityLabel(delta < 0 ? "Subtract 5 minutes" : "Add 5 minutes")
     }
 
     @ViewBuilder
