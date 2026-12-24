@@ -222,6 +222,16 @@ private struct HostedJournalContent: View {
     @StateObject private var calendar: CalendarSyncCoordinator
     @State private var showRoutines = false
     @State private var showCalendars = false
+    @State private var slowSync = false
+
+    private var isSyncing: Bool {
+        workspace.isBusy && (workspace.showsSyncProgress || workspace.lastSync == nil || slowSync)
+    }
+
+    private var syncLabel: String {
+        isSyncing ? "Syncing…" : workspace.message
+    }
+
     init(workspace: AnchorHostedNativeWorkspace, tab: Binding<AnchorTab>, settings: Binding<Bool>, onRevoke: @escaping () -> Void, onAuthorizeMcp: @escaping () -> Void) {
         self.workspace = workspace
         _tab = tab
@@ -289,7 +299,7 @@ private struct HostedJournalContent: View {
     var body: some View {
         Group {
             #if os(macOS)
-            MacAppShell(selection: $tab, controller: nil, isSettingsSelected: showingSettings, onSettings: { showingSettings.toggle() }) {
+            MacAppShell(selection: $tab, controller: nil, isSyncing: isSyncing, isSettingsSelected: showingSettings, onSettings: { showingSettings.toggle() }) {
                 VStack(spacing: 0) {
                     if workspace.message != "Hosted journal is synced." && workspace.message != "Syncing changes…" {
                         Text(workspace.message).font(.caption).foregroundStyle(theme.textSecondary).padding(Space.xs)
@@ -305,7 +315,7 @@ private struct HostedJournalContent: View {
                         Button("Done") { showingSettings = false }.keyboardShortcut(.cancelAction)
                     }
                     HStack {
-                        Text(workspace.message).foregroundStyle(theme.textSecondary)
+                        Text(syncLabel).foregroundStyle(theme.textSecondary)
                         Spacer()
                         Button("Sync journal") { Task { await workspace.syncNow() } }
                     }
@@ -320,10 +330,10 @@ private struct HostedJournalContent: View {
             HStack {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text("Anchor").font(AnchorTypography.pageTitle)
-                    Text(workspace.message).font(.caption).foregroundStyle(theme.textSecondary)
+                    Text(syncLabel).font(.caption).foregroundStyle(theme.textSecondary)
                 }
                 Spacer()
-                if workspace.showsSyncProgress { ProgressView().controlSize(.small) }
+                if isSyncing { ProgressView().controlSize(.small).accessibilityHidden(true) }
                 Button {
                     Task { await workspace.syncNow() }
                 } label: {
@@ -339,7 +349,16 @@ private struct HostedJournalContent: View {
             destination
         }
             #endif
-        }.environment(\.quarterGoals, QuarterGoals(records: quarterRecords))
+        }
+        .task(id: workspace.isBusy) {
+            // Suppress flashes from fast, unchanged polls. Opening the local
+            // planner and transferring changes show progress immediately.
+            slowSync = false
+            guard workspace.isBusy else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            if !Task.isCancelled && workspace.isBusy { slowSync = true }
+        }
+        .environment(\.quarterGoals, QuarterGoals(records: quarterRecords))
             .environment(\.goalSuggestions, goalSuggestions)
             .environment(\.hostedGoalsWorkspace, workspace)
             .background(theme.canvas).sheet(isPresented: $showMetadata) { MetadataLibraryEditor().anchorTheme() }.sheet(

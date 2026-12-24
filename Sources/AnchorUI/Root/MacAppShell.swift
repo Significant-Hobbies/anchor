@@ -54,6 +54,7 @@ struct MacAppShell<Detail: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding private var selection: AnchorTab
     private let controller: FocusController?
+    private let isSyncing: Bool
     private let isSettingsSelected: Bool
     private let onSettings: () -> Void
     private let detail: Detail
@@ -61,12 +62,14 @@ struct MacAppShell<Detail: View>: View {
     init(
         selection: Binding<AnchorTab>,
         controller: FocusController?,
+        isSyncing: Bool = false,
         isSettingsSelected: Bool,
         onSettings: @escaping () -> Void,
         @ViewBuilder detail: () -> Detail
     ) {
         _selection = selection
         self.controller = controller
+        self.isSyncing = isSyncing
         self.isSettingsSelected = isSettingsSelected
         self.onSettings = onSettings
         self.detail = detail()
@@ -81,6 +84,7 @@ struct MacAppShell<Detail: View>: View {
                     selection: $selection,
                     controller: controller,
                     metrics: metrics,
+                    isSyncing: isSyncing,
                     isSettingsSelected: isSettingsSelected,
                     onSettings: onSettings
                 )
@@ -106,6 +110,7 @@ private struct AnchorNavigationRail: View {
     @Binding var selection: AnchorTab
     let controller: FocusController?
     let metrics: MacShellMetrics
+    let isSyncing: Bool
     let isSettingsSelected: Bool
     let onSettings: () -> Void
 
@@ -132,6 +137,22 @@ private struct AnchorNavigationRail: View {
             if let controller, controller.hasSession {
                 sessionStatus(controller)
                     .padding(.bottom, Space.xs)
+            }
+
+            if isSyncing {
+                HStack(spacing: Space.xs) {
+                    ProgressView().controlSize(.small)
+                    if metrics.showsLabels {
+                        Text("Syncing…").font(.caption.weight(.medium))
+                    }
+                }
+                .foregroundStyle(theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: metrics.showsLabels ? .leading : .center)
+                .padding(.leading, metrics.showsLabels ? Space.sm : 0)
+                .padding(.bottom, Space.sm)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Syncing in the background")
+                .help("Syncing in the background")
             }
 
             MacRailAction(
