@@ -65,8 +65,8 @@ public final class CalendarSyncCoordinator: NSObject, ObservableObject {
         tokenClient = GoogleTokenClient()
         calendarStore = store
         #if canImport(Security)
-        if Bundle.main.bundleIdentifier == "com.significanthobbies.anchor.local" {
-            credentialStore = KeychainGoogleCredentialStore(service: "com.significanthobbies.anchor.local.google-calendar")
+        if let bundleID = Bundle.main.bundleIdentifier, bundleID.hasPrefix("com.significanthobbies.anchor.local") {
+            credentialStore = KeychainGoogleCredentialStore(service: bundleID + ".google-calendar")
         } else {
             credentialStore = KeychainGoogleCredentialStore()
         }
