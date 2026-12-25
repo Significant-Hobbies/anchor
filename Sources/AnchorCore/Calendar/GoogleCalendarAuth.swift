@@ -19,11 +19,15 @@ public enum GoogleCalendarConfig {
 
     /// Read-only import plus enough OpenID to name the account. Nothing is
     /// requested that could write to the owner's calendars.
+    static let calendarScopes = [
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+        "https://www.googleapis.com/auth/calendar.events.readonly",
+    ]
+
     public static let scopes = [
         "openid",
         "email",
-        "https://www.googleapis.com/auth/calendar.readonly",
-    ]
+    ] + calendarScopes
 
     public static func clientID(bundle: Bundle = .main) -> String {
         (bundle.object(forInfoDictionaryKey: "GoogleOAuthClientID") as? String) ?? ""
@@ -51,6 +55,7 @@ public enum GoogleCalendarError: LocalizedError, Equatable, Sendable {
     case workspacePolicy
     case organizationOnly
     case authorizationRejected
+    case incompleteCalendarAccess
     case missingRefreshToken
     case api(status: Int, message: String)
     case keychain(status: Int32)
@@ -108,6 +113,7 @@ public enum GoogleCalendarError: LocalizedError, Equatable, Sendable {
         case .workspacePolicy: "Your Google Workspace administrator restricts this calendar connection. Ask them to allow Anchor’s read-only Google Calendar access."
         case .organizationOnly: "This Google OAuth app only accepts accounts from its own organization."
         case .authorizationRejected: "Google did not grant calendar access. Check the message on Google’s sign-in page, then try again."
+        case .incompleteCalendarAccess: "Select both the calendar list and event permissions to connect Google Calendar."
         case .missingRefreshToken: "Google did not return offline access. Reconnect the account."
         case let .api(status, message): "Google Calendar request failed (\(status)): \(message)"
         case .keychain: "The stored Google session could not be accessed."
@@ -324,6 +330,15 @@ public struct GoogleTokenClient: Sendable {
             )
         }
         let body = try JSONDecoder().decode(TokenResponse.self, from: data)
+        // A partial grant must not replace an existing working connection.
+        // Previously issued refresh tokens may still carry the legacy scope.
+        if fields["grant_type"] == "authorization_code", let scope = body.scope {
+            let granted = Set(scope.split(separator: " ").map(String.init))
+            guard granted.contains("https://www.googleapis.com/auth/calendar.readonly")
+                || granted.isSuperset(of: GoogleCalendarConfig.calendarScopes) else {
+                throw GoogleCalendarError.incompleteCalendarAccess
+            }
+        }
         return GoogleTokens(
             accessToken: body.accessToken,
             refreshToken: body.refreshToken,
@@ -343,12 +358,14 @@ public struct GoogleTokenClient: Sendable {
         let refreshToken: String?
         let expiresIn: Int
         let idToken: String?
+        let scope: String?
 
         enum CodingKeys: String, CodingKey {
             case accessToken = "access_token"
             case refreshToken = "refresh_token"
             case expiresIn = "expires_in"
             case idToken = "id_token"
+            case scope
         }
     }
 

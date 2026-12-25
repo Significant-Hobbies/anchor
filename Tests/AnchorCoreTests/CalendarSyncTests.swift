@@ -325,7 +325,11 @@ struct CalendarSyncTests {
         #expect(value("state") == "state-1")
         #expect(value("code_challenge_method") == "S256")
         #expect(value("code_challenge") != nil)
-        #expect(value("scope")?.contains("calendar.readonly") == true)
+        #expect(value("scope") == [
+            "openid", "email",
+            "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+            "https://www.googleapis.com/auth/calendar.events.readonly",
+        ].joined(separator: " "))
         #expect(GoogleCalendarConfig.callbackScheme(clientID: clientID) == "com.googleusercontent.apps.abc123")
     }
 
@@ -339,6 +343,19 @@ struct CalendarSyncTests {
         let denied = URL(string: "com.googleusercontent.apps.abc:/oauth2callback?error=access_denied&state=s1")!
         #expect(throws: GoogleCalendarError.authorizationRejected) {
             try GoogleCalendarConfig.authorizationCode(fromCallback: denied, expectedState: "s1")
+        }
+    }
+
+    @Test(arguments: GoogleCalendarConfig.calendarScopes)
+    func partialCalendarGrantIsRejected(scope: String) async throws {
+        let http = StubGoogleHTTP()
+        http.body = """
+        {"access_token":"test","expires_in":3600,"scope":"openid email \(scope)"}
+        """
+        await #expect(throws: GoogleCalendarError.incompleteCalendarAccess) {
+            _ = try await GoogleTokenClient(http: http).exchange(
+                code: "code", verifier: "verifier", redirectURI: "test:/callback", clientID: "test"
+            )
         }
     }
 
