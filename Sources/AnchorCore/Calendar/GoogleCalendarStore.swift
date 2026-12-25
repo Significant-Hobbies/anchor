@@ -74,7 +74,7 @@ public protocol GoogleCalendarStoreProtocol: Sendable {
 }
 
 /// URLSession-backed Calendar API client. Requests are read-only by
-/// construction — the OAuth scope is `calendar.readonly`.
+/// construction — only the calendar list and events are read.
 public struct URLSessionGoogleCalendarStore: GoogleCalendarStoreProtocol {
     public var http: any GoogleHTTPClient
     public var apiBaseURL: URL
