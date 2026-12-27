@@ -136,11 +136,11 @@ struct GoalBadge: View {
     }
 
     var body: some View {
-        Text(goals.label(link)).font(.caption.weight(.semibold)).lineLimit(1)
+        Text(goals.displayLine(link)).font(.caption.weight(.semibold)).lineLimit(1)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 7).padding(.vertical, 3)
             .foregroundStyle(tint).background(tint.opacity(0.12), in: .rect(cornerRadius: 6))
-            .help(goals.label(link))
+            .help(goals.displayLine(link))
             .suggestGoal(for: title, assignment: assignment, enabled: pillar == nil)
     }
 }
@@ -179,7 +179,7 @@ struct GoalItemMenu: View {
             }
             Menu("All matching titles") {
                 GoalChoices { pillar in
-                    Button(goals[pillar].title) { remember(.goal(pillar)) }
+                    Button(goals[pillar].line) { remember(.goal(pillar)) }
                 }
                 Button("No goal") { remember(.unrelated) }
                 Button("Forget title rule") { remember(nil) }
@@ -232,7 +232,7 @@ struct GoalItemMenu: View {
                 catch { failed = true }
             }
         } label: {
-            let label = link.map(goals.label) ?? "Automatic"
+            let label = link.map(goals.displayLine) ?? "Automatic"
             if goals.assignment(for: itemID) == link {
                 Label(label, systemImage: "checkmark")
             } else {
@@ -269,7 +269,7 @@ struct QuarterGoalEditor: View {
         self.expectedVersion = expectedVersion
         _pillar = State(initialValue: original?.pillar ?? .custom())
         _group = State(initialValue: group)
-        _line = State(initialValue: original?.outcome.split(whereSeparator: \.isNewline).joined(separator: " ") ?? "")
+        _line = State(initialValue: original?.line ?? "")
     }
 
     private func available(_ target: GoalPillar) -> Bool {
@@ -334,11 +334,12 @@ struct QuarterGoalEditor: View {
     private func save() {
         guard valid else { return }
         let title = trimmed(line)
-        let goal = QuarterGoal(pillar, name: title, outcome: title, commitment: original?.commitment ?? "", group: group)
+        let goal = original?.editing(line: title, group: group)
+            ?? QuarterGoal(pillar, name: title, outcome: title, group: group)
         if let hosted {
             guard original == nil || expectedVersion != nil else { message = "Refresh this goal and try again."; return }
             submit(hosted, fields: [
-                "action": "save_quarter_goal", "pillarID": pillar.hostedToken, "name": title,
+                "action": "save_quarter_goal", "pillarID": pillar.hostedToken, "name": goal.name as Any? ?? NSNull(),
                 "outcome": goal.outcome, "commitment": goal.commitment, "group": group.rawValue,
                 "expectedVersion": expectedVersion as Any? ?? NSNull(),
             ])
@@ -588,7 +589,7 @@ struct GoalsScreen: View {
                     editor = GoalEdit(original: goal, group: group, version: hosted?.version(kind: "quarterGoal", id: "2027Q1/" + id.hostedToken))
                 } label: {
                     HStack {
-                        Text(goal.outcome).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(goal.line).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         if available && ids.count > 1 {
                             Text(times[.goal(id)].map(Format.duration) ?? "0m")
                                 .font(.callout).monospacedDigit().foregroundStyle(theme.textSecondary)
@@ -596,7 +597,7 @@ struct GoalsScreen: View {
                         Image(systemName: "pencil").foregroundStyle(theme.textSecondary)
                     }
                     .padding(.vertical, Space.xs).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(goal.outcome)
+                }.buttonStyle(.plain).help(goal.line)
                 linkedItems(id)
             }
         }
@@ -690,7 +691,7 @@ struct GoalsScreen: View {
     private func titleMenu(_ row: GoalActivity) -> some View {
         Menu {
             GoalChoices { pillar in
-                Button(goals[pillar].title) { assign(row.title, .goal(pillar)) }
+                Button(goals[pillar].line) { assign(row.title, .goal(pillar)) }
             }
             Section("All items with this title") {
                 Button("No goal") { assign(row.title, .unrelated) }

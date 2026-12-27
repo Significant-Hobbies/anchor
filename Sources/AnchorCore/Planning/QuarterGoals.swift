@@ -53,6 +53,17 @@ public struct QuarterGoal: Codable, Equatable, Sendable {
 
     public var name: String?
     public var title: String { name ?? (Pillar.presets.contains(pillar) ? pillar.rawValue : "") }
+    public var line: String { outcome.split(whereSeparator: \.isNewline).joined(separator: " ") }
+
+    /// Legacy goals can have a separate short label used for automatic tagging.
+    public func editing(line: String, group: GoalPillar) -> Self {
+        var updated = self
+        if name == outcome { updated.name = line }
+        updated.outcome = line
+        updated.group = group
+        return updated
+    }
+
     public var outcome: String
     public var commitment: String
     /// Stable identity for a goal lifecycle, independent of content revisions.
@@ -174,6 +185,11 @@ public struct QuarterGoals: Sendable {
 
     public var modelContext: [String] {
         pillars.flatMap { [$0.rawValue, self[$0].title, self[$0].outcome] }
+    }
+
+    public func displayLine(_ link: GoalLink) -> String {
+        if case .goal(let id) = link, let goal = goals[id] { return goal.line }
+        return label(link)
     }
 
     public func label(_ link: GoalLink) -> String {

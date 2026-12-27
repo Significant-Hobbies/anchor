@@ -4,6 +4,16 @@ import Testing
 @testable import AnchorCore
 
 struct QuarterGoalsTests {
+    @Test func editingSingleLinePreservesLegacyLabelsAndCommitments() {
+        let old = QuarterGoal(.learning, name: "Study", outcome: "Learn SQL", commitment: "Practice")
+        let moved = old.editing(line: old.line, group: .personalFulfillment)
+        #expect(moved.name == old.name)
+        #expect(moved.commitment == old.commitment)
+        #expect(moved.pillar == old.pillar)
+        let new = QuarterGoal(.custom(), name: "Run", outcome: "Run", group: .health)
+        #expect(new.editing(line: "Run 5 km", group: .health).title == "Run 5 km")
+    }
+
     @MainActor @Test func fourPillarsRetainLinksAndLimitEditsAndImports() throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         func read() throws -> QuarterGoals {
