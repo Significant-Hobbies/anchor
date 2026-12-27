@@ -17,7 +17,21 @@ export const presetNames: Record<string,string> = {pay:'Pay',learning:'Learning'
 export function normalizedGoalName(pillarID:string,name:string|null) {
   return (name ?? presetNames[pillarID] ?? '').toLowerCase().trim().split(/\s+/u).join(' ');
 }
-export const goalFields = {pillarID:quarterPillar,name:goalName,outcome:goalText,commitment:goalText};
+export const goalGroup = z.enum(['wealth','health','relationships','personalFulfillment']);
+export const pillarLimit = 3;
+export function groupOf(goal:{pillarID:string;group?:z.infer<typeof goalGroup>}) {
+  if(goal.group)return goal.group;
+  switch(goal.pillarID) {
+    case 'pay': case 'learning': return 'wealth';
+    case 'fitness': return 'health';
+    case 'relationships': return 'relationships';
+    default: return 'personalFulfillment';
+  }
+}
+export function singleLineGoal(value:{name:string|null;outcome:string}) {
+  return !/[\n-\r\u0085\u2028\u2029]/u.test((value.name??'')+value.outcome);
+}
+export const goalFields = {group:goalGroup.optional(),pillarID:quarterPillar,name:goalName,outcome:goalText,commitment:goalText};
 export function validGoalDefinition(value:{pillarID:string;name:string|null;outcome:string}) {
   const name=normalizedGoalName(value.pillarID,value.name);
   return name.length>0 && !['needs review','no goal','automatic'].includes(name) && value.outcome.trim().length>0;

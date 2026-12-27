@@ -3,21 +3,21 @@ import { HostedJournalError, newRecord, sha256, type HostedRecord, type HostedSt
   type Owner, type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
 import { anchorPolicy, parsePayload, type AnchorKind, type Payload } from './policy';
 import { quarterID, quarterUUID, quarterPillar, quarterItem, quarterLink, quarterSource, quarterBasis,
-  goalFields, normalizedGoalName, validGoalDefinition } from './quarter-policy';
+  goalFields, groupOf, pillarLimit, singleLineGoal, normalizedGoalName, validGoalDefinition } from './quarter-policy';
 
 const base={epoch:z.uuid(),requestId:quarterUUID,confirm:z.literal(true),quarter:z.literal(quarterID)};
 const association={pillarID:quarterPillar.nullable(),goalGeneration:quarterUUID.nullable()};
 function validAssociation(value:{link:string;pillarID:string|null;goalGeneration:string|null}) {
   return value.link==='goal'?value.pillarID!==null&&value.goalGeneration!==null:value.pillarID===null&&value.goalGeneration===null;
 }
-const definition=z.strictObject(goalFields).refine(validGoalDefinition);
+const definition=z.strictObject(goalFields).refine(validGoalDefinition).refine(singleLineGoal);
 export const quarterAction=z.discriminatedUnion('action',[
-  z.strictObject({...base,action:z.literal('save_quarter_goal'),...goalFields,expectedVersion:quarterUUID.nullable()}).refine(validGoalDefinition),
+  z.strictObject({...base,action:z.literal('save_quarter_goal'),...goalFields,expectedVersion:quarterUUID.nullable()}).refine(validGoalDefinition).refine(singleLineGoal),
   z.strictObject({...base,action:z.literal('delete_quarter_goal'),pillarID:quarterPillar,expectedVersion:quarterUUID}),
   z.strictObject({...base,action:z.literal('set_quarter_goal_assignment'),itemKind:quarterItem,itemID:quarterUUID,
     expectedVersion:quarterUUID.nullable(),expectedItemVersion:quarterUUID,...association,link:z.enum(['goal','unrelated','review','automatic'])}).refine(validAssociation),
   z.strictObject({...base,action:z.literal('set_quarter_goal_review'),expectedVersion:quarterUUID.nullable(),enabled:z.boolean()}),
-  z.strictObject({...base,action:z.literal('import_quarter_goals'),goals:z.array(definition).min(1).max(20)})
+  z.strictObject({...base,action:z.literal('import_quarter_goals'),goals:z.array(definition).min(1).max(12)})
     .refine(value=>new Set(value.goals.map(goal=>goal.pillarID)).size===value.goals.length),
   z.strictObject({...base,action:z.literal('set_quarter_activity_attributions'),items:z.array(z.strictObject({
     sourceKind:quarterSource,sourceID:quarterUUID,sourceVersion:quarterUUID,basisVersion:quarterBasis,link:quarterLink,...association,
@@ -106,7 +106,12 @@ export class AnchorHostedQuarterGoals {
       case 'save_quarter_goal': {
         const id=`${quarterID}/${input.pillarID}`,prior=await this.exact(owner,'quarterGoal',id,input.expectedVersion);
         this.validateName(goals,input);
-        const data={quarter:quarterID,pillarID:input.pillarID,name:input.name,outcome:input.outcome,
+        const group=input.group??groupOf(prior.data??input);
+        if(!prior.data||groupOf(prior.data)!==group) {
+          const peers=[...goals.values()].filter(row=>groupOf(row.data)===group);
+          if(peers.length>=pillarLimit)conflict();
+        }
+        const data={quarter:quarterID,group,pillarID:input.pillarID,name:input.name,outcome:input.outcome,
           commitment:input.commitment,generation:prior.data?.generation??crypto.randomUUID()} as const;
         return [this.write('quarterGoal',id,data,prior.record,now)];
       }
@@ -122,12 +127,14 @@ export class AnchorHostedQuarterGoals {
         if(goals.size) conflict();
         const names=new Set<string>(),writes:RecordWrite<AnchorKind>[]=[];
         for(const value of input.goals) {
+          const group=groupOf(value);
+          if(input.goals.filter(goal=>groupOf(goal)===group).length>pillarLimit)invalid();
           const name=normalizedGoalName(value.pillarID,value.name);
           if(names.has(name))conflict();
           names.add(name);
           const id=`${quarterID}/${value.pillarID}`,prior=await this.store.read(owner,'quarterGoal',id);
           if(prior?.payload!=null)conflict();
-          writes.push(this.write('quarterGoal',id,{quarter:quarterID,...value,generation:crypto.randomUUID()},prior,now));
+          writes.push(this.write('quarterGoal',id,{quarter:quarterID,...value,group,generation:crypto.randomUUID()},prior,now));
         }
         return writes;
       }

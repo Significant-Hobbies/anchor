@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { HostedRecord, HostedStore, Owner } from 'significant-hobbies-hub/hosted-journal';
 import { parsePayload, type AnchorKind } from './policy';
 import { AnchorHostedQuarterGoals, type Attribution, type QuarterSource, type QuarterValue } from './quarter-goals';
-import { quarterID, presetNames } from './quarter-policy';
+import { quarterID, groupOf, presetNames } from './quarter-policy';
 import { PlannerDay } from './planner-day';
 
 const dayMS=86_400_000;
@@ -234,7 +234,7 @@ export class AnchorHostedQuarterReview {
       value.linkedItemCount++;if(item.complete)value.completedItemCount++;
       counts.set(id,value);
     }
-    const rows=[...goals.values()].map(({data})=>({pillarID:data.pillarID,goalGeneration:data.generation,recordedSeconds:totals.get(`goal/${data.pillarID}`)??0,
+    const rows=[...goals.values()].map(({data})=>({group:groupOf(data),pillarID:data.pillarID,goalGeneration:data.generation,recordedSeconds:totals.get(`goal/${data.pillarID}`)??0,
       ...(counts.get(data.pillarID)??{linkedItemCount:0,completedItemCount:0})}));
     const presetOrder=Object.keys(presetNames),collator=new Intl.Collator('en',{numeric:true});
     rows.sort((a,b)=>{

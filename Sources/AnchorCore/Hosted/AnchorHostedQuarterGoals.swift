@@ -41,13 +41,14 @@ extension Pillar {
         let quarter: String
         let pillarID: String
         let name: String?
+        let group: GoalPillar?
         let outcome: String
         let commitment: String
         let generation: UUID
 
         var goal: QuarterGoal? {
             Pillar(hostedToken: pillarID).map {
-                QuarterGoal($0, name: name, outcome: outcome, commitment: commitment, generation: generation)
+                QuarterGoal($0, name: name, outcome: outcome, commitment: commitment, generation: generation, group: group)
             }
         }
     }
@@ -150,7 +151,7 @@ extension Pillar {
                 guard let pillar = Pillar(rawValue: String(row.key.dropFirst(quarter.count + 1))) else {
                     throw AnchorHostedProjection.Error.invalidSource
                 }
-                let fields: [String: Any]?
+                var fields: [String: Any]?
                 if case .goal(let goal) = edit {
                     guard let generation = goals.generation(for: pillar), !goal.title.isEmpty,
                         !goal.outcome.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -160,6 +161,7 @@ extension Pillar {
                         "outcome": goal.outcome, "commitment": goal.commitment,
                         "generation": generation.uuidString.lowercased(),
                     ]
+                    fields?["group"] = goal.group?.rawValue
                 } else {
                     fields = nil
                 }

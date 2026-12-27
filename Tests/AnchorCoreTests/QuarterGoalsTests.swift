@@ -4,6 +4,40 @@ import Testing
 @testable import AnchorCore
 
 struct QuarterGoalsTests {
+    @MainActor @Test func fourPillarsRetainLinksAndLimitEditsAndImports() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        func read() throws -> QuarterGoals {
+            try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
+        }
+        let legacy = Pillar.presets.map { QuarterGoal($0, outcome: $0.rawValue) }
+        try QuarterGoals.save(legacy, in: container)
+        let initial = try read()
+        #expect(GoalPillar.allCases.map { initial.ids(in: $0).count } == [2, 1, 1, 1])
+        let item = UUID()
+        try QuarterGoals.assign(.goal(.learning), to: item, in: container)
+        let third = QuarterGoal(.custom(), name: "Save $500", outcome: "Save $500", group: .wealth)
+        let fourth = QuarterGoal(.custom(), name: "Pay off loan", outcome: "Pay off loan", group: .wealth)
+        #expect(throws: QuarterGoals.EditError.full) { try QuarterGoals.save([third, fourth], in: container) }
+        #expect(try read().pillars.count == 5)
+        try QuarterGoals.commit(third, replacing: nil, in: container)
+        #expect(try !read().canAdd(to: .wealth))
+        var moved = initial[.fitness]
+        moved.group = .wealth
+        #expect(throws: QuarterGoals.EditError.full) {
+            try QuarterGoals.commit(moved, replacing: initial[.fitness], in: container)
+        }
+        var learning = initial[.learning]
+        learning.group = .personalFulfillment
+        try QuarterGoals.commit(learning, replacing: initial[.learning], in: container)
+        #expect(try read().assignment(for: item) == .goal(.learning))
+        try QuarterGoals.commit(fourth, replacing: nil, in: container)
+        var invalid = third
+        invalid.outcome = "Two\nlines"
+        #expect(throws: QuarterGoals.EditError.invalid) {
+            try QuarterGoals.commit(invalid, replacing: third, in: container)
+        }
+    }
+
     @MainActor @Test func correctionsAndOutcomesSurviveFreshContext() async throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         func read() throws -> QuarterGoals {

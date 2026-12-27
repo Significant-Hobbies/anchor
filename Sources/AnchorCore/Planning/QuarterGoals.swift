@@ -2,8 +2,22 @@ import CryptoKit
 import Foundation
 import SwiftData
 
-/// Existing records encode the original five identifiers as single strings.
-/// New pillars use an opaque ID, keeping editable names in encrypted payloads.
+public enum GoalPillar: String, CaseIterable, Codable, Sendable {
+    case wealth, health, relationships, personalFulfillment
+
+    public static let limit = 3
+
+    public var title: String {
+        switch self {
+        case .wealth: "Wealth"
+        case .health: "Health"
+        case .relationships: "Relationships"
+        case .personalFulfillment: "Personal fulfillment"
+        }
+    }
+}
+
+/// Historical wire name for a goal ID. Never change this when moving a goal.
 public struct Pillar: RawRepresentable, Hashable, Codable, Sendable {
     public let rawValue: String
     private init(_ value: String) { rawValue = value }
@@ -25,6 +39,18 @@ public struct Pillar: RawRepresentable, Hashable, Codable, Sendable {
 
 public struct QuarterGoal: Codable, Equatable, Sendable {
     public let pillar: Pillar
+    /// Absent on earlier records. Resolve them without rewriting any links.
+    public var group: GoalPillar?
+    public var resolvedGroup: GoalPillar {
+        if let group { return group }
+        switch pillar {
+        case .pay, .learning: return .wealth
+        case .fitness: return .health
+        case .relationships: return .relationships
+        default: return .personalFulfillment
+        }
+    }
+
     public var name: String?
     public var title: String { name ?? (Pillar.presets.contains(pillar) ? pillar.rawValue : "") }
     public var outcome: String
@@ -32,7 +58,8 @@ public struct QuarterGoal: Codable, Equatable, Sendable {
     /// Stable identity for a goal lifecycle, independent of content revisions.
     public var generation: UUID?
 
-    public init(_ pillar: Pillar, name: String? = nil, outcome: String = "", commitment: String = "", generation: UUID? = nil) {
+    public init(_ pillar: Pillar, name: String? = nil, outcome: String = "", commitment: String = "", generation: UUID? = nil, group: GoalPillar? = nil) {
+        self.group = group
         self.pillar = pillar
         self.name = name
         self.outcome = outcome
@@ -137,6 +164,14 @@ public struct QuarterGoals: Sendable {
         return Pillar.presets.filter { goals[$0] != nil } + custom
     }
 
+    public func ids(in group: GoalPillar) -> [Pillar] {
+        pillars.filter { self[$0].resolvedGroup == group }
+    }
+
+    public func canAdd(to group: GoalPillar) -> Bool {
+        ids(in: group).count < GoalPillar.limit
+    }
+
     public var modelContext: [String] {
         pillars.flatMap { [$0.rawValue, self[$0].title, self[$0].outcome] }
     }
@@ -149,7 +184,7 @@ public struct QuarterGoals: Sendable {
     public subscript(_ pillar: Pillar) -> QuarterGoal { goals[pillar] ?? QuarterGoal(pillar) }
     public var isEmpty: Bool { goals.isEmpty }
 
-    public enum EditError: Error { case changed, duplicate, invalid }
+    public enum EditError: Error { case changed, duplicate, invalid, full }
 
     static func key(_ pillar: Pillar) -> String { "2027Q1." + pillar.rawValue }
 
@@ -163,10 +198,17 @@ public struct QuarterGoals: Sendable {
         let name = normalize(goal.title)
         guard !name.isEmpty, !goal.outcome.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !["needs review", "no goal", "automatic"].contains(name) else { throw EditError.invalid }
+        guard !goal.title.contains(where: \.isNewline), goal.title.utf16.count <= 240,
+              !goal.outcome.contains(where: \.isNewline) else { throw EditError.invalid }
+        var others = 0
         for (key, data) in tx.payloads where key.hasPrefix("2027Q1.") {
-            if let stored = try existing(data), stored.pillar != goal.pillar, normalize(stored.title) == name {
-                throw EditError.duplicate
-            }
+            guard let stored = try existing(data), stored.pillar != goal.pillar else { continue }
+            if normalize(stored.title) == name { throw EditError.duplicate }
+            if stored.resolvedGroup == goal.resolvedGroup { others += 1 }
+        }
+        if others >= GoalPillar.limit,
+           try existing(tx.payloads[key(goal.pillar)])?.resolvedGroup != goal.resolvedGroup {
+            throw EditError.full
         }
     }
 

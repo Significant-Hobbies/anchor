@@ -24,7 +24,7 @@ import Testing
         let checklist = DailyChecklistStore(storeURL: url, container: source)
         let structured = try checklist.add("Structured item", kind: .checkbox).items.last!
         let privateItem = try checklist.add("PRIVATE_TEXT_TITLE", kind: .text).items.last!
-        let goal = QuarterGoal(.learning, outcome: "Learn systems", commitment: "Practice")
+        let goal = QuarterGoal(.learning, outcome: "Learn systems", commitment: "Practice", group: .personalFulfillment)
         try QuarterGoals.commit(goal, replacing: nil, in: source)
         try QuarterGoals.assign(.goal(.learning), to: structured.id, in: source)
         try QuarterGoals.assign(.goal(.learning), to: privateItem.id, in: source)
@@ -49,6 +49,7 @@ import Testing
         let replica = try AnchorHostedReplicaApplier(replicaURL: root.appending(path: "replica.store"))
         try replica.apply(safe.map(row))
         let beforePrivate = try read(replica.container)
+        #expect(beforePrivate[.learning].resolvedGroup == .personalFulfillment)
         #expect(beforePrivate.generation(for: .learning) == originalGeneration)
         #expect(beforePrivate.assignment(for: structured.id) == .goal(.learning))
         #expect(beforePrivate.assignment(for: privateItem.id) == nil)

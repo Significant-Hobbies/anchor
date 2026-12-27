@@ -836,6 +836,20 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     stateRaw:'planned',templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,
     isUnplannedTimeLog:false,integrationProtection:'none',privateDeletionProtected:false,...overrides});
 
+  it('limits each fixed pillar to three goals across saves, moves and imports',async()=>{
+    const {journal,principal,epoch}=await qualify([]);
+    const definitions=['Run','Sleep','Swim','Walk'].map(name=>({name,pillarID:requestId(),group:'health',outcome:name,commitment:''}));
+    const save=(index:number,group='health')=>({...quarterArgs(epoch,'save_quarter_goal'),...definitions[index]!,group,expectedVersion:null});
+    await expect(journal.execute(principal,{...quarterArgs(epoch,'import_quarter_goals'),goals:definitions},mcp)).rejects.toMatchObject({code:'invalid_input'});
+    await expect(journal.execute(principal,save(0,'other'),mcp)).rejects.toThrow();
+    await expect(journal.execute(principal,{...save(0),outcome:'Run\nSleep'},mcp)).rejects.toThrow();
+    for(const i of [0,1,2])await journal.execute(principal,save(i),mcp);
+    await expect(journal.execute(principal,save(3),mcp)).rejects.toMatchObject({code:'conflict'});
+    const extra=await journal.execute(principal,save(3,'personalFulfillment'),mcp);
+    expect(parsePayload({...extra.records[0]!,kind:'quarterGoal'})?.group).toBe('personalFulfillment');
+    await expect(journal.execute(principal,{...save(3),expectedVersion:extra.records[0]!.version},mcp)).rejects.toMatchObject({code:'conflict'});
+  });
+
   it('strictly validates new projections, never accepts private rule data or hidden marker identity',async()=>{
     const generation=requestId(),itemID=requestId();
     expect(()=>anchorPolicy.validate(fixtureRecord('quarterGoal','2027Q1/pay',{...goal('pay',generation),privateRule:'sensitive title'}))).toThrow();
