@@ -23,6 +23,8 @@ struct QuarterGoalsTests {
         try QuarterGoals.save(legacy, in: container)
         let initial = try read()
         #expect(GoalPillar.allCases.map { initial.ids(in: $0).count } == [2, 1, 1, 1])
+        let duplicate = QuarterGoal(.custom(), name: "Pay", outcome: "Pay", group: .health)
+        #expect(initial.conflictingGoal(for: duplicate)?.pillar == .pay)
         let item = UUID()
         try QuarterGoals.assign(.goal(.learning), to: item, in: container)
         let third = QuarterGoal(.custom(), name: "Save $500", outcome: "Save $500", group: .wealth)

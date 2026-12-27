@@ -58,7 +58,9 @@ public struct QuarterGoal: Codable, Equatable, Sendable {
     /// Legacy goals can have a separate short label used for automatic tagging.
     public func editing(line: String, group: GoalPillar) -> Self {
         var updated = self
-        if name == outcome { updated.name = line }
+        if name == outcome || title.contains(where: \.isNewline) || title.utf16.count > 240 {
+            updated.name = line
+        }
         updated.outcome = line
         updated.group = group
         return updated
@@ -181,6 +183,14 @@ public struct QuarterGoals: Sendable {
 
     public func canAdd(to group: GoalPillar) -> Bool {
         ids(in: group).count < GoalPillar.limit
+    }
+
+    public func conflictingGoal(for draft: QuarterGoal) -> QuarterGoal? {
+        goals.values.first { other in
+            other.pillar != draft.pillar &&
+                (Self.normalize(other.title) == Self.normalize(draft.title) ||
+                 Self.normalize(other.line) == Self.normalize(draft.line))
+        }
     }
 
     public var modelContext: [String] {

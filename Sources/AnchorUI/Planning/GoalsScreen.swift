@@ -276,9 +276,15 @@ struct QuarterGoalEditor: View {
         original?.resolvedGroup == target || goals.canAdd(to: target)
     }
 
+    private var draft: QuarterGoal {
+        let title = trimmed(line)
+        return original?.editing(line: title, group: group)
+            ?? QuarterGoal(pillar, name: title, outcome: title, group: group)
+    }
+
     private var valid: Bool {
         let title = trimmed(line)
-        return !title.isEmpty && !title.contains(where: \.isNewline) && title.utf16.count <= 240 && available(group)
+        return !title.isEmpty && !title.contains(where: \.isNewline) && title.utf16.count <= 240 && available(group) && goals.conflictingGoal(for: draft) == nil
     }
 
     var body: some View {
@@ -292,7 +298,13 @@ struct QuarterGoalEditor: View {
             }
             TextField("What do you want to achieve?", text: $line)
                 .lineLimit(1).accessibilityLabel("Goal")
-            if trimmed(line).utf16.count > 240 {
+            if draft.title != draft.outcome {
+                Text("Tag: " + draft.title).font(.caption).foregroundStyle(theme.textSecondary)
+            }
+            if let other = goals.conflictingGoal(for: draft) {
+                Text("This goal or tag is already used by “\(other.line)” in \(other.resolvedGroup.title).")
+                    .font(.caption).foregroundStyle(theme.caution)
+            } else if trimmed(line).utf16.count > 240 {
                 Text("Use 240 characters or fewer.").font(.caption).foregroundStyle(theme.caution)
             }
             if let message { Text(message).font(.callout).foregroundStyle(theme.caution) }
@@ -333,9 +345,7 @@ struct QuarterGoalEditor: View {
 
     private func save() {
         guard valid else { return }
-        let title = trimmed(line)
-        let goal = original?.editing(line: title, group: group)
-            ?? QuarterGoal(pillar, name: title, outcome: title, group: group)
+        let goal = draft
         if let hosted {
             guard original == nil || expectedVersion != nil else { message = "Refresh this goal and try again."; return }
             submit(hosted, fields: [
