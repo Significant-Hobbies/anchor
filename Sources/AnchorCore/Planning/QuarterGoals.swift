@@ -82,12 +82,13 @@ public struct QuarterGoal: Codable, Equatable, Sendable {
 }
 
 public enum GoalLink: Codable, Hashable, Sendable {
-    case goal(Pillar), unrelated, review
+    case goal(Pillar), pillar(GoalPillar), unrelated, review
 
     public var label: String {
         switch self {
         case .goal(let pillar): Pillar.presets.contains(pillar) ? pillar.rawValue : "Goal"
-        case .unrelated: "No goal"
+        case .pillar(let group): group.title
+        case .unrelated: "Untagged"
         case .review: "Needs review"
         }
     }
@@ -223,7 +224,7 @@ public struct QuarterGoals: Sendable {
     private static func validate(_ goal: QuarterGoal, in tx: AnchorContinuityRecords.Transaction) throws {
         let name = normalize(goal.title)
         guard !name.isEmpty, !goal.outcome.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !["needs review", "no goal", "automatic"].contains(name) else { throw EditError.invalid }
+              !["needs review", "no goal", "untagged", "automatic"].contains(name) else { throw EditError.invalid }
         guard !goal.title.contains(where: \.isNewline), goal.title.utf16.count <= 240,
               !goal.outcome.contains(where: \.isNewline) else { throw EditError.invalid }
         var others = 0
@@ -364,12 +365,79 @@ public struct QuarterGoals: Sendable {
         }
     }
 
-    /// Leave the underlying classifier undecided so future suggestions and
-    /// changes to the review preference never require undoing synthetic rules.
+    /// Old records still carry the goal lifecycle. Resolve only current links.
+    public func pillarLink(_ link: GoalLink) -> GoalLink {
+        guard case .goal(let id) = link else { return link }
+        guard let goal = goals[id] else { return .review }
+        return .pillar(goal.resolvedGroup)
+    }
+
+    public func legacyItems(for goal: QuarterGoal) -> [UUID] {
+        items.keys.filter { assignment(for: $0) == .goal(goal.pillar) }
+    }
+
+    /// Convert only active legacy links, never stale links to a deleted lifecycle.
+    /// Hosted structured items are versioned separately by the journal.
+    public static func preserveTags(for goal: QuarterGoal, in container: ModelContainer, includeItems: Bool) throws {
+        try AnchorContinuityRecords(container: container).transaction(in: .quarterGoals) { tx in
+            let key = key(goal.pillar)
+            guard try existing(tx.payloads[key]) == goal, let row = tx.version(for: key) else { throw EditError.changed }
+            let current = goal.generation ?? lineage(key: key, generation: row.generation)
+            let legacy = goal.generation == nil && row.generation == 0
+            let tag = GoalLink.pillar(goal.resolvedGroup)
+            for (id, payload) in tx.payloads {
+                let update: Edit
+                switch try JSONDecoder().decode(Edit.self, from: payload) {
+                case .rule(let title, .goal(let target), let generation)
+                    where target == goal.pillar && (generation == current || (generation == nil && legacy)):
+                    update = .rule(title, tag)
+                case .item(let item, .goal(let target), let generation)
+                    where includeItems && target == goal.pillar && (generation == current || (generation == nil && legacy)):
+                    update = .item(item, tag)
+                default: continue
+                }
+                tx.put(try AnchorContinuityRecords.encode(update), for: id)
+            }
+        }
+    }
+
+    public func pillarAssignment(for id: UUID) -> GoalLink? {
+        assignment(for: id).map(pillarLink)
+    }
+
+    private static let pillarCues: [GoalPillar: [String]] = [
+        .wealth: (cues[.pay] ?? []) + (cues[.learning] ?? []) + [
+            "work", "standup", "engineering", "client", "salary", "budget", "investing", "savings",
+            "coding", "vibecoding", "learning hours", "career", "pay off", "base pay", "income"],
+        .health: (cues[.fitness] ?? []) + [
+            "sleep", "run", "swim", "swimming", "meds", "doctor", "dentist", "therapy", "skin care",
+            "skincare", "shower", "bath", "breakfast", "lunch", "dinner", "meditation", "kg"],
+        .relationships: (cues[.relationships] ?? []) + [
+            "dates", "family", "friend", "social interaction", "call mom", "call dad", "parents"],
+        .personalFulfillment: (cues[.personal] ?? []) + [
+            "games", "game", "tv", "trips", "movie", "movies", "reading", "hobbies", "journal", "fun"]
+    ]
+
+    public func pillarMatch(_ title: String) -> GoalLink {
+        if isManual(title) { return pillarLink(link(title)) }
+        let words = " " + title.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+        let matches = GoalPillar.allCases.filter { group in
+            Self.pillarCues[group, default: []].contains { words.contains(" " + $0 + " ") }
+        }
+        // A social meal is about the people, even when the title names a meal.
+        if matches == [.health, .relationships],
+           [" lunch ", " dinner ", " breakfast "].contains(where: { words.contains($0) }) {
+            return .pillar(.relationships)
+        }
+        if matches.count == 1 { return .pillar(matches[0]) }
+        if matches.count > 1 { return .review }
+        return pillarLink(link(title))
+    }
+
     public func resolved(_ title: String, suggestion: GoalLink? = nil) -> GoalLink {
-        let base = link(title)
-        guard base == .review, !isManual(title), !isEmpty else { return base }
-        if let suggestion = active(suggestion), suggestion != .review { return suggestion }
+        let base = pillarMatch(title)
+        guard base == .review, !isManual(title) else { return base }
+        if let suggestion = active(suggestion), suggestion != .review { return pillarLink(suggestion) }
         return automaticReview ? .unrelated : .review
     }
 

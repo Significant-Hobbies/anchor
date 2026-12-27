@@ -1854,7 +1854,7 @@ struct AnchorHostedForegroundRetry {
                 let source = sources[(quarterAttributionCursor + offset) % sources.count]
                 if !goals.isManual(source.title),
                     try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key]) { continue }
-                let needsInference = !goals.isEmpty && goals.link(source.title) == .review && !goals.isManual(source.title)
+                let needsInference = goals.pillarMatch(source.title) == .review && !goals.isManual(source.title)
                     && TaggingService.availability.isAvailable
                 if needsInference && quarterSuggestions[source.title] == nil {
                     // On-device inference is not part of the ordinary
@@ -1898,7 +1898,7 @@ struct AnchorHostedForegroundRetry {
                     expectedVersion: expectedVersions[source.key], date: .now) {
                     mutations.append(fields)
                     if current.isManual(source.title),
-                        try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key]) {
+                        try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key], manual: true) {
                         correctingCurrentManualLabel = true
                     }
                 }

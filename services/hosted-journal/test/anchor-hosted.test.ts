@@ -905,6 +905,22 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     expect(repeated.records).toHaveLength(1);expect(repeated.records[0]!.payload).toBeNull();
   });
 
+  it('accepts direct pillar assignments with no goals and rejects mismatched generations',async()=>{
+    const id=requestId();
+    const {journal,principal,epoch,clock}=await qualify([
+      fixtureRecord('threeThing','2026-12-23/0',{day:'2026-12-23',slot:0,thingID:id,title:'Walk',isDone:true})]);
+    clock(Date.parse('2026-12-23T13:00:00Z'));
+    const thing=(await journal.get(principal,{epoch,id:'2026-12-23/0',kind:'threeThing'},mcp)).record!;
+    const assign={...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'threeThing',itemID:id,expectedVersion:null,
+      expectedItemVersion:thing.version,link:'pillar',pillarID:'health',goalGeneration:null};
+    await expect(journal.execute(principal,{...assign,pillarID:'fitness'},mcp)).rejects.toThrow();
+    await expect(journal.execute(principal,{...assign,goalGeneration:requestId()},mcp)).rejects.toThrow();
+    await journal.execute(principal,assign,mcp);
+    const summary=await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',
+      {epoch,quarter:'2027Q1',weekStart:'2026-12-21',timeZone:'UTC'},mcp);
+    expect(summary).toMatchObject({rows:expect.arrayContaining([expect.objectContaining({pillarID:'health',completedItemCount:1})])});
+  });
+
   it('uses exact native-only attribution revisions, shares overlapping elapsed time and exposes stale labels honestly',async()=>{
     const pay=requestId(),fitness=requestId(),a=requestId(),b=requestId(),c=requestId(),priority=requestId(),item=requestId();
     const start='2026-12-23T10:00:00Z',mid='2026-12-23T10:30:00Z',endA='2026-12-23T11:00:00Z',endB='2026-12-23T11:30:00Z',endC='2026-12-23T12:00:00Z';
@@ -935,14 +951,15 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     const summary=await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp);
     expect(summary).toMatchObject({from:'2026-12-21T00:00:00.000Z',to:'2026-12-23T13:00:00.000Z',basisVersion:basis,
       totals:{recordedSeconds:7200,goalSeconds:5400,unrelatedSeconds:0,reviewSeconds:0,missingSeconds:1800,staleSeconds:0},rows:[
-        {pillarID:'pay',recordedSeconds:2700,linkedItemCount:1,completedItemCount:1},
-        {pillarID:'fitness',recordedSeconds:2700,linkedItemCount:2,completedItemCount:1},
+        {pillarID:'wealth',recordedSeconds:2700,linkedItemCount:1,completedItemCount:1},
+        {pillarID:'health',recordedSeconds:2700,linkedItemCount:2,completedItemCount:1},
+        {pillarID:'relationships',recordedSeconds:0},{pillarID:'personalFulfillment',recordedSeconds:0},
       ]});
     const list=await journal.getQuarter(principal,'anchor_hosted_list_quarter_review_items',{...query,onlyNeedsReview:true},mcp);
     expect(list).toMatchObject({to:'2026-12-28T00:00:00.000Z',items:[{sourceKind:'actualEntry',sourceID:c,sourceRole:'Recorded',attribution:{status:'missing',link:null}}]});
     await journal.execute(principal,{...quarterArgs(epoch,'set_quarter_goal_review'),enabled:true,expectedVersion:null},mcp);
     const stale=await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp);
-    expect(stale).toMatchObject({totals:{recordedSeconds:7200,goalSeconds:0,missingSeconds:1800,staleSeconds:5400},rows:[{pillarID:'pay',linkedItemCount:0},{pillarID:'fitness',linkedItemCount:2}]});
+    expect(stale).toMatchObject({totals:{recordedSeconds:7200,goalSeconds:0,missingSeconds:1800,staleSeconds:5400},rows:[{pillarID:'wealth',linkedItemCount:0},{pillarID:'health',linkedItemCount:2},{pillarID:'relationships'},{pillarID:'personalFulfillment'}]});
   });
 
   it('keeps original occurrence exclusions across template revisions and preserves linked completed history',async()=>{

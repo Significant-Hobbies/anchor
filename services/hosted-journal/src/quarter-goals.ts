@@ -3,26 +3,23 @@ import { HostedJournalError, newRecord, sha256, type HostedRecord, type HostedSt
   type Owner, type RecordWrite } from 'significant-hobbies-hub/hosted-journal';
 import { anchorPolicy, parsePayload, type AnchorKind, type Payload } from './policy';
 import { quarterID, quarterUUID, quarterPillar, quarterItem, quarterLink, quarterSource, quarterBasis,
-  goalFields, groupOf, pillarLimit, singleLineGoal, normalizedGoalName, validGoalDefinition } from './quarter-policy';
+  associationID, validLink, goalFields, groupOf, pillarLimit, singleLineGoal, normalizedGoalName, validGoalDefinition } from './quarter-policy';
 
 const base={epoch:z.uuid(),requestId:quarterUUID,confirm:z.literal(true),quarter:z.literal(quarterID)};
-const association={pillarID:quarterPillar.nullable(),goalGeneration:quarterUUID.nullable()};
-function validAssociation(value:{link:string;pillarID:string|null;goalGeneration:string|null}) {
-  return value.link==='goal'?value.pillarID!==null&&value.goalGeneration!==null:value.pillarID===null&&value.goalGeneration===null;
-}
+const association={pillarID:associationID.nullable(),goalGeneration:quarterUUID.nullable()};
 const definition=z.strictObject(goalFields).refine(validGoalDefinition).refine(singleLineGoal);
 export const quarterAction=z.discriminatedUnion('action',[
   z.strictObject({...base,action:z.literal('save_quarter_goal'),...goalFields,expectedVersion:quarterUUID.nullable()}).refine(validGoalDefinition).refine(singleLineGoal),
   z.strictObject({...base,action:z.literal('delete_quarter_goal'),pillarID:quarterPillar,expectedVersion:quarterUUID}),
   z.strictObject({...base,action:z.literal('set_quarter_goal_assignment'),itemKind:quarterItem,itemID:quarterUUID,
-    expectedVersion:quarterUUID.nullable(),expectedItemVersion:quarterUUID,...association,link:z.enum(['goal','unrelated','review','automatic'])}).refine(validAssociation),
+    expectedVersion:quarterUUID.nullable(),expectedItemVersion:quarterUUID,...association,link:quarterLink.or(z.literal('automatic'))}).refine(validLink),
   z.strictObject({...base,action:z.literal('set_quarter_goal_review'),expectedVersion:quarterUUID.nullable(),enabled:z.boolean()}),
   z.strictObject({...base,action:z.literal('import_quarter_goals'),goals:z.array(definition).min(1).max(12)})
     .refine(value=>new Set(value.goals.map(goal=>goal.pillarID)).size===value.goals.length),
   z.strictObject({...base,action:z.literal('set_quarter_activity_attributions'),items:z.array(z.strictObject({
     sourceKind:quarterSource,sourceID:quarterUUID,sourceVersion:quarterUUID,basisVersion:quarterBasis,link:quarterLink,...association,
     derivedAt:z.iso.datetime({offset:true}),expectedVersion:quarterUUID.nullable(),
-  }).refine(validAssociation)).min(1).max(20)}).refine(value=>new Set(value.items.map(item=>`${item.sourceKind}/${item.sourceID}`)).size===value.items.length),
+  }).refine(validLink)).min(1).max(20)}).refine(value=>new Set(value.items.map(item=>`${item.sourceKind}/${item.sourceID}`)).size===value.items.length),
 ]);
 type Action=z.infer<typeof quarterAction>;
 export type QuarterSource=z.infer<typeof quarterSource>;

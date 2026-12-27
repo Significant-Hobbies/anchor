@@ -19,7 +19,7 @@ import UniformTypeIdentifiers
     }
 
     func request(_ title: String, in goals: QuarterGoals) async {
-        guard !goals.isEmpty, goals.link(title) == .review, !goals.isManual(title),
+        guard goals.pillarMatch(title) == .review, !goals.isManual(title),
               TaggingService.availability.isAvailable else { return }
         latest = goals
         let current = goals.modelContext
@@ -74,8 +74,8 @@ private struct ActivityGoalSuggestion: ViewModifier {
     func body(content: Content) -> some View {
         content
             .task(id: [title, assignment?.label ?? "", String(enabled)] + goals.modelContext) {
-                guard enabled, assignment == nil, let suggestions, !goals.isEmpty,
-                      goals.link(title) == .review, !goals.isManual(title) else { return }
+                guard enabled, assignment == nil, let suggestions,
+                      goals.pillarMatch(title) == .review, !goals.isManual(title) else { return }
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled else { return }
                 Task { await suggestions.request(title, in: goals) }
@@ -114,9 +114,9 @@ struct GoalBadge: View {
         self.pillar = pillar
     }
 
-    private var assignment: GoalLink? { itemID.flatMap { goals.assignment(for: $0) } }
+    private var assignment: GoalLink? { itemID.flatMap { goals.pillarAssignment(for: $0) } }
     private var link: GoalLink {
-        if let pillar { return .goal(pillar) }
+        if let pillar { return goals.pillarLink(.goal(pillar)) }
         if let assignment { return assignment }
         return suggestions?.link(title, in: goals) ?? goals.resolved(title)
     }
@@ -124,8 +124,7 @@ struct GoalBadge: View {
     @Environment(\.colorScheme) private var scheme
 
     private var tint: Color {
-        guard case .goal(let id) = link else { return theme.textSecondary }
-        let group = goals[id].resolvedGroup
+        guard case .pillar(let group) = link else { return theme.textSecondary }
         if scheme == .dark { return group.color }
         switch group {
         case .wealth: return theme.accent
@@ -145,22 +144,6 @@ struct GoalBadge: View {
     }
 }
 
-private struct GoalChoices<Choice: View>: View {
-    @Environment(\.quarterGoals) private var goals
-    @ViewBuilder let choice: (Pillar) -> Choice
-
-    var body: some View {
-        ForEach(GoalPillar.allCases, id: \.self) { group in
-            let ids = goals.ids(in: group)
-            if !ids.isEmpty {
-                Section(group.title) {
-                    ForEach(ids, id: \.self) { id in choice(id) }
-                }
-            }
-        }
-    }
-}
-
 struct GoalItemMenu: View {
     @Environment(\.hostedGoalsWorkspace) private var hosted
     @Environment(\.modelContext) private var context
@@ -171,17 +154,17 @@ struct GoalItemMenu: View {
 
     var body: some View {
         Menu {
-            GoalChoices { choice(.goal($0)) }
+            ForEach(GoalPillar.allCases, id: \.self) { choice(.pillar($0)) }
             Section("This item only") {
                 choice(.unrelated)
                 choice(.review)
                 choice(nil)
             }
             Menu("All matching titles") {
-                GoalChoices { pillar in
-                    Button(goals[pillar].line) { remember(.goal(pillar)) }
+                ForEach(GoalPillar.allCases, id: \.self) { pillar in
+                    Button(pillar.title) { remember(.pillar(pillar)) }
                 }
-                Button("No goal") { remember(.unrelated) }
+                Button("Untagged") { remember(.unrelated) }
                 Button("Forget title rule") { remember(nil) }
             }
         } label: {
@@ -197,9 +180,9 @@ struct GoalItemMenu: View {
         #endif
         .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel("Goal for " + title)
+        .accessibilityLabel("Pillar for " + title)
         .accessibilityIdentifier("anchor.goal.item." + itemID.uuidString)
-        .alert("Couldn’t save the goal for this item", isPresented: $failed) {}
+        .alert("Couldn’t save the pillar for this item", isPresented: $failed) {}
     }
 
     private func remember(_ link: GoalLink?) {
@@ -213,7 +196,7 @@ struct GoalItemMenu: View {
                 try QuarterGoals.correct(title, to: link, in: context.container, expectedGoalGeneration: generation)
             } catch { failed = true; return }
             Task {
-                if link != nil, goals.assignment(for: itemID) != nil,
+                if link != nil, goals.pillarAssignment(for: itemID) != nil,
                    !(await hosted.setQuarterGoalAssignment(itemID: itemID, link: nil, goals: goals)) { failed = true }
                 await hosted.syncNow()
             }
@@ -233,7 +216,7 @@ struct GoalItemMenu: View {
             }
         } label: {
             let label = link.map(goals.displayLine) ?? "Automatic"
-            if goals.assignment(for: itemID) == link {
+            if goals.pillarAssignment(for: itemID) == link {
                 Label(label, systemImage: "checkmark")
             } else {
                 Text(label)
@@ -332,12 +315,15 @@ struct QuarterGoalEditor: View {
                     submit(hosted, fields: ["action": "delete_quarter_goal", "pillarID": original.pillar.hostedToken,
                                             "expectedVersion": expectedVersion])
                 } else {
-                    change { try QuarterGoals.delete(original, in: context.container) }
+                    change {
+                        try QuarterGoals.preserveTags(for: original, in: context.container, includeItems: true)
+                        try QuarterGoals.delete(original, in: context.container)
+                    }
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Activities stay in your planner. Links and title rules for this goal will be removed.")
+            Text("Activities and their pillar tags will stay in your planner.")
         }
     }
 
@@ -354,7 +340,12 @@ struct QuarterGoalEditor: View {
                 "expectedVersion": expectedVersion as Any? ?? NSNull(),
             ])
         } else {
-            change { try QuarterGoals.commit(goal, replacing: original, in: context.container) }
+            change {
+                if let original, original.resolvedGroup != goal.resolvedGroup {
+                    try QuarterGoals.preserveTags(for: original, in: context.container, includeItems: true)
+                }
+                try QuarterGoals.commit(goal, replacing: original, in: context.container)
+            }
         }
     }
 
@@ -363,6 +354,19 @@ struct QuarterGoalEditor: View {
         submitting = true
         let arguments = fields.merging(["quarter": "2027Q1", "requestId": UUID().uuidString.lowercased(), "confirm": true]) { a, _ in a }
         Task {
+            if let original, fields["action"] as? String == "delete_quarter_goal" || original.resolvedGroup != group {
+                do {
+                    try QuarterGoals.preserveTags(for: original, in: context.container, includeItems: false)
+                    for id in goals.legacyItems(for: original) {
+                        guard await hosted.setQuarterGoalAssignment(itemID: id, link: .pillar(original.resolvedGroup), goals: goals)
+                        else { throw QuarterGoals.EditError.changed }
+                    }
+                } catch {
+                    submitting = false
+                    message = "Couldn’t preserve the pillar tags. Sync and try again."
+                    return
+                }
+            }
             let success = await hosted.semantic(name: "anchor_hosted_execute", arguments: arguments, confirmed: true)
             submitting = false
             if success { dismiss() } else { message = "Couldn’t save the hosted goal. Refresh and try again." }
@@ -459,7 +463,7 @@ struct GoalsScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: .threeThingsChanged)) { _ in reload() }
         .task(id: saved.map(\.title) + goals.modelContext) {
             guard let suggestions else { return }
-            for item in saved where item.itemID.flatMap({ goals.assignment(for: $0) }) == nil {
+            for item in saved where item.itemID.flatMap({ goals.pillarAssignment(for: $0) }) == nil {
                 guard !Task.isCancelled else { return }
                 await suggestions.request(item.title, in: goals)
             }
@@ -512,7 +516,8 @@ struct GoalsScreen: View {
         VStack(alignment: .leading, spacing: Space.md) {
             if goals.isEmpty {
                 Button("Import goals", systemImage: "square.and.arrow.down") { importing = true }
-            } else if data.available {
+            }
+            if data.available {
                 timeSummary(times, wide: wide)
             }
             ForEach(GoalPillar.allCases, id: \.self) { group in
@@ -530,8 +535,8 @@ struct GoalsScreen: View {
 
     private func timeSummary(_ times: [GoalLink: TimeInterval], wide: Bool) -> some View {
         let total = times.values.reduce(0, +)
-        let linked = goals.pillars.reduce(0.0) { $0 + times[.goal($1), default: 0] }
-        let keys = GoalPillar.allCases.flatMap { goals.ids(in: $0) }.map(GoalLink.goal) + [.unrelated, .review]
+        let linked = GoalPillar.allCases.reduce(0.0) { $0 + times[.pillar($1), default: 0] }
+        let keys = GoalPillar.allCases.map(GoalLink.pillar) + [.unrelated, .review]
         return VStack(alignment: .leading, spacing: Space.sm) {
             HStack {
                 Text("This week").font(AnchorTypography.sectionTitle)
@@ -549,8 +554,8 @@ struct GoalsScreen: View {
                 }.frame(height: 10).clipShape(Capsule()).accessibilityHidden(true)
                 let layout = wide ? AnyLayout(HStackLayout(spacing: Space.lg)) : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.xs))
                 layout {
-                    Text("\(Format.duration(linked)) toward goals · \((linked / total).formatted(.percent.precision(.fractionLength(0))))").bold()
-                    Text("\(times[.unrelated].map(Format.duration) ?? "0m") no goal").foregroundStyle(theme.textSecondary)
+                    Text("\(Format.duration(linked)) tagged · \((linked / total).formatted(.percent.precision(.fractionLength(0))))").bold()
+                    Text("\(times[.unrelated].map(Format.duration) ?? "0m") untagged").foregroundStyle(theme.textSecondary)
                     if let pending = times[.review] {
                         Text("\(Format.duration(pending)) needs review").foregroundStyle(theme.caution)
                     }
@@ -563,6 +568,7 @@ struct GoalsScreen: View {
     private func segmentColor(_ link: GoalLink) -> Color {
         switch link {
         case .goal(let pillar): goals[pillar].resolvedGroup.color
+        case .pillar(let group): group.color
         case .unrelated: theme.textTertiary.opacity(0.45)
         case .review: theme.caution
         }
@@ -570,7 +576,7 @@ struct GoalsScreen: View {
 
     private func pillarCard(_ group: GoalPillar, times: [GoalLink: TimeInterval], available: Bool) -> some View {
         let ids = goals.ids(in: group)
-        let duration = ids.reduce(0.0) { $0 + times[.goal($1), default: 0] }
+        let duration = times[.pillar(group), default: 0]
         return VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
                 Circle().fill(group.color).frame(width: 9, height: 9)
@@ -600,16 +606,12 @@ struct GoalsScreen: View {
                 } label: {
                     HStack {
                         Text(goal.line).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        if available && ids.count > 1 {
-                            Text(times[.goal(id)].map(Format.duration) ?? "0m")
-                                .font(.callout).monospacedDigit().foregroundStyle(theme.textSecondary)
-                        }
                         Image(systemName: "pencil").foregroundStyle(theme.textSecondary)
                     }
                     .padding(.vertical, Space.xs).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(goal.line)
-                linkedItems(id)
             }
+            linkedItems(group)
         }
         .padding(Space.md).background(theme.surface, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -618,7 +620,7 @@ struct GoalsScreen: View {
 
     private var reviewHeader: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Toggle("Automatically mark unmatched items “No goal”", isOn: Binding(
+            Toggle("Automatically mark unmatched items “Untagged”", isOn: Binding(
                 get: { goals.automaticReview },
                 set: { enabled in
                     if let hosted {
@@ -648,12 +650,12 @@ struct GoalsScreen: View {
     }
 
     private func link(_ row: GoalActivity) -> GoalLink {
-        if let id = row.itemID, let assignment = goals.assignment(for: id) { return assignment }
+        if let id = row.itemID, let assignment = goals.pillarAssignment(for: id) { return assignment }
         return resolve(row.title)
     }
 
-    @ViewBuilder private func linkedItems(_ pillar: Pillar) -> some View {
-        let items = saved.filter { link($0) == .goal(pillar) }.sorted { $0.date > $1.date }
+    @ViewBuilder private func linkedItems(_ pillar: GoalPillar) -> some View {
+        let items = saved.filter { link($0) == .pillar(pillar) }.sorted { $0.date > $1.date }
         if !items.isEmpty {
             DisclosureGroup {
                 ForEach(items) { row in
@@ -700,11 +702,11 @@ struct GoalsScreen: View {
 
     private func titleMenu(_ row: GoalActivity) -> some View {
         Menu {
-            GoalChoices { pillar in
-                Button(goals[pillar].line) { assign(row.title, .goal(pillar)) }
+            ForEach(GoalPillar.allCases, id: \.self) { pillar in
+                Button(pillar.title) { assign(row.title, .pillar(pillar)) }
             }
             Section("All items with this title") {
-                Button("No goal") { assign(row.title, .unrelated) }
+                Button("Untagged") { assign(row.title, .unrelated) }
                 Button("Needs review") { assign(row.title, .review) }
                 Button("Use automatic tag") { assign(row.title, nil) }
             }

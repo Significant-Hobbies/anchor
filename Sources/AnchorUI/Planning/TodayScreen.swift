@@ -450,9 +450,13 @@ struct TodayScreen<Focus: View>: View {
                 ForEach(reminders.prefix(showAllReminders ? reminders.count : 3)) { item in
                     if item.id != reminders.first?.id { Divider() }
                     VStack(alignment: .leading, spacing: Space.xxs) {
-                        Text(item.title.isEmpty ? "Untitled reminder" : item.title)
-                            .font(AnchorTypography.detail)
-                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Text(item.title.isEmpty ? "Untitled reminder" : item.title)
+                                .font(AnchorTypography.detail)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: Space.xs)
+                            if !item.title.isEmpty { GoalBadge(item.title) }
+                        }
                         if let due = item.dueDate {
                             Text(due.formatted(date: .abbreviated, time: item.hasTime ? .shortened : .omitted))
                                 .font(.caption)
