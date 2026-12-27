@@ -267,9 +267,11 @@ public extension ModelContext {
 
                 let planWindow = #Predicate<PlanBlock> {
                     $0.plannedStart >= date && $0.plannedStart < dayEnd
+                        && !$0.isUnplannedTimeLog
                 }
                 let completedPlanWindow = #Predicate<PlanBlock> {
                     $0.plannedStart >= date && $0.plannedStart < dayEnd
+                        && !$0.isUnplannedTimeLog
                         && $0.stateRaw == completedPlanState
                 }
                 let sessionWindow = #Predicate<FocusSession> {
