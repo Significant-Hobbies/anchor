@@ -65,6 +65,9 @@ import Foundation
         guard let payload = prior?.payload else { return false }
         guard let previous = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
         else { throw AnchorHostedProjection.Error.invalidSource }
+        // Reclassify pre-pillar labels once, without allowing two devices to
+        // replace one another's current pillar inferences.
+        if previous["link"] as? String == "goal" { return false }
         return previous["sourceKind"] as? String == source.kind && previous["sourceID"] as? String == source.id
             && previous["sourceVersion"] as? String == source.version && previous["basisVersion"] as? String == basis
     }
@@ -73,7 +76,7 @@ import Foundation
         source: Source, basis: String, link: GoalLink, goals: QuarterGoals, prior: AnchorHostedVersionedRecord?,
         expectedVersion: String?, date: Date
     ) throws -> [String: Any]? {
-        let effectiveLink = goals.isManual(source.title) ? goals.link(source.title) : link
+        let effectiveLink = goals.isManual(source.title) ? goals.pillarMatch(source.title) : link
         var fields = AnchorHostedQuarterGoals.linkFields(effectiveLink, goals: goals)
         if try isCurrent(source: source, basis: basis, prior: prior) {
             // Only a deterministic, explicitly remembered private title rule

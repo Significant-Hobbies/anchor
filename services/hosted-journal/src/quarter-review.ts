@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { HostedRecord, HostedStore, Owner } from 'significant-hobbies-hub/hosted-journal';
 import { parsePayload, type AnchorKind } from './policy';
 import { AnchorHostedQuarterGoals, type Attribution, type QuarterSource, type QuarterValue } from './quarter-goals';
-import { quarterID, presetNames } from './quarter-policy';
+import { quarterID, groupOf, goalGroup } from './quarter-policy';
 import { PlannerDay } from './planner-day';
 
 const dayMS=86_400_000;
@@ -96,7 +96,7 @@ function splitTime(intervals:{entry:Interval;key:string}[],range:Range) {
   return totals;
 }
 function attributionKey(value:Attribution) {
-  if(value.link==='goal')return `goal/${value.pillarID}`;
+  if(value.link==='pillar')return `pillar/${value.pillarID}`;
   return value.link??value.status;
 }
 
@@ -168,7 +168,12 @@ export class AnchorHostedQuarterReview {
     const assignmentRows=await this.assignmentVersions(owner);
     const assignments=new Map<string,QuarterValue<'quarterGoalAssignment'>>();
     for(const [id,row] of assignmentRows)if(row.payload!==null)assignments.set(id,{record:row,data:parsePayload({...row,kind:'quarterGoalAssignment'})!});
-    const resolve=(source:Source)=>this.quarter.resolve(source.sourceKind,source.sourceID,source.sourceVersion,goals,basis,assignments,labels);
+    const resolve=(source:Source):Attribution=>{
+      const value=this.quarter.resolve(source.sourceKind,source.sourceID,source.sourceVersion,goals,basis,assignments,labels);
+      if(value.link!=='goal')return value;
+      // Legacy links have already passed the generation check. Group before splitting overlap.
+      return {...value,link:'pillar',pillarID:groupOf(goals.get(value.pillarID!)!.data),goalGeneration:null};
+    };
     const {plans,sessions,legacyGoals,actuals,linked}=await this.timeData(owner,now);
     const items:ReviewItem[]=[];
     const add=(source:Source,sourceRole:SourceRole,occurredAt:number,complete:boolean|null=null)=>{
@@ -229,19 +234,13 @@ export class AnchorHostedQuarterReview {
     const {elapsed,goals,basis,items,actuals,resolve}=await this.weekData(owner,query,now);
     const totals=splitTime(actuals.map(entry=>({entry,key:attributionKey(resolve(entry))})),elapsed);
     const counts=new Map<string,{linkedItemCount:number;completedItemCount:number}>();
-    for(const item of items)if(item.complete!==null&&item.attribution.link==='goal') {
+    for(const item of items)if(item.complete!==null&&item.attribution.link==='pillar') {
       const id=item.attribution.pillarID!,value=counts.get(id)??{linkedItemCount:0,completedItemCount:0};
       value.linkedItemCount++;if(item.complete)value.completedItemCount++;
       counts.set(id,value);
     }
-    const rows=[...goals.values()].map(({data})=>({pillarID:data.pillarID,goalGeneration:data.generation,recordedSeconds:totals.get(`goal/${data.pillarID}`)??0,
-      ...(counts.get(data.pillarID)??{linkedItemCount:0,completedItemCount:0})}));
-    const presetOrder=Object.keys(presetNames),collator=new Intl.Collator('en',{numeric:true});
-    rows.sort((a,b)=>{
-      const first=presetOrder.indexOf(a.pillarID),second=presetOrder.indexOf(b.pillarID);
-      if(first>=0||second>=0)return (first<0?presetOrder.length:first)-(second<0?presetOrder.length:second);
-      return collator.compare(goals.get(a.pillarID)!.data.name??'',goals.get(b.pillarID)!.data.name??'')||a.pillarID.localeCompare(b.pillarID);
-    });
+    const rows=goalGroup.options.map(pillarID=>({pillarID,recordedSeconds:totals.get(`pillar/${pillarID}`)??0,
+      ...(counts.get(pillarID)??{linkedItemCount:0,completedItemCount:0})}));
     const goalSeconds=rows.reduce((sum,row)=>sum+row.recordedSeconds,0),unrelatedSeconds=totals.get('unrelated')??0,
       reviewSeconds=totals.get('review')??0,missingSeconds=totals.get('missing')??0,staleSeconds=totals.get('stale')??0;
     const paged=page(rows,query);

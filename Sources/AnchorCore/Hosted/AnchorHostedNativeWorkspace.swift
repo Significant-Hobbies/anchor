@@ -1129,9 +1129,16 @@ struct AnchorHostedForegroundRetry {
         throw HostedJournalError.nativeAccessDisabled
     }
 
-    public func setQuarterGoalAssignment(itemID: UUID, link: GoalLink?, goals: QuarterGoals) async -> Bool {
+    public func setQuarterGoalAssignment(itemID: UUID, link: GoalLink?, goals: QuarterGoals,
+                                         preserving oldGoal: QuarterGoal? = nil) async -> Bool {
         guard status == .ready, let container else { return false }
         do {
+            if let oldGoal {
+                let current = QuarterGoals(records: try ModelContext(container).fetch(QuarterGoals.descriptor))
+                guard current[oldGoal.pillar] == oldGoal else { return false }
+                // A newer explicit assignment always wins over migration.
+                if current.assignment(for: itemID) != .goal(oldGoal.pillar) { return true }
+            }
             guard let target = try quarterGoalItem(id: itemID) else {
                 let expected: UUID?
                 if case .goal(let pillar) = link { expected = goals.generation(for: pillar) } else { expected = nil }
@@ -1854,7 +1861,7 @@ struct AnchorHostedForegroundRetry {
                 let source = sources[(quarterAttributionCursor + offset) % sources.count]
                 if !goals.isManual(source.title),
                     try AnchorHostedQuarterAttributions.isCurrent(source: source, basis: basis, prior: earlier[source.key]) { continue }
-                let needsInference = !goals.isEmpty && goals.link(source.title) == .review && !goals.isManual(source.title)
+                let needsInference = goals.pillarMatch(source.title) == .review && !goals.isManual(source.title)
                     && TaggingService.availability.isAvailable
                 if needsInference && quarterSuggestions[source.title] == nil {
                     // On-device inference is not part of the ordinary

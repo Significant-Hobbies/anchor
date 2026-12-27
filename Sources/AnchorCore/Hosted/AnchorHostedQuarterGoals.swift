@@ -41,13 +41,14 @@ extension Pillar {
         let quarter: String
         let pillarID: String
         let name: String?
+        let group: GoalPillar?
         let outcome: String
         let commitment: String
         let generation: UUID
 
         var goal: QuarterGoal? {
             Pillar(hostedToken: pillarID).map {
-                QuarterGoal($0, name: name, outcome: outcome, commitment: commitment, generation: generation)
+                QuarterGoal($0, name: name, outcome: outcome, commitment: commitment, generation: generation, group: group)
             }
         }
     }
@@ -150,7 +151,7 @@ extension Pillar {
                 guard let pillar = Pillar(rawValue: String(row.key.dropFirst(quarter.count + 1))) else {
                     throw AnchorHostedProjection.Error.invalidSource
                 }
-                let fields: [String: Any]?
+                var fields: [String: Any]?
                 if case .goal(let goal) = edit {
                     guard let generation = goals.generation(for: pillar), !goal.title.isEmpty,
                         !goal.outcome.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -160,6 +161,7 @@ extension Pillar {
                         "outcome": goal.outcome, "commitment": goal.commitment,
                         "generation": generation.uuidString.lowercased(),
                     ]
+                    fields?["group"] = goal.group?.rawValue
                 } else {
                     fields = nil
                 }
@@ -192,6 +194,7 @@ extension Pillar {
                 "link": "goal", "pillarID": pillar.hostedToken,
                 "goalGeneration": goals.generation(for: pillar)?.uuidString.lowercased() as Any? ?? NSNull(),
             ]
+        case .pillar(let group): return ["link": "pillar", "pillarID": group.rawValue, "goalGeneration": NSNull()]
         case .review: return ["link": "review", "pillarID": NSNull(), "goalGeneration": NSNull()]
         case .unrelated: return ["link": "unrelated", "pillarID": NSNull(), "goalGeneration": NSNull()]
         }
@@ -367,6 +370,10 @@ extension Pillar {
                         else { throw AnchorHostedProjection.Error.invalidSource }
                         let link: GoalLink
                         switch fields.link {
+                        case "pillar":
+                            guard let token = fields.pillarID, let group = GoalPillar(rawValue: token),
+                                fields.goalGeneration == nil else { throw AnchorHostedProjection.Error.invalidSource }
+                            link = .pillar(group)
                         case "goal":
                             guard let token = fields.pillarID, let pillar = Pillar(hostedToken: token),
                                 fields.goalGeneration != nil

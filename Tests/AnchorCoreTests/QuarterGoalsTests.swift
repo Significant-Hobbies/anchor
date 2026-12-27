@@ -4,6 +4,85 @@ import Testing
 @testable import AnchorCore
 
 struct QuarterGoalsTests {
+    @MainActor @Test func oldAssignmentsStayWithTheirPillarWhenAGoalIsRemoved() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let goal = QuarterGoal(.pay, outcome: "Save")
+        let item = UUID()
+        try QuarterGoals.commit(goal, replacing: nil, in: container)
+        try QuarterGoals.assign(.goal(.pay), to: item, in: container)
+        try QuarterGoals.correct("Custom activity", to: .goal(.pay), in: container)
+        try QuarterGoals.preserveTags(for: goal, in: container, includeItems: true)
+        try QuarterGoals.delete(goal, in: container)
+        let read = try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
+        #expect(read.pillarAssignment(for: item) == .pillar(.wealth))
+        #expect(read.resolved("Custom activity") == .pillar(.wealth))
+    }
+
+    @MainActor @Test func directPillarsWorkEvenWithoutGoals() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        let item = UUID()
+        let empty = QuarterGoals()
+        #expect(empty.resolved("Gym") == .pillar(.health))
+        #expect(empty.resolved("Dinner with friends") == .pillar(.relationships))
+        #expect(empty.resolved("Job interview") == .pillar(.wealth))
+        #expect(empty.resolved("Games & TV") == .pillar(.personalFulfillment))
+        #expect(empty.resolved("Miscellaneous") == .unrelated)
+        try QuarterGoals.assign(.pillar(.relationships), to: item, in: container)
+        try QuarterGoals.correct("Gym", to: .pillar(.personalFulfillment), in: container)
+        let goal = QuarterGoal(.fitness, outcome: "Run")
+        try QuarterGoals.commit(goal, replacing: nil, in: container)
+        try QuarterGoals.delete(goal, in: container)
+        let read = try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
+        #expect(read.pillarAssignment(for: item) == .pillar(.relationships))
+        #expect(read.resolved("Gym") == .pillar(.personalFulfillment))
+    }
+
+    @Test func editingSingleLinePreservesLegacyLabelsAndCommitments() {
+        let old = QuarterGoal(.learning, name: "Study", outcome: "Learn SQL", commitment: "Practice")
+        let moved = old.editing(line: old.line, group: .personalFulfillment)
+        #expect(moved.name == old.name)
+        #expect(moved.commitment == old.commitment)
+        #expect(moved.pillar == old.pillar)
+        let new = QuarterGoal(.custom(), name: "Run", outcome: "Run", group: .health)
+        #expect(new.editing(line: "Run 5 km", group: .health).title == "Run 5 km")
+    }
+
+    @MainActor @Test func fourPillarsRetainLinksAndLimitEditsAndImports() throws {
+        let container = try AnchorStore.makeContainer(kind: .inMemory)
+        func read() throws -> QuarterGoals {
+            try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
+        }
+        let legacy = Pillar.presets.map { QuarterGoal($0, outcome: $0.rawValue) }
+        try QuarterGoals.save(legacy, in: container)
+        let initial = try read()
+        #expect(GoalPillar.allCases.map { initial.ids(in: $0).count } == [2, 1, 1, 1])
+        let duplicate = QuarterGoal(.custom(), name: "Pay", outcome: "Pay", group: .health)
+        #expect(initial.conflictingGoal(for: duplicate)?.pillar == .pay)
+        let item = UUID()
+        try QuarterGoals.assign(.goal(.learning), to: item, in: container)
+        let third = QuarterGoal(.custom(), name: "Save $500", outcome: "Save $500", group: .wealth)
+        let fourth = QuarterGoal(.custom(), name: "Pay off loan", outcome: "Pay off loan", group: .wealth)
+        #expect(throws: QuarterGoals.EditError.full) { try QuarterGoals.save([third, fourth], in: container) }
+        #expect(try read().pillars.count == 5)
+        try QuarterGoals.commit(third, replacing: nil, in: container)
+        #expect(try !read().canAdd(to: .wealth))
+        var moved = initial[.fitness]
+        moved.group = .wealth
+        #expect(throws: QuarterGoals.EditError.full) {
+            try QuarterGoals.commit(moved, replacing: initial[.fitness], in: container)
+        }
+        var learning = initial[.learning]
+        learning.group = .personalFulfillment
+        try QuarterGoals.commit(learning, replacing: initial[.learning], in: container)
+        #expect(try read().assignment(for: item) == .goal(.learning))
+        try QuarterGoals.commit(fourth, replacing: nil, in: container)
+        var invalid = third
+        invalid.outcome = "Two\nlines"
+        #expect(throws: QuarterGoals.EditError.invalid) {
+            try QuarterGoals.commit(invalid, replacing: third, in: container)
+        }
+    }
+
     @MainActor @Test func correctionsAndOutcomesSurviveFreshContext() async throws {
         let container = try AnchorStore.makeContainer(kind: .inMemory)
         func read() throws -> QuarterGoals {
@@ -21,7 +100,7 @@ struct QuarterGoalsTests {
         let corrected = try read()
         #expect(await rules.suggestPillar(title: "Gym", goals: corrected) == .unrelated)
         #expect(await rules.suggestPillar(title: "Open time", goals: corrected) == .review)
-        #expect(await rules.suggestPillar(title: "SQL", goals: corrected) == .goal(.learning))
+        #expect(await rules.suggestPillar(title: "SQL", goals: corrected) == .pillar(.wealth))
         #expect(try read()[.learning] == goal)
         try QuarterGoals.correct("gym", to: nil, in: container)
         #expect(try read().link("Gym") == .goal(.fitness))
@@ -31,7 +110,7 @@ struct QuarterGoalsTests {
         #expect(try read().link("Update resume") == .goal(.pay))
         #expect(try read().link("Dinner with friends") == .goal(.relationships))
         for title in ["Games", "Games & TV", "Games and chill", "Play Game", "Gaming"] {
-            #expect(try read().resolved(title, suggestion: .unrelated) == .goal(.personal))
+            #expect(try read().resolved(title, suggestion: .unrelated) == .pillar(.personalFulfillment))
         }
         try QuarterGoals.correct("Games", to: .unrelated, in: container)
         #expect(try read().link("Games") == .unrelated)
@@ -173,14 +252,14 @@ extension QuarterGoalsTests {
             try QuarterGoals(records: ModelContext(container).fetch(QuarterGoals.descriptor))
         }
         try QuarterGoals.save([QuarterGoal(.fitness, outcome: "Run")], in: container)
-        #expect(try read().resolved("Exercise today") == .goal(.fitness))
+        #expect(try read().resolved("Exercise today") == .pillar(.health))
         #expect(try read().resolved("Generic") == .unrelated)
-        #expect(try read().resolved("Generic", suggestion: .goal(.fitness)) == .goal(.fitness))
+        #expect(try read().resolved("Generic", suggestion: .goal(.fitness)) == .pillar(.health))
         try QuarterGoals.correct("Workout", to: .review, in: container)
         #expect(try read().resolved("Workout", suggestion: .goal(.fitness)) == .review)
         try QuarterGoals.setAutomaticReview(false, in: container)
         #expect(try read().resolved("Generic") == .review)
-        #expect(try read().resolved("Exercise today") == .goal(.fitness))
+        #expect(try read().resolved("Exercise today") == .pillar(.health))
     }
 
     @Test func recordedGoalTimeClipsAndSplitsConcurrentGoalsOnce() {

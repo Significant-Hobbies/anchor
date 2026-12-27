@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const quarterID = '2027Q1';
 export const quarterUUID = z.uuid().regex(/^[a-f0-9-]+$/u);
 export const quarterPillar = z.union([z.enum(['pay','learning','fitness','relationships','personal']), quarterUUID]);
-export const quarterLink = z.enum(['goal','unrelated','review']);
+export const quarterLink = z.enum(['goal','pillar','unrelated','review']);
 export const quarterSource = z.enum(['actualEntry','focusSession','planBlock','threeThing','checklistItem']);
 export const quarterBasis = z.string().regex(/^[a-f0-9]{64}$/u);
 export const quarterItem = z.enum(['threeThing','checklistItem']);
@@ -11,19 +11,36 @@ const day = z.iso.date();
 const iso = z.iso.datetime({offset:true});
 const goalName = z.string().max(240).nullable();
 const goalText = z.string().max(10_000);
-const linkFields = {link:quarterLink,pillarID:quarterPillar.nullable(),goalGeneration:quarterUUID.nullable()};
 
 export const presetNames: Record<string,string> = {pay:'Pay',learning:'Learning',fitness:'Fitness',relationships:'Relationships',personal:'Personal life'};
 export function normalizedGoalName(pillarID:string,name:string|null) {
   return (name ?? presetNames[pillarID] ?? '').toLowerCase().trim().split(/\s+/u).join(' ');
 }
-export const goalFields = {pillarID:quarterPillar,name:goalName,outcome:goalText,commitment:goalText};
+export const goalGroup = z.enum(['wealth','health','relationships','personalFulfillment']);
+export const associationID=z.union([quarterPillar,goalGroup]);
+const linkFields = {link:quarterLink,pillarID:associationID.nullable(),goalGeneration:quarterUUID.nullable()};
+export const pillarLimit = 3;
+export function groupOf(goal:{pillarID:string;group?:z.infer<typeof goalGroup>}) {
+  if(goal.group)return goal.group;
+  switch(goal.pillarID) {
+    case 'pay': case 'learning': return 'wealth';
+    case 'fitness': return 'health';
+    case 'relationships': return 'relationships';
+    default: return 'personalFulfillment';
+  }
+}
+export function singleLineGoal(value:{name:string|null;outcome:string}) {
+  return !/[\n-\r\u0085\u2028\u2029]/u.test((value.name??'')+value.outcome);
+}
+export const goalFields = {group:goalGroup.optional(),pillarID:quarterPillar,name:goalName,outcome:goalText,commitment:goalText};
 export function validGoalDefinition(value:{pillarID:string;name:string|null;outcome:string}) {
   const name=normalizedGoalName(value.pillarID,value.name);
-  return name.length>0 && !['needs review','no goal','automatic'].includes(name) && value.outcome.trim().length>0;
+  return name.length>0 && !['needs review','no goal','untagged','automatic'].includes(name) && value.outcome.trim().length>0;
 }
-function validLink(value:{link:string;pillarID:string|null;goalGeneration:string|null}) {
-  return value.link==='goal' ? value.pillarID!==null&&value.goalGeneration!==null : value.pillarID===null&&value.goalGeneration===null;
+export function validLink(value:{link:string;pillarID:string|null;goalGeneration:string|null}) {
+  if(value.link==='pillar')return goalGroup.safeParse(value.pillarID).success&&value.goalGeneration===null;
+  if(value.link==='goal')return quarterPillar.safeParse(value.pillarID).success&&value.goalGeneration!==null;
+  return value.pillarID===null&&value.goalGeneration===null;
 }
 
 /** These are the shared safe records only. Title-matching rules and private

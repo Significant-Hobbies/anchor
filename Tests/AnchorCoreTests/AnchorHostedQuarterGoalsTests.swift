@@ -24,7 +24,7 @@ import Testing
         let checklist = DailyChecklistStore(storeURL: url, container: source)
         let structured = try checklist.add("Structured item", kind: .checkbox).items.last!
         let privateItem = try checklist.add("PRIVATE_TEXT_TITLE", kind: .text).items.last!
-        let goal = QuarterGoal(.learning, outcome: "Learn systems", commitment: "Practice")
+        let goal = QuarterGoal(.learning, outcome: "Learn systems", commitment: "Practice", group: .personalFulfillment)
         try QuarterGoals.commit(goal, replacing: nil, in: source)
         try QuarterGoals.assign(.goal(.learning), to: structured.id, in: source)
         try QuarterGoals.assign(.goal(.learning), to: privateItem.id, in: source)
@@ -49,6 +49,7 @@ import Testing
         let replica = try AnchorHostedReplicaApplier(replicaURL: root.appending(path: "replica.store"))
         try replica.apply(safe.map(row))
         let beforePrivate = try read(replica.container)
+        #expect(beforePrivate[.learning].resolvedGroup == .personalFulfillment)
         #expect(beforePrivate.generation(for: .learning) == originalGeneration)
         #expect(beforePrivate.assignment(for: structured.id) == .goal(.learning))
         #expect(beforePrivate.assignment(for: privateItem.id) == nil)
@@ -201,6 +202,20 @@ import Testing
         let count = try annotations.revisions().count
         _ = try annotations.captureEdits()
         #expect(try annotations.revisions().count == count)
+    }
+
+    @Test func automaticCueCannotReplaceCurrentUntaggedChoice() throws {
+        let id = UUID().uuidString.lowercased()
+        let basis = String(repeating: "a", count: 64)
+        let source = AnchorHostedQuarterAttributions.Source(kind: "focusSession", id: id, recordID: id,
+            version: id, title: "Gym", modifiedAt: 0)
+        let fields = try #require(try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .unrelated, goals: QuarterGoals(), prior: nil, expectedVersion: nil, date: .now))
+        let record = AnchorHostedVersionedRecord(kind: "quarterActivityAttribution", id: source.key,
+            payload: String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self),
+            version: id, modifiedAt: 1)
+        #expect(try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .pillar(.health), goals: QuarterGoals(), prior: record, expectedVersion: id, date: .now) == nil)
     }
 
     @Test func twoDifferentDeviceInferencesDoNotRewriteCurrentAttribution() throws {

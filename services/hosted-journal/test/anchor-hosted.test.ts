@@ -836,6 +836,20 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     stateRaw:'planned',templateID:null,templateOccurrenceDay:null,isTemplateOverride:false,sessionID:null,actualStartedAt:null,actualEndedAt:null,
     isUnplannedTimeLog:false,integrationProtection:'none',privateDeletionProtected:false,...overrides});
 
+  it('limits each fixed pillar to three goals across saves, moves and imports',async()=>{
+    const {journal,principal,epoch}=await qualify([]);
+    const definitions=['Run','Sleep','Swim','Walk'].map(name=>({name,pillarID:requestId(),group:'health',outcome:name,commitment:''}));
+    const save=(index:number,group='health')=>({...quarterArgs(epoch,'save_quarter_goal'),...definitions[index]!,group,expectedVersion:null});
+    await expect(journal.execute(principal,{...quarterArgs(epoch,'import_quarter_goals'),goals:definitions},mcp)).rejects.toMatchObject({code:'invalid_input'});
+    await expect(journal.execute(principal,save(0,'other'),mcp)).rejects.toThrow();
+    await expect(journal.execute(principal,{...save(0),outcome:'Run\nSleep'},mcp)).rejects.toThrow();
+    for(const i of [0,1,2])await journal.execute(principal,save(i),mcp);
+    await expect(journal.execute(principal,save(3),mcp)).rejects.toMatchObject({code:'conflict'});
+    const extra=await journal.execute(principal,save(3,'personalFulfillment'),mcp);
+    expect(parsePayload({...extra.records[0]!,kind:'quarterGoal'})?.group).toBe('personalFulfillment');
+    await expect(journal.execute(principal,{...save(3),expectedVersion:extra.records[0]!.version},mcp)).rejects.toMatchObject({code:'conflict'});
+  });
+
   it('strictly validates new projections, never accepts private rule data or hidden marker identity',async()=>{
     const generation=requestId(),itemID=requestId();
     expect(()=>anchorPolicy.validate(fixtureRecord('quarterGoal','2027Q1/pay',{...goal('pay',generation),privateRule:'sensitive title'}))).toThrow();
@@ -871,14 +885,25 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     expect(await journal.execute(principal,update,mcp)).toEqual(edited);
     await expect(journal.execute(principal,{...update,requestId:requestId(),pillarID:'learning',expectedVersion:null},mcp)).rejects.toMatchObject({code:'conflict'});
     const deletion={...quarterArgs(epoch,'delete_quarter_goal'),pillarID:'pay',expectedVersion:edited.records[0]!.version};
+    await expect(journal.execute(principal,{...deletion,requestId:requestId()},mcp)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.execute(principal,{...update,requestId:requestId(),expectedVersion:edited.records[0]!.version,group:'health'},mcp))
+      .rejects.toMatchObject({code:'protected_record'});
+    for(const itemID of ids) {
+      const old=(await journal.get(principal,{epoch,kind:'quarterGoalAssignment',id:itemID},mcp)).record!;
+      const target=(await journal.get(principal,{epoch,kind:'checklistItem',id:itemID},mcp)).record!;
+      await journal.execute(principal,{...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'checklistItem',itemID,
+        expectedVersion:old.version,expectedItemVersion:target.version,link:'pillar',pillarID:'wealth',goalGeneration:null},mcp);
+    }
     const removed=await journal.execute(principal,deletion,mcp);
     expect(removed.records).toHaveLength(1); expect(removed.records[0]!.payload).toBeNull();
-    expect(await journal.get(principal,{epoch,kind:'quarterGoalAssignment',id},mcp)).toMatchObject({record:null,tombstoneVersion:assignment.version});
+    const retained=(await journal.get(principal,{epoch,kind:'quarterGoalAssignment',id},mcp)).record!;
+    expect(retained.version).not.toBe(assignment.version);
+    expect(parsePayload({...retained,kind:'quarterGoalAssignment'})).toMatchObject({link:'pillar',pillarID:'wealth',goalGeneration:null});
     const recreated=await journal.execute(principal,{...update,requestId:requestId(),expectedVersion:removed.records[0]!.version},mcp);
     const newGeneration=parsePayload({...recreated.records[0]!,kind:'quarterGoal'})!.generation;
     expect(newGeneration).not.toBe(generation);
-    expect((await journal.list(principal,{epoch,kind:'quarterGoalAssignment',limit:20},mcp)).records).toEqual([]);
-    const assign={...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'checklistItem',itemID:id,expectedVersion:assignment.version,expectedItemVersion:item.version,
+    expect((await journal.list(principal,{epoch,kind:'quarterGoalAssignment',limit:20},mcp)).records).toHaveLength(20);
+    const assign={...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'checklistItem',itemID:id,expectedVersion:retained.version,expectedItemVersion:item.version,
       link:'goal',pillarID:'pay',goalGeneration:newGeneration};
     await expect(journal.execute(principal,{...assign,expectedItemVersion:requestId()},mcp)).rejects.toMatchObject({code:'conflict'});
     await expect(journal.execute(principal,{...assign,requestId:requestId(),goalGeneration:generation},mcp)).rejects.toMatchObject({code:'reference_missing'});
@@ -889,6 +914,22 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     expect(resetReceipt.records[0]!.payload).toBeNull();
     const repeated=await journal.execute(principal,{...reset,requestId:requestId(),expectedVersion:resetReceipt.records[0]!.version},mcp);
     expect(repeated.records).toHaveLength(1);expect(repeated.records[0]!.payload).toBeNull();
+  });
+
+  it('accepts direct pillar assignments with no goals and rejects mismatched generations',async()=>{
+    const id=requestId();
+    const {journal,principal,epoch,clock}=await qualify([
+      fixtureRecord('threeThing','2026-12-23/0',{day:'2026-12-23',slot:0,thingID:id,title:'Walk',isDone:true})]);
+    clock(Date.parse('2026-12-23T13:00:00Z'));
+    const thing=(await journal.get(principal,{epoch,id:'2026-12-23/0',kind:'threeThing'},mcp)).record!;
+    const assign={...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'threeThing',itemID:id,expectedVersion:null,
+      expectedItemVersion:thing.version,link:'pillar',pillarID:'health',goalGeneration:null};
+    await expect(journal.execute(principal,{...assign,pillarID:'fitness'},mcp)).rejects.toThrow();
+    await expect(journal.execute(principal,{...assign,goalGeneration:requestId()},mcp)).rejects.toThrow();
+    await journal.execute(principal,assign,mcp);
+    const summary=await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',
+      {epoch,quarter:'2027Q1',weekStart:'2026-12-21',timeZone:'UTC'},mcp);
+    expect(summary).toMatchObject({rows:expect.arrayContaining([expect.objectContaining({pillarID:'health',completedItemCount:1})])});
   });
 
   it('uses exact native-only attribution revisions, shares overlapping elapsed time and exposes stale labels honestly',async()=>{
@@ -921,14 +962,15 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     const summary=await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp);
     expect(summary).toMatchObject({from:'2026-12-21T00:00:00.000Z',to:'2026-12-23T13:00:00.000Z',basisVersion:basis,
       totals:{recordedSeconds:7200,goalSeconds:5400,unrelatedSeconds:0,reviewSeconds:0,missingSeconds:1800,staleSeconds:0},rows:[
-        {pillarID:'pay',recordedSeconds:2700,linkedItemCount:1,completedItemCount:1},
-        {pillarID:'fitness',recordedSeconds:2700,linkedItemCount:2,completedItemCount:1},
+        {pillarID:'wealth',recordedSeconds:2700,linkedItemCount:1,completedItemCount:1},
+        {pillarID:'health',recordedSeconds:2700,linkedItemCount:2,completedItemCount:1},
+        {pillarID:'relationships',recordedSeconds:0},{pillarID:'personalFulfillment',recordedSeconds:0},
       ]});
     const list=await journal.getQuarter(principal,'anchor_hosted_list_quarter_review_items',{...query,onlyNeedsReview:true},mcp);
     expect(list).toMatchObject({to:'2026-12-28T00:00:00.000Z',items:[{sourceKind:'actualEntry',sourceID:c,sourceRole:'Recorded',attribution:{status:'missing',link:null}}]});
     await journal.execute(principal,{...quarterArgs(epoch,'set_quarter_goal_review'),enabled:true,expectedVersion:null},mcp);
     const stale=await journal.getQuarter(principal,'anchor_hosted_get_quarter_goal_review',query,mcp);
-    expect(stale).toMatchObject({totals:{recordedSeconds:7200,goalSeconds:0,missingSeconds:1800,staleSeconds:5400},rows:[{pillarID:'pay',linkedItemCount:0},{pillarID:'fitness',linkedItemCount:2}]});
+    expect(stale).toMatchObject({totals:{recordedSeconds:7200,goalSeconds:0,missingSeconds:1800,staleSeconds:5400},rows:[{pillarID:'wealth',linkedItemCount:0},{pillarID:'health',linkedItemCount:2},{pillarID:'relationships'},{pillarID:'personalFulfillment'}]});
   });
 
   it('keeps original occurrence exclusions across template revisions and preserves linked completed history',async()=>{
