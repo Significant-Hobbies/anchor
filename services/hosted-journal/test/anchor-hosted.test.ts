@@ -885,14 +885,25 @@ describe('quarterly goals and occurrence removal coverage',()=>{
     expect(await journal.execute(principal,update,mcp)).toEqual(edited);
     await expect(journal.execute(principal,{...update,requestId:requestId(),pillarID:'learning',expectedVersion:null},mcp)).rejects.toMatchObject({code:'conflict'});
     const deletion={...quarterArgs(epoch,'delete_quarter_goal'),pillarID:'pay',expectedVersion:edited.records[0]!.version};
+    await expect(journal.execute(principal,{...deletion,requestId:requestId()},mcp)).rejects.toMatchObject({code:'protected_record'});
+    await expect(journal.execute(principal,{...update,requestId:requestId(),expectedVersion:edited.records[0]!.version,group:'health'},mcp))
+      .rejects.toMatchObject({code:'protected_record'});
+    for(const itemID of ids) {
+      const old=(await journal.get(principal,{epoch,kind:'quarterGoalAssignment',id:itemID},mcp)).record!;
+      const target=(await journal.get(principal,{epoch,kind:'checklistItem',id:itemID},mcp)).record!;
+      await journal.execute(principal,{...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'checklistItem',itemID,
+        expectedVersion:old.version,expectedItemVersion:target.version,link:'pillar',pillarID:'wealth',goalGeneration:null},mcp);
+    }
     const removed=await journal.execute(principal,deletion,mcp);
     expect(removed.records).toHaveLength(1); expect(removed.records[0]!.payload).toBeNull();
-    expect(await journal.get(principal,{epoch,kind:'quarterGoalAssignment',id},mcp)).toMatchObject({record:null,tombstoneVersion:assignment.version});
+    const retained=(await journal.get(principal,{epoch,kind:'quarterGoalAssignment',id},mcp)).record!;
+    expect(retained.version).not.toBe(assignment.version);
+    expect(parsePayload({...retained,kind:'quarterGoalAssignment'})).toMatchObject({link:'pillar',pillarID:'wealth',goalGeneration:null});
     const recreated=await journal.execute(principal,{...update,requestId:requestId(),expectedVersion:removed.records[0]!.version},mcp);
     const newGeneration=parsePayload({...recreated.records[0]!,kind:'quarterGoal'})!.generation;
     expect(newGeneration).not.toBe(generation);
-    expect((await journal.list(principal,{epoch,kind:'quarterGoalAssignment',limit:20},mcp)).records).toEqual([]);
-    const assign={...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'checklistItem',itemID:id,expectedVersion:assignment.version,expectedItemVersion:item.version,
+    expect((await journal.list(principal,{epoch,kind:'quarterGoalAssignment',limit:20},mcp)).records).toHaveLength(20);
+    const assign={...quarterArgs(epoch,'set_quarter_goal_assignment'),itemKind:'checklistItem',itemID:id,expectedVersion:retained.version,expectedItemVersion:item.version,
       link:'goal',pillarID:'pay',goalGeneration:newGeneration};
     await expect(journal.execute(principal,{...assign,expectedItemVersion:requestId()},mcp)).rejects.toMatchObject({code:'conflict'});
     await expect(journal.execute(principal,{...assign,requestId:requestId(),goalGeneration:generation},mcp)).rejects.toMatchObject({code:'reference_missing'});

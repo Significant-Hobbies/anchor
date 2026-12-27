@@ -358,7 +358,7 @@ struct QuarterGoalEditor: View {
                 do {
                     try QuarterGoals.preserveTags(for: original, in: context.container, includeItems: false)
                     for id in goals.legacyItems(for: original) {
-                        guard await hosted.setQuarterGoalAssignment(itemID: id, link: .pillar(original.resolvedGroup), goals: goals)
+                        guard await hosted.setQuarterGoalAssignment(itemID: id, link: .pillar(original.resolvedGroup), goals: goals, preserving: original)
                         else { throw QuarterGoals.EditError.changed }
                     }
                 } catch {

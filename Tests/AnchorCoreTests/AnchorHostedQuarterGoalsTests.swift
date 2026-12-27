@@ -204,6 +204,20 @@ import Testing
         #expect(try annotations.revisions().count == count)
     }
 
+    @Test func automaticCueCannotReplaceCurrentUntaggedChoice() throws {
+        let id = UUID().uuidString.lowercased()
+        let basis = String(repeating: "a", count: 64)
+        let source = AnchorHostedQuarterAttributions.Source(kind: "focusSession", id: id, recordID: id,
+            version: id, title: "Gym", modifiedAt: 0)
+        let fields = try #require(try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .unrelated, goals: QuarterGoals(), prior: nil, expectedVersion: nil, date: .now))
+        let record = AnchorHostedVersionedRecord(kind: "quarterActivityAttribution", id: source.key,
+            payload: String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self),
+            version: id, modifiedAt: 1)
+        #expect(try AnchorHostedQuarterAttributions.mutation(source: source, basis: basis,
+            link: .pillar(.health), goals: QuarterGoals(), prior: record, expectedVersion: id, date: .now) == nil)
+    }
+
     @Test func twoDifferentDeviceInferencesDoNotRewriteCurrentAttribution() throws {
         let version = UUID().uuidString.lowercased(), id = UUID().uuidString.lowercased()
         let basis = String(repeating: "a", count: 64)

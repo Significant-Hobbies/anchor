@@ -95,6 +95,15 @@ export class AnchorHostedQuarterGoals {
       if(existing.data.pillarID!==value.pillarID&&normalizedGoalName(existing.data.pillarID,existing.data.name)===name) conflict();
     }
   }
+  // Native clients convert explicit legacy assignments using item-level CAS
+  // before moving/deleting a goal. Refuse to orphan any concurrent assignment.
+  private async requireMigrated(owner:Owner,goal:Payload<'quarterGoal'>) {
+    for await(const {data} of this.scan(owner,'quarterGoalAssignment')) {
+      if(data.link==='goal'&&data.pillarID===goal.pillarID&&data.goalGeneration===goal.generation&&
+        await this.source(owner,data.itemKind,data.itemID))protectedRecord();
+    }
+  }
+
   private validateLink(value:LinkFields,goals:GoalValues) {if(!associationCurrent(value,goals))missing();}
 
   async plan(owner:Owner,input:Action,now:number,native:boolean):Promise<RecordWrite<AnchorKind>[]> {
@@ -107,6 +116,7 @@ export class AnchorHostedQuarterGoals {
         if(!prior.data||groupOf(prior.data)!==group) {
           const peers=[...goals.values()].filter(row=>groupOf(row.data)===group);
           if(peers.length>=pillarLimit)conflict();
+          if(prior.data)await this.requireMigrated(owner,prior.data);
         }
         const data={quarter:quarterID,group,pillarID:input.pillarID,name:input.name,outcome:input.outcome,
           commitment:input.commitment,generation:prior.data?.generation??crypto.randomUUID()} as const;
@@ -115,9 +125,7 @@ export class AnchorHostedQuarterGoals {
       case 'delete_quarter_goal': {
         const id=`${quarterID}/${input.pillarID}`,prior=await this.exact(owner,'quarterGoal',id,input.expectedVersion);
         if(!prior.data) missing();
-        // All links carry the immutable goal generation. A single atomic
-        // tombstone invalidates every assignment, including private rules on
-        // another device, even with more references than one ledger batch.
+        await this.requireMigrated(owner,prior.data);
         return [this.write('quarterGoal',id,null,prior.record,now)];
       }
       case 'import_quarter_goals': {

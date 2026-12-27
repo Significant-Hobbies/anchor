@@ -61,15 +61,13 @@ import Foundation
     /// A current label is already authoritative for this exact source and
     /// basis. Devices can have different on-device inference capabilities;
     /// never alternate their guesses until the source or basis changes.
-    static func isCurrent(source: Source, basis: String, prior: AnchorHostedVersionedRecord?, manual: Bool = false) throws -> Bool {
+    static func isCurrent(source: Source, basis: String, prior: AnchorHostedVersionedRecord?) throws -> Bool {
         guard let payload = prior?.payload else { return false }
         guard let previous = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
         else { throw AnchorHostedProjection.Error.invalidSource }
         // Reclassify pre-pillar labels once, without allowing two devices to
         // replace one another's current pillar inferences.
         if previous["link"] as? String == "goal" { return false }
-        if !manual, previous["link"] as? String == "unrelated",
-           case .pillar = QuarterGoals().pillarMatch(source.title) { return false }
         return previous["sourceKind"] as? String == source.kind && previous["sourceID"] as? String == source.id
             && previous["sourceVersion"] as? String == source.version && previous["basisVersion"] as? String == basis
     }
@@ -80,7 +78,7 @@ import Foundation
     ) throws -> [String: Any]? {
         let effectiveLink = goals.isManual(source.title) ? goals.pillarMatch(source.title) : link
         var fields = AnchorHostedQuarterGoals.linkFields(effectiveLink, goals: goals)
-        if try isCurrent(source: source, basis: basis, prior: prior, manual: goals.isManual(source.title)) {
+        if try isCurrent(source: source, basis: basis, prior: prior) {
             // Only a deterministic, explicitly remembered private title rule
             // may correct a current label. Competing inference guesses never
             // overwrite a current label for the same source and basis.
