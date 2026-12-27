@@ -122,8 +122,9 @@ struct DayPlanTests {
             intent: "PRIVATE_SESSION_INTENT",
             notes: "PRIVATE_SESSION_NOTE",
             plannedSeconds: 1_200,
-            startedAt: firstDay
+            startedAt: secondDay.addingTimeInterval(-1)
         )
+        completedSession.endedAt = secondDay.addingTimeInterval(1_199)
         completedSession.state = .finished
         completedSession.endReason = .completed
         let activeSession = FocusSession(
@@ -140,7 +141,14 @@ struct DayPlanTests {
             note: "PRIVATE_DIVERGENCE_NOTE"
         )
 
-        [completedBlock, skippedBlock].forEach(context.insert)
+        let unplannedLog = PlanBlock(
+            title: "PRIVATE_UNPLANNED_LOG",
+            plannedStart: firstDay.addingTimeInterval(7_200),
+            plannedSeconds: 600
+        )
+        unplannedLog.isUnplannedTimeLog = true
+        unplannedLog.state = .completed
+        [completedBlock, skippedBlock, unplannedLog].forEach(context.insert)
         [completedSession, activeSession].forEach(context.insert)
         context.insert(divergence)
         try context.save()
