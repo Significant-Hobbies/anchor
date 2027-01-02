@@ -1,63 +1,19 @@
 # MCP and export
 
-Anchor can export files, expose its local read-only MCP server, and accept
-device-targeted commands from an authorized private iCloud connection.
+## Anchor Account
 
-The retired Hub connection is documented in the
-[historical account qualification](hub-account-qualification-2026-09-07.md).
+Use the hosted connection at `https://mcp.significanthobbies.com/anchor/mcp`.
+Choose Anchor Account in your client, sign in and review the requested permissions.
+The tools available depend on the enabled connection and your grants. Check
+connection status before requesting planner records or sending a timer command.
 
-## MCP server
+If you configured the former local server, remove that executable entry from
+your client and keep Anchor Account. No local server build or direct filesystem
+access is required. Removing the entry does not migrate your journal or
+disconnect enrolled devices.
 
-`anchor-mcp` speaks JSON-RPC 2.0 over stdio — the transport MCP clients expect.
-The repository builds it as a developer tool; it is not currently bundled with
-the signed Mac app. macOS protects Anchor's app-group store, so a terminal or MCP
-client may need user-granted Full Disk Access before the tool can read that store.
-The server opens it with CloudKit off and never writes to it.
-
-```bash
-swift build -c release
-codex mcp add anchor -- "$PWD/.build/release/anchor-mcp"
-```
-
-Anchor deliberately does not show this command in Settings until the release app
-can provide a signed, app-mediated bridge to its protected store.
-
-### Tools
-
-| Tool | Answers |
-| --- | --- |
-| `focus_overview` | Hours focused, sessions, completion rate, interruption rate, streaks |
-| `list_sessions` | Recent sessions with goal, project, tags, entry notes, length, outcome, and interruptions |
-| `distraction_patterns` | Counts by category, internal/external split, break rates, recurring themes |
-| `goal_progress` | Time and interruptions per goal |
-| `best_hours` | Focused time and interruptions by hour of day |
-| `search_distractions` | Free-text search across notes, saved tags, keywords and categories |
-| `work_patterns` | Project, tag and distraction-timing breakdowns |
-| `machine_presence` | Aggregate active, tracked and untracked computer time |
-| `daily_review` | One day's planned and timed-observed time, untimed completion count, largest gaps, causal evidence, and suggestions — never an adherence score |
-| `daily_measurement_counts` | Content-free daily counts of started and completed sessions, planned and completed blocks, and divergences; includes the date window and explicit gaps, with no record text or IDs |
-| `export_workbook` | Writes an `.xlsx` to a path you give it |
-
-History tools take an optional `since_days`; `daily_review` takes `days_ago`.
-`daily_measurement_counts` takes `days` (default 10, bounded to 1–31). Its
-`startedSessions` count includes in-progress sessions; `completedSessions`
-counts only finished sessions completed normally. Empty days mean no matching
-stored records were found and do not prove that the app was unused. Next-day
-plan adjustments are not stored. Dates use the current device timezone and ISO
-calendar form.
-Everything except `export_workbook` is read-only; the server never mutates your
-history.
-
-### Diagnostics
-
-```bash
-anchor-mcp --diagnose
-```
-
-Reports whether Apple Intelligence is usable here, which store is in use, and how
-a fixed set of sample notes actually get categorised. Tagging quality is otherwise
-invisible until it has already mislabelled a week of your data. Expect `8/8` and
-`4/4`; anything less means a prompt regressed.
+Run `swift run anchor-tagging` to test classification on sample inputs.
+Add `--heuristic-only` to exercise the fallback rules.
 
 ## Private iCloud remote commands
 

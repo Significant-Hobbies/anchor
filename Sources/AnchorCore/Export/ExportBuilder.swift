@@ -339,7 +339,7 @@ public struct ExportBuilder: Sendable {
         .joined(separator: ",")
     }
 
-    // MARK: - JSON (what the MCP server and any other agent reads)
+    // MARK: - JSON export
 
     public func jsonData(
         from records: [SessionRecord],

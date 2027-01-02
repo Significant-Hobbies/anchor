@@ -112,9 +112,7 @@ look like the entitlements never applied.
 
 ## Snapshots between storage and everything else
 
-Analytics, export and MCP read plain `Codable` value types, not SwiftData objects.
-Costs a mapping layer. Buys a pure, fully-tested analytics engine, an MCP server
-that runs in a plain CLI process, and export formats that cannot drift from the UI.
+Analytics and export share plain `Codable` snapshots. This keeps analytics testable and exports consistent with the UI.
 
 ## A hand-written xlsx writer
 
@@ -233,10 +231,6 @@ owned identity for another package's visual language.
   notarized, stapled, Gatekeeper-accepted, and published from Anchor's landing.
 - **The app icon is generated, not hand-drawn.** `scripts/make-icon.py` renders
   the ring mark; it reads well down to 16px but a designer could do better.
-- **The MCP server is a developer tool, not a bundled app feature.** A terminal
-  process cannot inherit the app's provisioning profile and may be denied access
-  to the protected app-group store. Restoring in-app setup requires the signed,
-  app-mediated bridge tracked in GitHub issue #41.
 - **Watch demo data can't be seeded by environment variable.** `SIMCTL_CHILD_*`
   does not reach a watchOS simulator app, so the watch UI was verified by copying
   a store the Mac had written into the simulator's app-group container — which is

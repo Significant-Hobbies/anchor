@@ -1,11 +1,6 @@
 import Foundation
 
-/// A small dynamic JSON value.
-///
-/// The MCP server speaks JSON-RPC, where the shape of a message is not known
-/// until it is read, so a concrete `Codable` type per message would be more
-/// ceremony than it is worth. This is the pragmatic middle: typed enough to be
-/// safe, loose enough to route.
+/// A dynamic JSON value for deterministic exports.
 public enum JSONValue: Equatable, Sendable {
     case null
     case bool(Bool)
@@ -77,7 +72,7 @@ public enum JSONValue: Equatable, Sendable {
     // MARK: Encoding
 
     /// Hand-rolled so keys come out sorted (stable output for tests and diffs)
-    /// and so encoding never throws in the middle of a JSON-RPC reply.
+    /// and encoding is nonthrowing.
     public func encodedString(pretty: Bool = false, indent: Int = 0) -> String {
         let pad = pretty ? String(repeating: " ", count: indent * 2) : ""
         let innerPad = pretty ? String(repeating: " ", count: (indent + 1) * 2) : ""

@@ -472,7 +472,7 @@ Requires macOS 26 / iOS 26 / watchOS 26. Release archives use stable Xcode
 | Anchor for macOS | **Installed and running as notarized 1.0 (20)**; Production CloudKit exported all 110 queued objects, and the public DMG passes stapler, Gatekeeper, Developer ID, hardened-runtime, Production CloudKit/APNs, and app-group verification |
 | Anchor for iOS | **App Store Connect 1.0 (18) is VALID, APP_STORE_ELIGIBLE, and assigned to Personal Testing**; an exact-source development-signed 1.0 (18) is installed on the physical iPhone, where launch is pending only on the device being unlocked; the physical iPad remains unavailable |
 | Anchor for watchOS | Embedded in accepted build 1.0 (18) with Production CloudKit and APNs; simulator compilation passes, while physical-Watch inspection and installation require Developer Mode to be enabled on the paired Watch |
-| `anchor-mcp` | Working repo-built stdio MCP server, 10 tools; not bundled or advertised by the signed Mac app until protected-store access has an app-mediated design |
+| Hosted MCP | Anchor Account is the only MCP connection. Tagging diagnostics run independently. |
 | Landing pages | **Live at `anchor.significanthobbies.com` from `ios-landings` commit `4eaadf2`**, with build 20 copy and the byte-verified Mac download |
 | macOS DMG | **Build 20 is Developer ID signed, hardened, notarized, stapled, Gatekeeper-accepted, and publicly downloadable** |
 | iOS/watchOS IPA | **App Store Connect accepted and internally assigned 1.0 (18)**, including Watch and Live Activity targets; the first App Review submission and final physical acceptance remain pending |
@@ -525,7 +525,7 @@ CloudKit container and app group.
 - Analytics: focus by day, distraction leaderboard, internal/external origin split,
   focus by hour, per-goal breakdown, streaks, and an on-device written summary
 - Export to `.xlsx` (hand-written writer, no dependencies), CSV and JSON
-- MCP server with diagnostics mode
+- Hosted Anchor Account MCP and standalone tagging diagnostics
 - macOS menu-bar extra: live countdown, quick park, pause/end
 - Apple Watch app: session ring, start from a recent goal with the Digital Crown,
   pause/resume, and one-tap distraction capture
@@ -554,10 +554,6 @@ Known gaps carried forward:
 - **macOS App Store distribution remains unverified**: the Developer ID build is
   signed, installed, and running, but an entitlement-complete Mac App Store
   archive has not been made.
-- **The MCP helper is developer-only on macOS**. A raw bundled CLI cannot carry
-  the app's provisioning profile, and macOS denies it direct access to the
-  protected app-group store. Ship an app-mediated bridge before restoring MCP
-  setup to Settings.
 See [`docs/decisions.md`](docs/decisions.md#known-gaps).
 
 

@@ -1,8 +1,8 @@
 import Foundation
 import SwiftData
 
-/// Schema + container construction, in one place so the app, the previews, the
-/// MCP server and the tests all agree on what "the database" is.
+/// Schema + container construction, in one place so the app, previews
+/// and tests all agree on what "the database" is.
 public enum AnchorStore {
     @MainActor public private(set) static var privateNoteStorageWarning: String?
     struct PrivateNoteMigrationFailure: Error {}
@@ -182,7 +182,7 @@ public enum AnchorStore {
     /// Where the database lives.
     ///
     /// Resolution order, and why:
-    /// 1. `ANCHOR_STORE_PATH` — lets the MCP server (or a test) point at an
+    /// 1. `ANCHOR_STORE_PATH` — lets a test point at an
     ///    explicit file when the automatic choice is wrong.
     /// 2. The app-group container, *only if it already exists*. `containerURL(_:)`
     ///    hands back a path whether or not the entitlement was granted, so the

@@ -62,7 +62,7 @@ entitlements. Never "fix" a signing error by weakening `Debug` or `Release`.
 Verify on-device tagging actually works before trusting it:
 
 ```bash
-./.build/debug/anchor-mcp --diagnose   # expects 8/8 distractions, 4/4 goals
+./.build/debug/anchor-tagging   # expects 8/8 distractions, 4/4 goals
 ```
 
 Screenshots and manual QA: `ANCHOR_DEMO_DATA=1` seeds three weeks of history into
@@ -83,7 +83,7 @@ to avoid touching real data while testing.
 | All reported numbers | `Sources/AnchorCore/Analytics/AnalyticsEngine.swift` |
 | Hand-written xlsx and zip | `Sources/AnchorCore/Export/` |
 | Design tokens | `Sources/AnchorUI/Design/AnchorTheme.swift` |
-| MCP server | `Sources/anchor-mcp/main.swift` |
+| Tagging diagnostic | `Sources/anchor-tagging/main.swift` |
 | Watch views | `Sources/AnchorUI/Watch/WatchRootView.swift` |
 | Signing, entitlements, targets | `Apps/project.yml` + `Apps/*/Anchor.entitlements` |
 | Landing / support / privacy | `landing/` (Astro, static) |
@@ -92,7 +92,7 @@ to avoid touching real data while testing.
 
 ## Conventions
 
-- Analytics, export and MCP read `SessionRecord`/`DistractionRecord` snapshots, not
+- Analytics and export read `SessionRecord`/`DistractionRecord` snapshots, not
   SwiftData objects. Keep new query logic pure and testable the same way.
 - One accent colour, one card, one spring. Reach for `AnchorTheme`, `Space`,
   `Radius` and `Motion` rather than literals.

@@ -34,7 +34,7 @@ distraction text stays within your devices and private iCloud account.
   project and tag breakdowns, session depth, weekday rhythm, and active time that
   was not covered by a session.
 - **Export** — real `.xlsx`, CSV, JSON.
-- **MCP server** — point Codex at your focus history and just ask.
+- **Anchor Account** — ask about your planner through hosted MCP.
 
 Landing, support and privacy pages: <https://anchor.significanthobbies.com> — built and
 released from the shared `ios-landings` factory (`products/anchor/`), not from this repo.
@@ -112,23 +112,11 @@ restricted iCloud and app-group entitlements remain intact.
 
 ## Talking to your data
 
-The repository builds an MCP server for developer use, so an AI client can query
-your history directly rather than making you export a file first. It is not
-currently bundled with the signed Mac app.
+Connect [Anchor Account](docs/mcp-and-export.md) using the hosted MCP endpoint
+`https://mcp.significanthobbies.com/anchor/mcp`. Sign in and approve access
+to the records you want to share. Ask for your planner day or focus analytics.
 
-```bash
-swift build -c release
-codex mcp add anchor -- "$PWD/.build/release/anchor-mcp"
-```
-
-Then ask things like *"what broke my focus most this month?"* or *"why did today's
-plan move?"*. Ten tools; see [`docs/mcp-and-export.md`](docs/mcp-and-export.md).
-
-Check that on-device tagging is working on your machine:
-
-```bash
-./.build/release/anchor-mcp --diagnose
-```
+Run `swift run anchor-tagging` to check on-device tagging with sample inputs.
 
 ## Layout
 
@@ -136,7 +124,7 @@ Check that on-device tagging is working on your machine:
 Sources/
   AnchorCore/     models, timing, tagging, analytics, export — no UI, fully tested
   AnchorUI/       SwiftUI screens and the design system, shared by both apps
-  anchor-mcp/     stdio MCP server over the same store
+  anchor-tagging/ sample-based tagging diagnostic
 Apps/
   Mac/ iOS/ Watch/  thin app shells; project.yml generates the Xcode project
   Shared/          asset catalog (accent colour + app icon)
@@ -195,12 +183,6 @@ assertion ran. Rendered Mac daily-loop acceptance remains open.
 Design and verify bounded Apple Reminders synchronization without losing either application’s original records.
 
 Original requirements and discussion: [#50](https://github.com/Significant-Hobbies/anchor/issues/50).
-
-### Ship a signed app-mediated MCP bridge for macOS
-
-Qualify the signed, app-mediated MCP bridge with explicit access boundaries and installed-app evidence.
-
-Original requirements and discussion: [#41](https://github.com/Significant-Hobbies/anchor/issues/41).
 
 ### Historical Hub authentication and account provenance
 

@@ -146,7 +146,7 @@ run("ios-entitlements", "iPhone and Watch entitlements are valid plists", "pluti
 evidenceChecks();
 designReceiptCheck();
 run("swift-test", "All Swift package tests pass", "swift", ["test"]);
-run("model-diagnose", "On-device tagging diagnostic passes", ".build/debug/anchor-mcp", ["--diagnose"]);
+run("model-diagnose", "On-device tagging diagnostic passes", ".build/debug/anchor-tagging", []);
 run("xcodegen", "Generated Xcode project matches project.yml", "xcodegen", ["generate", "--spec", "Apps/project.yml", "--project", "Apps"]);
 run("xcode-version", "Stable Xcode toolchain is available", "xcodebuild", ["-version"], { env: { DEVELOPER_DIR: developerDir } });
 
