@@ -3,10 +3,7 @@ import SwiftData
 
 /// Plain snapshots of the persisted graph.
 ///
-/// Analytics, spreadsheet export and the MCP server all read these instead of
-/// touching SwiftData directly. That keeps the query logic pure and testable,
-/// and means the MCP server can run in a plain command-line process without
-/// dragging the whole app's main-actor world along with it.
+/// Analytics and export use snapshots to keep queries independent of SwiftData.
 public struct SessionRecord: Sendable, Codable, Equatable, Identifiable {
     public var id: UUID
     public var goalTitle: String

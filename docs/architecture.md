@@ -8,7 +8,6 @@ Apps/Mac  Apps/iOS        thin shells: native scenes and registration
             └── AnchorUI  app world, product root, screens + design system
             └── AnchorCore    models, timing, tagging, analytics, export
                   └── SwiftData + CloudKit
-anchor-mcp ───────┘        reads AnchorCore directly, no UI
 ```
 
 `AnchorCore` has no UI import, so `swift test` covers the entire domain from the
@@ -96,18 +95,14 @@ Store location resolves through `ANCHOR_STORE_PATH`, then the app-group containe
 *if it already exists*, then Application Support. The existence check matters:
 `containerURL(_:)` returns a path whether or not the entitlement was granted, so
 it is the only thing that distinguishes a provisioned app from an unsigned CLI.
-Both the app and the MCP server run this same logic, so they agree in both worlds.
 
 ## Snapshots
 
-Analytics, export and MCP never touch SwiftData objects. They read
+Analytics and export never touch SwiftData objects. They read
 `SessionRecord`, `DistractionRecord`, and `MachineActivityRecord` — plain
 `Codable` value types produced by snapshots.
 
-This buys three things: `AnalyticsEngine` is pure and trivially testable, the MCP
-server runs in a plain CLI process without dragging the main-actor world along,
-and the export formats cannot drift from what the UI shows because they share one
-source.
+The snapshots keep `AnalyticsEngine` pure and give exports and the UI a common source.
 
 ## On-device intelligence
 

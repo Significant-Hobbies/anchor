@@ -28,7 +28,7 @@ without reproducing Indulge's entire questionnaire.
 | recurring practices | schedule templates and recurring plan blocks |
 | one conscious trade | a planned block linked to a behavior pattern and life direction |
 | focus/interruption journal | focus sessions, captured distractions, and divergence events |
-| completed-trade history | History day review, export, and local MCP queries |
+| completed-trade history | History day review and export |
 | pattern reflection | private behavior profile and evidence-linked suggestions |
 
 ## Intentionally retired

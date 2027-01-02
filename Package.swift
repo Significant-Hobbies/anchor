@@ -14,7 +14,7 @@ let package = Package(
     products: [
         .library(name: "AnchorCore", targets: ["AnchorCore"]),
         .library(name: "AnchorUI", targets: ["AnchorUI"]),
-        .executable(name: "anchor-mcp", targets: ["anchor-mcp"]),
+        .executable(name: "anchor-tagging", targets: ["anchor-tagging"]),
     ],
     dependencies: [
         .package(url: "https://github.com/sass-maker/ui-library", exact: "0.1.36"),
@@ -37,7 +37,7 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .executableTarget(
-            name: "anchor-mcp",
+            name: "anchor-tagging",
             dependencies: ["AnchorCore"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
